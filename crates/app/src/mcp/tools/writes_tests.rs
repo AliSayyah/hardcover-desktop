@@ -1093,6 +1093,47 @@ fn an_ended_question_leaves_the_readers_dialog_open(cx: &mut TestAppContext) {
     assert!(shown::take().is_empty(), "nothing to announce");
 }
 
+/// An ended question back in front closes from the keyboard: focus comes
+/// back to it when the reader's own dialog closes, though Cancel is gone.
+#[gpui_kit::test]
+fn an_ended_question_closes_from_the_keyboard(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    for key in ["enter", "escape"] {
+        let soon = Instant::now() + Duration::from_secs(1);
+        let slot = start(
+            "remove_from_library",
+            json!({ "book_id": DUNE }),
+            Some(soon),
+            cx,
+        );
+        assert!(dialog_open(cx), "the reader is asked");
+        cx.update(|window, cx| {
+            window.open_dialog(cx, |dialog, _, _| dialog.title("The reader's own"));
+        });
+        redraw(cx);
+        std::thread::sleep(Duration::from_millis(1100));
+        let e = reply(&slot, cx).expect_err("unanswered");
+        assert_eq!(e.kind, ErrorKind::Timeout);
+
+        // Escape closes the reader's; the ended question is in front.
+        press(cx, "escape");
+        settle(cx);
+        assert!(dialog_open(cx), "the ended question stays for the reader");
+        let shell = super::confirm::shown::shell();
+        cx.update(|window, cx| {
+            assert!(
+                shell.contains_focused(window, cx),
+                "focus is in the question"
+            );
+        });
+        press(cx, key);
+        settle(cx);
+        assert!(!dialog_open(cx), "{key} closes the ended question");
+    }
+    assert!(entry(DUNE, &ws, cx).is_some(), "nothing changed");
+    assert!(shown::take().is_empty(), "nothing to announce");
+}
+
 /// Cancel, which has the focus, declines as Escape does.
 #[gpui_kit::test]
 fn cancel_declines(cx: &mut TestAppContext) {

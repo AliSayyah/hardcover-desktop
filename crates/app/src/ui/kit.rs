@@ -504,6 +504,11 @@ fn open_alert(
         };
         if first_build.replace(false) {
             target.focus(window, cx);
+        } else if alert.cancel.is_none() && cancel_focus.is_focused(window) {
+            // Cancel went (an assistant's question whose request ended), and
+            // focus came back to it as a dialog over this one closed: the one
+            // button left takes it, so the keyboard still reaches the alert.
+            ok_focus.focus(window, cx);
         }
         let cancel = alert.cancel.map(|label| {
             Button::new("alert-cancel")
