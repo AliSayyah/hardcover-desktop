@@ -138,6 +138,17 @@ struct InFlight {
     task: Task<()>,
 }
 
+/// A sync's whole result, once its call ends.
+type SyncResult = std::pin::Pin<Box<dyn Future<Output = Option<Result<LibrarySync, Error>>>>>;
+
+/// A sync's call, sent: the user `me` gave, the library's pages as they
+/// come, and the whole result.
+struct SyncFetch {
+    user: async_channel::Receiver<User>,
+    pages: async_channel::Receiver<Vec<LibraryEntry>>,
+    call: SyncResult,
+}
+
 impl LibraryModel {
     pub fn new(session: SessionScope) -> Self {
         let cache = session.cache_worker();
@@ -268,6 +279,9 @@ impl LibraryModel {
             return;
         };
         let cached = cache.ask(load_cached);
+        // Sent now, beside the cache read: queued after the other models'
+        // loads, the sync's pages came seconds later.
+        let fetch = self.session.is_alive().then(|| self.fetch_library());
         self.sync_task = Some(cx.spawn(async move |this, cx| {
             let cached = cached.await.flatten();
             let _ = this.update(cx, |this, cx| {
@@ -280,7 +294,10 @@ impl LibraryModel {
                     this.loaded = true;
                     cx.notify();
                 }
-                this.sync(cx);
+                match fetch {
+                    Some(fetch) => this.run_sync(fetch, cx),
+                    None => this.sync(cx),
+                }
             });
         }));
     }
@@ -291,46 +308,59 @@ impl LibraryModel {
         if self.sync == SyncStatus::Syncing || !self.session.is_alive() {
             return;
         }
+        let fetch = self.fetch_library();
+        self.run_sync(fetch, cx);
+    }
+
+    /// Sends the sync's call: `me`, then the library a page at a time. One
+    /// job, so the pages don't queue again behind the other models' loads
+    /// once `me` answers.
+    fn fetch_library(&self) -> SyncFetch {
+        let (user_tx, user) = async_channel::bounded::<User>(1);
+        let (pages_tx, pages) = async_channel::unbounded::<Vec<LibraryEntry>>();
+        let call = self.session.background(move |client| {
+            let user = client.me()?;
+            let id = user.id;
+            let _ = user_tx.send_blocking(user);
+            client.library_with_progress(id, |page| {
+                let _ = pages_tx.send_blocking(page.to_vec());
+            })
+        });
+        SyncFetch {
+            user,
+            pages,
+            call: Box::pin(call),
+        }
+    }
+
+    /// Follows a sync's call ([`Self::fetch_library`]) to its end.
+    fn run_sync(&mut self, fetch: SyncFetch, cx: &mut Context<Self>) {
         self.sync = SyncStatus::Syncing;
         self.sync_started = Some(SystemTime::now());
         self.sync_fetched = 0;
         self.fill_during_sync = self.entries.is_empty();
         cx.notify();
-
-        let session = self.session.clone();
-        let me = session.background(Client::me);
+        let SyncFetch {
+            user: user_rx,
+            pages: pages_rx,
+            call: fetch,
+        } = fetch;
         self.sync_task = Some(cx.spawn(async move |this, cx| {
-            let Some(me) = me.await else {
-                let _ = this.update(cx, Self::sync_stopped);
-                return;
-            };
-            let user = match me {
-                Ok(user) => user,
-                Err(error) => {
-                    let _ = this.update(cx, |this, cx| this.finish_sync(Err(error), cx));
-                    return;
-                }
-            };
-            if this
-                .update(cx, |this, cx| this.signed_in_as(user.clone(), cx))
-                .is_err()
-            {
-                return;
-            }
-            let (pages_tx, pages_rx) = async_channel::unbounded::<Vec<LibraryEntry>>();
-            let id = user.id;
-            // The sender goes with the call, so this loop ends with it.
-            let fetch = session.background(move |client| {
-                client.library_with_progress(id, |page| {
-                    let _ = pages_tx.send_blocking(page.to_vec());
-                })
-            });
-            while let Ok(page) = pages_rx.recv().await {
+            // The senders go with the call, so these end with it.
+            if let Ok(user) = user_rx.recv().await {
                 if this
-                    .update(cx, |this, cx| this.receive_page(page, cx))
+                    .update(cx, |this, cx| this.signed_in_as(user, cx))
                     .is_err()
                 {
                     return;
+                }
+                while let Ok(page) = pages_rx.recv().await {
+                    if this
+                        .update(cx, |this, cx| this.receive_page(page, cx))
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
             }
             let Some(fetched) = fetch.await else {

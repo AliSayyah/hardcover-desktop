@@ -1,6 +1,7 @@
 //! Minimal blocking HTTP seam. Production uses ureq; tests plug in a fake.
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::{Error, Result, USER_AGENT};
 
@@ -95,39 +96,104 @@ pub(crate) trait HttpTransport: Send + Sync + 'static {
     fn send(&self, req: HttpRequest) -> Result<HttpResponse>;
 }
 
+/// How long an idle connection is kept for its next request.
+///
+/// From Iran a new connection to Hardcover costs about 1.1 s of TLS
+/// handshake, against about 0.35 s for the request itself, so a request
+/// after a pause took 1.5 s with ureq's default of 15 s. Hardcover closes an
+/// idle connection after between 2 and 3 minutes (probed 2026-12-03), and
+/// closes it cleanly, which ureq checks for before reusing one.
+pub(crate) const MAX_IDLE: Duration = Duration::from_secs(90);
+
+/// Idle connections kept per host: one for each of the app's I/O threads.
+const IDLE_PER_HOST: usize = 4;
+
+/// A wall-clock gap this much longer than the monotonic one means the
+/// computer slept between two requests.
+const SLEPT: Duration = Duration::from_secs(5);
+
 pub(crate) struct UreqTransport {
+    pool: Mutex<Pool>,
+}
+
+/// The agent (its connection pool) and when it was last used.
+struct Pool {
     agent: ureq::Agent,
+    used: Option<(Instant, SystemTime)>,
+}
+
+impl Pool {
+    /// The agent to send with now, after dropping every pooled connection
+    /// that may have died unseen.
+    ///
+    /// ureq ages connections on the monotonic clock, which stops while the
+    /// computer sleeps, so after a suspend a connection the network (or
+    /// Hardcover) dropped long ago would look fresh, and a write sent on it
+    /// would hang until its timeout and end "may have been saved". So the
+    /// pool is started again after a sleep, after `MAX_IDLE` of wall-clock
+    /// time, or when the wall clock went back.
+    fn agent(&mut self, now: (Instant, SystemTime)) -> ureq::Agent {
+        if self.used.is_some_and(|used| outlived(used, now)) {
+            self.agent = new_agent();
+        }
+        self.used = Some(now);
+        self.agent.clone()
+    }
+}
+
+/// Whether connections last used at `used` may have died unseen by `now`
+/// (see [`Pool::agent`]).
+fn outlived(used: (Instant, SystemTime), now: (Instant, SystemTime)) -> bool {
+    let mono_gap = now.0.saturating_duration_since(used.0);
+    match now.1.duration_since(used.1) {
+        Ok(wall_gap) => wall_gap >= MAX_IDLE || wall_gap > mono_gap + SLEPT,
+        Err(_) => true,
+    }
+}
+
+fn new_agent() -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .https_only(true)
+        .user_agent(USER_AGENT)
+        // A hung lookup then fails as unsent, not as a write whose
+        // outcome is unknown (see `map_ureq_error`).
+        .timeout_resolve(Some(Duration::from_secs(10)))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .max_idle_age(MAX_IDLE)
+        .max_idle_connections_per_host(IDLE_PER_HOST)
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
 impl UreqTransport {
     pub fn new() -> Self {
-        let config = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .https_only(true)
-            .user_agent(USER_AGENT)
-            // A hung lookup then fails as unsent, not as a write whose
-            // outcome is unknown (see `map_ureq_error`).
-            .timeout_resolve(Some(Duration::from_secs(10)))
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .build();
         Self {
-            agent: ureq::Agent::new_with_config(config),
+            pool: Mutex::new(Pool {
+                agent: new_agent(),
+                used: None,
+            }),
         }
     }
 }
 
 impl HttpTransport for UreqTransport {
     fn send(&self, req: HttpRequest) -> Result<HttpResponse> {
+        let agent = self
+            .pool
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .agent((Instant::now(), SystemTime::now()));
         let result = match req.method {
             Method::Get => {
-                let mut b = self.agent.get(&req.url);
+                let mut b = agent.get(&req.url);
                 for (k, v) in &req.headers {
                     b = b.header(*k, v.as_str());
                 }
                 b.config().timeout_global(Some(req.timeout)).build().call()
             }
             Method::Post => {
-                let mut b = self.agent.post(&req.url);
+                let mut b = agent.post(&req.url);
                 for (k, v) in &req.headers {
                     b = b.header(*k, v.as_str());
                 }
@@ -182,6 +248,38 @@ fn map_ureq_error(e: ureq::Error) -> Error {
         }
         // ureq error messages contain URLs at most, never headers.
         other => Error::Network(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connections_outlive_a_pause_but_not_a_sleep() {
+        let mono = Instant::now();
+        let wall = SystemTime::now();
+        let after = |mono_secs: u64, wall_secs: u64| {
+            (
+                mono + Duration::from_secs(mono_secs),
+                wall + Duration::from_secs(wall_secs),
+            )
+        };
+        assert!(!outlived((mono, wall), after(0, 0)));
+        assert!(
+            !outlived((mono, wall), after(60, 60)),
+            "a minute's pause keeps them"
+        );
+        assert!(
+            !outlived((mono, wall), after(60, 63)),
+            "clock jitter keeps them"
+        );
+        assert!(outlived((mono, wall), after(90, 90)), "MAX_IDLE ends them");
+        assert!(outlived((mono, wall), after(10, 40)), "a sleep ends them");
+        assert!(
+            outlived((mono, wall), (mono, wall - Duration::from_secs(1))),
+            "the clock went back"
+        );
     }
 }
 

@@ -170,9 +170,12 @@ impl DiscoverView {
             }),
         ];
         if let Some(vibes) = &vibes {
-            // A vibe landed or was built again: its books follow.
+            // A vibe landed or was built again: its books follow, once the
+            // page has been shown (a Discover never opened asks for nothing).
             subscriptions.push(cx.observe(vibes, |this, _, cx| {
-                this.request_vibe_books(Demand::Active, cx);
+                if this.seed.is_some() {
+                    this.request_vibe_books(Demand::Active, cx);
+                }
                 cx.notify();
             }));
         }
