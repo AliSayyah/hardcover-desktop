@@ -56,9 +56,12 @@ fn mode_description(mode: ThemePreference) -> &'static str {
 
 const FORCED: &str = "Set by HARDCOVER_THEME.";
 
-/// What turning AI assistants on shares, in one line.
-const PRIVACY: &str = "Assistants can see your library, notes and reviews, and what they read \
-    goes to their model provider.";
+/// The switch's label.
+const LABEL: &str = "Let AI assistants use your library";
+
+/// What turning AI assistants on allows and shares.
+const PRIVACY: &str = "Assistants can read and change your library, notes and reviews, and ask \
+    here before removing or deleting anything. What they read goes to their model provider.";
 
 /// Puts `text` on the clipboard and says so.
 fn copy(text: &str, said: &'static str, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -234,7 +237,7 @@ impl SettingsView {
         section("Updates", v_flex().gap_4().child(automatic).child(version))
     }
 
-    /// The switch that lets assistants read the library, the privacy line,
+    /// The switch that lets assistants use the library, the privacy line,
     /// and once on, the command that starts the server with its copy
     /// buttons.
     fn render_assistants(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -243,16 +246,11 @@ impl SettingsView {
         let switch = Switch::new("ai-assistants")
             .small()
             .checked(on)
-            .accessibility_label("Let AI assistants read your library")
+            .accessibility_label(LABEL)
             .on_change(move |checked, _, cx| {
                 preferences.update(cx, |p, cx| p.set_ai_assistants(*checked, cx));
             });
-        let row = setting_row(
-            "Let AI assistants read your library",
-            Some(PRIVACY.into()),
-            switch,
-            cx,
-        );
+        let row = setting_row(LABEL, Some(PRIVACY.into()), switch, cx);
         let listening = self
             .assistants
             .as_ref()
