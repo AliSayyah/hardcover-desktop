@@ -13,7 +13,11 @@ use crate::format;
 use crate::lists::model::ListsModel;
 use crate::shell::raise_window;
 
-pub fn open_in_app(args: Map<String, Value>, _: CallContext, cx: &mut App) -> Task<CallReply> {
+pub fn open_in_app(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
     let started = (|| {
         let target = OpenTarget::parse(&args).map_err(invalid)?;
         // Signed in means the workspace is there to show it.
@@ -34,7 +38,10 @@ pub fn open_in_app(args: Map<String, Value>, _: CallContext, cx: &mut App) -> Ta
             cx.spawn(async move |cx| {
                 let summary = match known {
                     Some(summary) => summary,
-                    None => super::catalog::details(id, cx).await?.summary.clone(),
+                    None => super::catalog::details(id, context.deadline, cx)
+                        .await?
+                        .summary
+                        .clone(),
                 };
                 let title = summary.title.clone();
                 cx.update(|cx| {

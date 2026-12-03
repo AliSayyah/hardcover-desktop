@@ -7,7 +7,7 @@
 //! book. `search` is a plain call: the app keeps no searches.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::{App, AsyncApp, FutureExt as _, Task};
 use hardcover_core::auth::scopes::READ_CATALOG;
@@ -207,13 +207,15 @@ fn book_line(book: &BookSummary, entry: Option<&LibraryEntry>) -> String {
 
 // ----- a book's details -----
 
-/// The longest a book's details are waited for: under the tool's timeout,
-/// so the answer says why.
-const DETAILS_WAIT: Duration = Duration::from_secs(45);
-
 /// Book `id`'s details from the session's catalogue: at once when it holds
-/// a fresh copy, else fetched, as the book page does.
-pub(super) async fn details(id: BookId, cx: &mut AsyncApp) -> Result<Arc<BookDetails>, CallError> {
+/// a fresh copy, else fetched, as the book page does. Waited for until
+/// `deadline`, the calling tool's ([`CallContext::deadline`]), so a slow
+/// answer says why before the tool times out.
+pub(super) async fn details(
+    id: BookId,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<Arc<BookDetails>, CallError> {
     let catalog = cx
         .update(|cx| Catalog::global(cx))
         .ok_or_else(not_signed_in)?;
@@ -230,7 +232,6 @@ pub(super) async fn details(id: BookId, cx: &mut AsyncApp) -> Result<Arc<BookDet
     });
     // Shown: tries again after an earlier failure, as opening the book does.
     cx.update(|cx| catalog.request_details(id, Demand::Shown, cx));
-    let deadline = Instant::now() + DETAILS_WAIT;
     loop {
         let state = cx.update(|cx| {
             let resource = catalog.details.read(cx).resource();
@@ -255,7 +256,7 @@ pub(super) async fn details(id: BookId, cx: &mut AsyncApp) -> Result<Arc<BookDet
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             return Err(CallError::failed(
-                "Hardcover is taking too long to answer. Try again.",
+                "Hardcover is slow to answer just now: the book's details didn't arrive in time. Try again.",
             ));
         }
         let executor = cx.background_executor().clone();
@@ -266,7 +267,7 @@ pub(super) async fn details(id: BookId, cx: &mut AsyncApp) -> Result<Arc<BookDet
 
 /// `book`: a book's details from the catalogue, and its shelf if it is in
 /// the library.
-pub fn book(args: Map<String, Value>, _: CallContext, cx: &mut App) -> Task<CallReply> {
+pub fn book(args: Map<String, Value>, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let started = (|| {
         let id = book_id(&args).map_err(invalid)?;
         session_for(tool("book"), cx)?;
@@ -277,7 +278,7 @@ pub fn book(args: Map<String, Value>, _: CallContext, cx: &mut App) -> Task<Call
         Err(e) => return ready(Err(e)),
     };
     cx.spawn(async move |cx| {
-        let details = details(id, cx).await?;
+        let details = details(id, context.deadline, cx).await?;
         let entry = cx.update(|cx| {
             library_model(cx)
                 .ok()

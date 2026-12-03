@@ -19,7 +19,7 @@ mod shape;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{App, Entity, FutureExt as _, Task};
 use hardcover_core::mcp::catalogue::{self, Tool};
@@ -43,6 +43,18 @@ pub struct CallContext {
     /// on the reader (a confirmation) gives up then.
     #[expect(dead_code, reason = "no handler waits on the reader yet")]
     pub cancelled: Arc<AtomicBool>,
+    /// When a handler must have answered, a little before the tool's
+    /// timeout, so a wait that runs out can still say why ([`answer_by`]).
+    pub deadline: Instant,
+}
+
+/// How long before its tool's timeout a call should have answered: room
+/// for the reply to reach the assistant before the link gives up on it.
+const ANSWER_MARGIN: Duration = Duration::from_secs(5);
+
+/// When a call of `tool` starting now must have answered.
+fn answer_by(tool: &Tool) -> Instant {
+    Instant::now() + tool.timeout.saturating_sub(ANSWER_MARGIN)
 }
 
 /// A tool's answer, as a task on the foreground.
@@ -63,11 +75,11 @@ const CANCEL_POLL: Duration = Duration::from_millis(250);
 /// Starts answering `request`; the reply goes to `responder` when it ends.
 /// A call cancelled or timed out meanwhile drops its handler's task.
 pub fn dispatch(request: CallRequest, responder: Responder, cx: &mut App) {
-    let Some(handler) = HANDLERS
+    let found = HANDLERS
         .iter()
         .find(|(name, _)| *name == request.tool)
-        .map(|(_, handler)| *handler)
-    else {
+        .zip(catalogue::tool(&request.tool));
+    let Some(((_, handler), tool)) = found else {
         responder.send(Err(CallError::new(ErrorKind::Outdated, OUTDATED)));
         return;
     };
@@ -75,6 +87,7 @@ pub fn dispatch(request: CallRequest, responder: Responder, cx: &mut App) {
     let context = CallContext {
         client: request.client,
         cancelled: cancelled.clone(),
+        deadline: answer_by(tool),
     };
     let mut task = handler(request.arguments, context, cx);
     cx.spawn(async move |cx| {

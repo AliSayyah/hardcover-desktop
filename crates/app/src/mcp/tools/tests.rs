@@ -59,6 +59,7 @@ fn call(tool: &str, args: Value, cx: &mut TestAppContext) -> CallReply {
     let context = CallContext {
         client: ClientInfo::unknown(),
         cancelled: Arc::new(AtomicBool::new(false)),
+        deadline: super::answer_by(catalogue::tool(tool).unwrap()),
     };
     let Value::Object(args) = args else {
         panic!("arguments are an object");
