@@ -436,8 +436,10 @@ pub(super) fn tools() -> Vec<Tool> {
                 library_entry's progress.unit says which. With no open read, this moves the book \
                 to currently_reading and starts one, as the app's progress dialog does; on a \
                 book that is read, paused or not finished, the reader is asked in Hardcover \
-                Desktop's window first, and if they decline nothing changes and the call fails \
-                saying so.",
+                Desktop's window first. A position at the end (the last page, the full time, \
+                100%) finishes the read and moves the book to read, so the reader is asked \
+                first then too, as set_status read asks. If they decline, nothing changes and \
+                the call fails saying so.",
             input_schema: input(
                 json!({
                     "book_id": id_schema(),

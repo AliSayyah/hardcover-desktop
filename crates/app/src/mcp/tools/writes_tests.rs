@@ -1095,3 +1095,58 @@ fn cancel_declines(cx: &mut TestAppContext) {
     assert!(!dialog_open(cx));
     assert!(entry(DUNE, &ws, cx).is_some());
 }
+
+/// Progress at the end finishes the read and moves the book to Read: asked
+/// first, as marking it read is; declined, nothing changes.
+#[gpui_kit::test]
+fn progress_at_the_end_asks_before_finishing_the_read(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let total = match entry(HAIL_MARY, &ws, cx).unwrap().length() {
+        Some(Length::Pages(total)) => total,
+        other => panic!("Hail Mary counts pages: {other:?}"),
+    };
+    let page = |cx: &mut VisualTestContext| {
+        entry(HAIL_MARY, &ws, cx)
+            .unwrap()
+            .open_read()
+            .and_then(|r| r.progress_pages)
+    };
+    for args in [
+        json!({ "book_id": HAIL_MARY, "page": total }),
+        json!({ "book_id": HAIL_MARY, "percent": 100 }),
+    ] {
+        let slot = start("update_progress", args, None, cx);
+        decline(cx);
+        assert_eq!(reply(&slot, cx).unwrap_err().kind, ErrorKind::Declined);
+        assert_eq!(page(cx), Some(312), "nothing changed");
+        assert_eq!(
+            entry(HAIL_MARY, &ws, cx).unwrap().status,
+            ReadingStatus::CurrentlyReading
+        );
+    }
+    assert!(shown::take().is_empty());
+
+    // Short of the end, nothing is asked.
+    answer(
+        "update_progress",
+        json!({ "book_id": HAIL_MARY, "page": total - 1 }),
+        cx,
+    );
+    assert!(!dialog_open(cx));
+    shown::take();
+
+    let slot = start(
+        "update_progress",
+        json!({ "book_id": HAIL_MARY, "page": total }),
+        None,
+        cx,
+    );
+    accept(cx);
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["entry"]["status"], "read");
+    let finished = entry(HAIL_MARY, &ws, cx).unwrap();
+    assert_eq!(finished.status, ReadingStatus::Read);
+    assert!(finished.open_read().is_none(), "the read finished");
+    let text = announced();
+    assert!(text.ends_with(", and marked it as Read"), "{text}");
+}

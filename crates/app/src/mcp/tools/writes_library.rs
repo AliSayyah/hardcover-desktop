@@ -17,7 +17,7 @@ use hardcover_core::mcp::catalogue::{
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
 use hardcover_core::{
-    BookId, EditionId, Error, LibraryEntry, ProgressUpdate, Rating, ReadingStatus, Review,
+    BookId, EditionId, Error, Length, LibraryEntry, ProgressUpdate, Rating, ReadingStatus, Review,
     UserBookId,
 };
 use serde_json::{Value, json};
@@ -335,6 +335,36 @@ fn current_position(entry: &LibraryEntry) -> Option<ProgressUpdate> {
     }
 }
 
+/// Whether `update` reaches the end of `entry`'s length: Hardcover then
+/// finishes the read and moves the book to Read.
+fn reaches_end(entry: &LibraryEntry, update: ProgressUpdate) -> bool {
+    match (update, entry.length()) {
+        (ProgressUpdate::Pages(page), Some(Length::Pages(total))) => page >= total,
+        (ProgressUpdate::Seconds(at), Some(Length::Seconds(total))) => at >= total,
+        (ProgressUpdate::Percent(percent), _) => percent >= 100.0,
+        _ => false,
+    }
+}
+
+/// What the reader is asked before `update` is written to `entry`, in the
+/// words of the status change it makes ([`status_change`]): finishing the
+/// read at the end, as moving the book to Read asks; else starting one when
+/// none is open, as moving it to Currently reading asks (at once from Want
+/// to read). A book already Read with no open read is asked about the new
+/// read, which the end then finishes.
+fn progress_question(entry: &LibraryEntry, update: ProgressUpdate) -> Option<StatusChange> {
+    let asks = |to| status_change(entry, to).filter(|c| matches!(c, StatusChange::Confirm { .. }));
+    if reaches_end(entry, update)
+        && let Some(change) = asks(ReadingStatus::Read)
+    {
+        return Some(change);
+    }
+    if entry.open_read().is_none() {
+        return asks(ReadingStatus::CurrentlyReading);
+    }
+    None
+}
+
 fn progress_write(
     id: UserBookId,
     read: Option<hardcover_core::ReadId>,
@@ -355,6 +385,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
     let id = entry.user_book_id;
     let read = entry.open_read().map(|r| r.id);
     let before = read.and_then(|_| current_position(&entry));
+    let shown: Rc<RefCell<Option<StatusChange>>> = Rc::default();
     if before == Some(update) {
         let said = format!(
             "{} is already at {}.",
@@ -363,41 +394,38 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
         );
         return ready(Ok(entry_answer(&entry, false, said)));
     }
-    // With no open read, the update starts one, as moving the book to
-    // Currently reading does: asked first when that would be.
-    let starts = read.is_none()
-        && matches!(
-            status_change(&entry, ReadingStatus::CurrentlyReading),
-            Some(StatusChange::Confirm { .. })
-        );
-    let question = starts.then(|| {
-        let model = model.clone();
+    // Starting a read or finishing one is asked about first, as moving
+    // the book to Currently reading or to Read is.
+    let question = progress_question(&entry, update).map(|_| {
+        let (model, shown) = (model.clone(), shown.clone());
         confirm::ask(
             who.clone(),
             &context,
             move |cx| {
+                // As it is now, which may not be as it was when asked.
                 let entry = model
                     .read(cx)
                     .entry(id)
                     .cloned()
                     .ok_or_else(changed_meanwhile)?;
-                match (
-                    entry.open_read(),
-                    status_change(&entry, ReadingStatus::CurrentlyReading),
-                ) {
-                    (
-                        None,
-                        Some(StatusChange::Confirm {
-                            title,
-                            description,
-                            ok,
-                        }),
-                    ) => Ok(Question {
+                match progress_question(&entry, update) {
+                    Some(StatusChange::Confirm {
                         title,
                         description,
                         ok,
-                        danger: false,
-                    }),
+                    }) => {
+                        *shown.borrow_mut() = Some(StatusChange::Confirm {
+                            title: title.clone(),
+                            description: description.clone(),
+                            ok,
+                        });
+                        Ok(Question {
+                            title,
+                            description,
+                            ok,
+                            danger: false,
+                        })
+                    }
                     _ => Err(changed_meanwhile()),
                 }
             },
@@ -407,8 +435,14 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
     finishing(cx, async move |cx| {
         if let Some(question) = question {
             question.await?;
-            let open = cx.update(|cx| model.read(cx).entry(id).map(|e| e.open_read().is_some()));
-            if open != Some(false) {
+            // What the reader agreed to must still be what happens.
+            let now = cx.update(|cx| {
+                model
+                    .read(cx)
+                    .entry(id)
+                    .and_then(|e| progress_question(e, update))
+            });
+            if now != shown.borrow().clone() {
                 return Err(changed_meanwhile());
             }
         }
@@ -445,11 +479,14 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
                 move |_| progress_write(id, read, before, "Couldn't undo the progress"),
             )
         });
-        let said = format!(
+        let mut said = format!(
             "updated your progress in {} to {}",
             quoted(&written.book.title),
             position_said(update, &written)
         );
+        if entry.status != ReadingStatus::Read && written.status == ReadingStatus::Read {
+            said.push_str(", and marked it as Read");
+        }
         cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
