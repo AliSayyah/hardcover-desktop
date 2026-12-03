@@ -254,7 +254,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 "status": json!({
                     "type": "string",
                     "enum": STATUS_NAMES,
-                    "description": "Only this shelf. Leave out for the whole library.",
+                    "description": "Only this shelf. Leave out for every shelf; Ignored books only come with `ignored`.",
                 }),
                 "query": json!({
                     "type": "string",

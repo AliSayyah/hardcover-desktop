@@ -180,6 +180,8 @@ impl McpHost {
                 this.busy = false;
                 match bound {
                     Some(Ok(serving)) => this.serving = Some(serving),
+                    // Turned off meanwhile: nothing to say.
+                    Some(Err(_)) if !this.wanted => {}
                     Some(Err(e)) => {
                         eprintln!("hardcover: can't listen for AI assistants: {e}");
                         this.listening = Listening::Failed(

@@ -856,6 +856,14 @@ fn a_shared_directory_is_refused() {
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
     let refused = Listener::bind(&shared.join("mcp.sock")).err().unwrap();
     assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    // The user's own data directory, as a umask of 022 or 002 makes it.
+    for mode in [0o755, 0o775] {
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
+        let serving = Listener::bind(&shared.join("mcp.sock"))
+            .unwrap_or_else(|e| panic!("{mode:o}: {e}"))
+            .serve(|_, r| drop(r));
+        serving.stop();
+    }
     // A new directory is made private.
     let fresh = dir.path().join("fresh/run");
     let _listener = Listener::bind(&fresh.join("mcp.sock")).unwrap();

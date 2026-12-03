@@ -308,3 +308,30 @@ fn a_missing_scope_says_which_permission(cx: &mut TestAppContext) {
     let (_, message) = error("book", json!({ "book_id": DUNE }), cx);
     assert!(message.contains("permission"), "{message}");
 }
+
+/// Every entry of the demo library and every book of its catalogue, through
+/// the tools that show them: audiobooks, books with no page count or
+/// edition, fractional positions, Persian text. Clients validate answers
+/// against the output schemas, so none may break them.
+#[gpui_kit::test]
+fn every_demo_answer_keeps_to_its_schema(cx: &mut TestAppContext) {
+    let model = signed_in(cx);
+    answer("library", json!({ "limit": 100 }), cx);
+    answer("library", json!({ "status": "ignored" }), cx);
+    let books: Vec<i64> = model.read_with(cx, |m, _| {
+        m.entries().iter().map(|e| e.book.id.get()).collect()
+    });
+    for book in books {
+        answer("library_entry", json!({ "book_id": book }), cx);
+    }
+    let catalogue: Value = serde_json::from_str(include_str!(
+        "../../../../hardcover-core/src/demo/catalogue.json"
+    ))
+    .unwrap();
+    for book in catalogue["books"].as_array().unwrap() {
+        answer("book", json!({ "book_id": book["id"] }), cx);
+    }
+    for kind in ["books", "authors", "series"] {
+        answer("search", json!({ "query": "the", "kind": kind }), cx);
+    }
+}

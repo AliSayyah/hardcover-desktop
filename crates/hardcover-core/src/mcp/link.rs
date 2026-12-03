@@ -284,8 +284,10 @@ pub struct Listener {
 
 impl Listener {
     /// Binds `path`, private to the user (0600), in a directory that is
-    /// the user's and that no one else can write to, made 0700 if it
-    /// doesn't exist. A socket file nobody answers on is replaced.
+    /// the user's and that not everyone can write to, made 0700 if it
+    /// doesn't exist. A group may write to it: under a umask of 002 the
+    /// data directory is 0775, with `instance.sock` beside. A socket file
+    /// nobody answers on is replaced.
     ///
     /// # Errors
     ///
@@ -300,7 +302,7 @@ impl Listener {
             .mode(0o700)
             .create(dir)?;
         let meta = std::fs::metadata(dir)?;
-        if meta.uid() != current_uid()? || meta.mode() & 0o022 != 0 {
+        if meta.uid() != current_uid()? || meta.mode() & 0o002 != 0 {
             return Err(io::Error::new(
                 IoErrorKind::PermissionDenied,
                 format!("{} isn't private to this user", dir.display()),
