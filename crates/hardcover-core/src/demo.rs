@@ -1033,7 +1033,7 @@ impl HttpTransport for ApiTransport {
         if let Some(scope) = self.faults.refused_scope(op) {
             return Ok(insufficient_scope(scope));
         }
-        if let Some(failure) = self.faults.failure(writes::is_write(op), random_unit) {
+        if let Some(failure) = self.faults.failure(op, writes::is_write(op), random_unit) {
             return fail(failure);
         }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);

@@ -1033,6 +1033,41 @@ fn a_rating_after_progress_keeps_the_status_progress_set(cx: &mut TestAppContext
     assert_eq!(entry.open_read().and_then(|r| r.progress_pages), Some(10));
 }
 
+/// Progress that moved the book to Currently reading but wasn't saved: the
+/// move is announced (a read started), and the error says the book moved.
+#[gpui_kit::test]
+fn progress_left_out_announces_the_move(cx: &mut TestAppContext) {
+    let faults =
+        hardcover_core::demo::Faults::parse("500,op=UpdateUserBookRead,op=InsertUserBookRead")
+            .unwrap();
+    let (ws, cx) = workspace_with(hardcover_core::demo::client_with(&faults), cx);
+    let title = entry(WANT, &ws, cx).unwrap().book.title;
+    let slot = start(
+        "update_progress",
+        json!({ "book_id": WANT, "page": 10 }),
+        None,
+        cx,
+    );
+    let e = reply(&slot, cx).expect_err("the progress wasn't saved");
+    assert!(
+        e.message
+            .starts_with(&format!("Moved “{title}” to Currently reading")),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        entry(WANT, &ws, cx).unwrap().status,
+        ReadingStatus::CurrentlyReading
+    );
+    let (text, undo) = shown::take().pop().expect("the move is announced");
+    assert_eq!(
+        text,
+        format!("Claude Code moved “{title}” to Currently reading")
+    );
+    assert!(undo.is_none(), "a new read can't be undone");
+    assert!(shown::failures().is_empty(), "the assistant is told");
+}
+
 /// A question whose call ends while focus is on the dialog itself (its
 /// shell, not a button) still closes: it is the dialog in front.
 #[gpui_kit::test]

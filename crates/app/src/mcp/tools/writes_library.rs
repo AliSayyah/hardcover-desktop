@@ -512,20 +512,34 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
             status,
         } = sending.take().ok_or_else(changed_meanwhile)?;
         let written = change.entry;
-        match change.progress_left_out {
-            None => {}
-            Some(Error::OutcomeUnknown) => {
-                return Err(CallError::failed(
-                    "Moved to Currently reading. Hardcover didn't confirm the progress, so it may \
-                     have been saved. Check with library_entry before trying again.",
-                ));
-            }
-            Some(error) => {
-                let why = cx.update(|cx| session.error_message(&error, Some(WRITE_LIBRARY), cx));
-                return Err(CallError::failed(format!(
-                    "Moved to Currently reading, but the progress wasn't saved. {why}"
-                )));
-            }
+        if let Some(error) = change.progress_left_out {
+            // The read the move started stays: the reader sees it said, and
+            // the assistant that the book moved.
+            let title = quoted(&written.book.title);
+            let message = match error {
+                Error::OutcomeUnknown => format!(
+                    "Moved {title} to Currently reading. Hardcover didn't confirm the \
+                     progress, so it may have been saved. Check with library_entry before \
+                     trying again."
+                ),
+                error => {
+                    let why =
+                        cx.update(|cx| session.error_message(&error, Some(WRITE_LIBRARY), cx));
+                    format!(
+                        "Moved {title} to Currently reading, but the progress wasn't saved. \
+                         {why}"
+                    )
+                }
+            };
+            cx.update(|cx| {
+                announce(
+                    format!("{who} moved {title} to Currently reading"),
+                    None,
+                    cx,
+                );
+                context.failed_late("Couldn't update progress", &message, cx);
+            });
+            return Err(CallError::failed(message));
         }
         // Back to where the same read was, while it is still open there.
         let still_open = written.open_read().map(|r| r.id) == read && read.is_some();

@@ -12,6 +12,10 @@
 //!   failures picked at random for each. Without a failure listed it means
 //!   `500`; without a rate, every request fails.
 //! - `writes`: only mutations fail; reads work.
+//! - `op=UpdateUserBookRead`: only that operation fails (a document's
+//!   operation name); repeat it for several. A write made of two requests
+//!   (progress that first moves the book to Currently reading) can then
+//!   fail halfway.
 //! - `scope=read:goals`: the demo's grant lacks that scope (the app then
 //!   hides or disables what needs it), and Hardcover refuses with
 //!   `insufficient_scope` every request that needs it. `refuse=read:goals`
@@ -65,6 +69,8 @@ pub struct Faults {
     /// The share of requests that fail; `None` is every one.
     rate: Option<f64>,
     writes_only: bool,
+    /// The only operations that fail, when any is named.
+    ops: Vec<String>,
     /// Taken out of the grant and refused.
     missing: Vec<&'static str>,
     /// Granted, but refused.
@@ -106,6 +112,11 @@ impl Faults {
                 ("401", None) => faults.failures.push(Failure::Unauthorized),
                 ("500", None) => faults.failures.push(Failure::ServerError),
                 ("writes", None) => faults.writes_only = true,
+                ("op", Some(v))
+                    if !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric()) =>
+                {
+                    faults.ops.push(v.to_owned());
+                }
                 ("latency", Some(v)) => faults.latency = parse_duration(v)?,
                 ("error-rate", Some(v)) => {
                     let rate: f64 = v
@@ -165,10 +176,18 @@ impl Faults {
             .find(|s| self.missing.contains(s) || self.refused.contains(s))
     }
 
-    /// How this request to the API fails, if it does. `roll` is a number in
-    /// `0..1` drawn for the request.
-    pub(super) fn failure(&self, is_write: bool, roll: impl FnMut() -> f64) -> Option<Failure> {
+    /// How a request of operation `op` to the API fails, if it does. `roll`
+    /// is a number in `0..1` drawn for the request.
+    pub(super) fn failure(
+        &self,
+        op: &str,
+        is_write: bool,
+        roll: impl FnMut() -> f64,
+    ) -> Option<Failure> {
         if self.writes_only && !is_write {
+            return None;
+        }
+        if !self.ops.is_empty() && !self.ops.iter().any(|o| o == op) {
             return None;
         }
         self.pick(&self.failures, roll)
@@ -208,6 +227,7 @@ impl fmt::Display for Faults {
         if self.writes_only {
             parts.push("writes".to_owned());
         }
+        parts.extend(self.ops.iter().map(|o| format!("op={o}")));
         if !self.latency.is_zero() {
             parts.push(format!("latency={}ms", self.latency.as_millis()));
         }
