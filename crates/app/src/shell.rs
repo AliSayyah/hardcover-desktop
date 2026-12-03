@@ -464,6 +464,11 @@ impl Workspace {
             // website or another device, once the last sync is old enough.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
+                    // Back from reading: a write is likely, and a new
+                    // connection takes over a second on some networks.
+                    if let Some(session) = SessionScope::current(cx) {
+                        session.warm_up();
+                    }
                     this.model.update(cx, LibraryModel::sync_if_stale);
                     this.revalidate_visible(false, cx);
                 }

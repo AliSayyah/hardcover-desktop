@@ -129,6 +129,9 @@ pub struct DiscoverView {
     /// "Because you loved"'s book, and the library revision it was worked
     /// out from.
     seed: Option<(u64, Option<Seed>)>,
+    /// The page has been shown: until then nothing it shows is asked for,
+    /// whatever lands in the stores.
+    shown: bool,
     scroll: ScrollHandle,
     focus_handle: FocusHandle,
     /// Browse's chip rows, each one Tab stop.
@@ -154,9 +157,11 @@ impl DiscoverView {
             cx.observe(model, |this, _, cx| {
                 // A new 5-star read changes "Because you loved"'s book: ask
                 // for its similar books now, not at the next Refresh. Only
-                // once the page has worked a seed out, so a Discover never
-                // opened asks for nothing.
-                if let Some((_, before)) = this.seed.clone() {
+                // once the page has been shown, so a Discover never opened
+                // asks for nothing.
+                if this.shown
+                    && let Some((_, before)) = this.seed.clone()
+                {
                     let before = before.map(|s| s.book);
                     let after = this.seed_book(cx);
                     if after != before
@@ -170,9 +175,12 @@ impl DiscoverView {
             }),
         ];
         if let Some(vibes) = &vibes {
-            // A vibe landed or was built again: its books follow.
+            // A vibe landed or was built again: its books follow, once the
+            // page has been shown (a Discover never opened asks for nothing).
             subscriptions.push(cx.observe(vibes, |this, _, cx| {
-                this.request_vibe_books(Demand::Active, cx);
+                if this.shown {
+                    this.request_vibe_books(Demand::Active, cx);
+                }
                 cx.notify();
             }));
         }
@@ -189,7 +197,7 @@ impl DiscoverView {
             subscriptions.push(cx.subscribe(
                 &catalog.details,
                 |this, _, SharedChanged(id): &SharedChanged<BookId>, cx| {
-                    if this.seed_book(cx) == Some(*id) {
+                    if this.shown && this.seed_book(cx) == Some(*id) {
                         // The details name the similar books: ask for them.
                         if let Some(catalog) = &this.catalog {
                             catalog.request_similar(*id, Demand::Active, cx);
@@ -212,6 +220,7 @@ impl DiscoverView {
             catalog,
             vibes,
             seed: None,
+            shown: false,
             scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             mood_keys: cx.new(|cx| ChipKeys::new(window, cx)),
@@ -224,6 +233,7 @@ impl DiscoverView {
     /// Discover was opened from the sidebar: asks for what it shows that
     /// this session hasn't yet, or again if it is stale or failed.
     pub fn show(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.shown = true;
         self.request(Demand::Shown, cx);
         cx.notify();
     }

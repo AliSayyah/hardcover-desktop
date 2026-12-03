@@ -163,7 +163,8 @@ struct Inner {
     me_id: OnceLock<UserId>,
     /// Held while `me` is fetched for [`Client::my_id`], so concurrent
     /// callers wait for one request instead of each sending their own.
-    me_fetch: Mutex<()>,
+    /// Held while `me` is fetched; the last answer and when it came.
+    me_fetch: Mutex<Option<(Instant, User)>>,
     /// The date the tests pin "today" to, so dated writes are reproducible.
     #[cfg(test)]
     today: OnceLock<Date>,
@@ -198,7 +199,7 @@ impl Client {
                 bucket,
                 endpoint: GRAPHQL_ENDPOINT.to_owned(),
                 me_id: OnceLock::new(),
-                me_fetch: Mutex::new(()),
+                me_fetch: Mutex::new(None),
                 #[cfg(test)]
                 today: OnceLock::new(),
             }),
@@ -232,6 +233,15 @@ impl Client {
         }
     }
 
+    /// Opens a connection to Hardcover for the requests that follow, unless
+    /// one was used in the last minute. A new connection costs over a second
+    /// from some networks, so the app calls this when a write is likely soon
+    /// (the window gained focus, a write dialog opened). Unauthenticated: it
+    /// runs nothing and costs no rate limit. Blocks; never fails.
+    pub fn warm_up(&self) {
+        self.inner.http.warm_up(&self.inner.endpoint);
+    }
+
     /// The priority this client's reads wait at.
     #[must_use]
     pub fn priority(&self) -> Priority {
@@ -247,6 +257,26 @@ impl Client {
     /// Returns an error if the account request fails or the response contains no
     /// user.
     pub fn me(&self) -> Result<User> {
+        // One at a time with `my_id`, and an answer that came while this call
+        // waited for it is this call's too: at launch the sync and the models
+        // that need the id ask together. A later call asks again.
+        let asked = Instant::now();
+        let mut last = self
+            .inner
+            .me_fetch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, user)) = &*last
+            && *at >= asked
+        {
+            return Ok(user.clone());
+        }
+        let user = self.fetch_me()?;
+        *last = Some((Instant::now(), user.clone()));
+        Ok(user)
+    }
+
+    fn fetch_me(&self) -> Result<User> {
         #[derive(Deserialize)]
         struct Data {
             me: Vec<RawUser>,
@@ -263,20 +293,24 @@ impl Client {
     }
 
     /// The signed-in user's id, fetched once. Concurrent first callers share
-    /// one request; a failure isn't remembered, so the next call tries again.
+    /// one request, also with a [`Client::me`] running; a failure isn't
+    /// remembered, so the next call tries again.
     fn my_id(&self) -> Result<UserId> {
         if let Some(id) = self.inner.me_id.get() {
             return Ok(*id);
         }
-        let _one_at_a_time = self
+        let mut last = self
             .inner
             .me_fetch
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        match self.inner.me_id.get() {
-            Some(id) => Ok(*id),
-            None => Ok(self.me()?.id),
+        if let Some(id) = self.inner.me_id.get() {
+            return Ok(*id);
         }
+        let user = self.fetch_me()?;
+        let id = user.id;
+        *last = Some((Instant::now(), user));
+        Ok(id)
     }
 
     /// The user's whole library, Ignored entries included, ordered by
@@ -2261,14 +2295,18 @@ impl Client {
         // Set once a 429 is retried: the retry must get out by then.
         let mut retry_deadline: Option<Instant> = None;
         loop {
+            let asked = Instant::now();
             let token = self.inner.tokens.access_token()?;
             self.inner.bucket.acquire(priority, retry_deadline)?;
+            let sent = Instant::now();
             let req = HttpRequest::new(Method::Post, &self.inner.endpoint)
                 .header("authorization", format!("Bearer {token}"))
                 .header("accept", "application/json")
                 .json(&body)
                 .timeout(timeout);
-            let resp = match self.inner.http.send(req) {
+            let sent_result = self.inner.http.send(req);
+            trace_request(op, priority, asked, sent, &sent_result);
+            let resp = match sent_result {
                 Ok(resp) => resp,
                 // The request went out but no answer came back: a write may
                 // have been applied. Never retried.
@@ -2300,6 +2338,35 @@ impl Client {
             return decode_graphql(&resp);
         }
     }
+}
+
+/// With `HARDCOVER_TRACE_REQUESTS` set, logs each request on stderr: its
+/// operation, lane, the time it waited for a token (the rate limit and, on
+/// the first request, the session), the time on the network, and the status.
+/// A network time over a second usually means a new connection.
+fn trace_request(
+    op: &str,
+    priority: Priority,
+    asked: Instant,
+    sent: Instant,
+    result: &Result<crate::http::HttpResponse>,
+) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("HARDCOVER_TRACE_REQUESTS").is_some()) {
+        return;
+    }
+    let outcome = match result {
+        Ok(resp) => resp.status.to_string(),
+        Err(e) => format!("failed: {e}"),
+    };
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let start = *START.get_or_init(|| asked);
+    eprintln!(
+        "[request] +{} ms {op} {priority:?}: waited {} ms, network {} ms, {outcome}",
+        asked.duration_since(start).as_millis(),
+        sent.duration_since(asked).as_millis(),
+        sent.elapsed().as_millis(),
+    );
 }
 
 /// Whether a document is a mutation (each holds one operation).

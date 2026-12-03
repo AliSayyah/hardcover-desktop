@@ -56,6 +56,9 @@ pub fn open_progress(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if let Some(session) = crate::session::SessionScope::current(cx) {
+        session.warm_up();
+    }
     let view = cx.new(|cx| ProgressDialog::new(model, entry, window, cx));
     let input = view.read(cx).input.clone();
     open_dialog(window, cx, move |dialog, window, _| {

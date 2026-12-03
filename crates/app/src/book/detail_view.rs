@@ -234,6 +234,9 @@ pub struct BookDetailView {
     catalog: Option<Catalog>,
     /// Asks for what the book shows, a step at a time ([`SETTLE`]).
     settle: Option<Task<()>>,
+    /// A new book waits to be drawn before anything is asked for it: a view
+    /// out of sight (the shelf's pane while Home shows) asks for nothing.
+    settle_when_drawn: bool,
     privacy: Entity<SelectState<Vec<PrivacyOption>>>,
     /// One picker per book, so editions are fetched once per run.
     edition_pickers: HashMap<BookId, (Entity<EditionPicker>, Subscription)>,
@@ -342,6 +345,7 @@ impl BookDetailView {
             subject: None,
             catalog,
             settle: None,
+            settle_when_drawn: false,
             privacy,
             notes,
             notes_in_rail,
@@ -395,11 +399,11 @@ impl BookDetailView {
         self.shown = None;
         self.read_focus.get_mut().clear();
         self.sync_controls(window, cx);
-        if let Some(book) = self.book(cx) {
-            book_lists::book_shown(book.id, cx);
-        }
         self.tags_expanded = false;
-        self.settle(cx);
+        // Dropped now, so a book passed over asks for nothing; the new one
+        // starts once it is drawn.
+        self.settle = None;
+        self.settle_when_drawn = true;
         cx.notify();
     }
 
@@ -412,6 +416,12 @@ impl BookDetailView {
             self.settle = None;
             return;
         };
+        book_lists::book_shown(book, cx);
+        // A status, rating or progress change may follow: have a connection
+        // ready (nothing if one was used lately).
+        if let Some(session) = crate::session::SessionScope::current(cx) {
+            session.warm_up();
+        }
         self.settle = Some(cx.spawn(async move |this, cx| {
             let mut waited = Duration::ZERO;
             for (at, fetch) in SETTLE {
@@ -1193,6 +1203,13 @@ impl Render for BookDetailView {
         {
             self.renders += 1;
         }
+        if std::mem::take(&mut self.settle_when_drawn) {
+            // After the frame: it updates other models.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.settle(cx));
+            });
+        }
         // The cover first: loading it needs the context mutably, and the
         // rest borrows the book and the entry from the model.
         let cover_url = self
@@ -1614,6 +1631,52 @@ mod tests {
         press(cx, "shift-left");
         redraw(cx);
         assert!(renders(&view, cx) > drawn, "a selection: drawn again");
+    }
+
+    /// A book view out of sight (the shelf's pane while Home shows) asks
+    /// for nothing about the book it holds; drawn, it asks.
+    #[gpui_kit::test]
+    fn a_book_view_out_of_sight_asks_for_nothing(cx: &mut TestAppContext) {
+        struct Host(Entity<BookDetailView>, bool);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                use gpui_kit::prelude::FluentBuilder as _;
+                div().when(self.1, |d| d.child(self.0.clone()))
+            }
+        }
+        let session = SessionScope::for_tests(hardcover_core::demo::client(), None);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            session.install(cx);
+            Catalog::init(&session, cx);
+        });
+        let model = cx.new(|_| LibraryModel::new(session));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            Host(cx.new(|cx| BookDetailView::new(model, window, cx)), false)
+        });
+        let view = host.read_with(cx, |h, _| h.0.clone());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let book = BookSummary::new(BOOK, "Project Hail Mary");
+                v.set_subject(Some(Subject::Book(book)), window, cx);
+            });
+        });
+        settle(cx);
+        let catalog = catalog(&view, cx);
+        let asked = |cx: &mut VisualTestContext| {
+            catalog.details.read_with(cx, |s, _| {
+                let r = s.resource();
+                r.value(&BOOK).is_some() || r.is_loading(&BOOK)
+            })
+        };
+        assert!(!asked(cx), "never drawn: nothing asked");
+        host.update(cx, |h, cx| {
+            h.1 = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        settle(cx);
+        assert!(asked(cx), "drawn: its details asked for");
     }
 
     #[gpui_kit::test]

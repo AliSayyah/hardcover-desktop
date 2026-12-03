@@ -226,6 +226,19 @@ impl SessionScope {
         }
     }
 
+    /// Opens a connection to Hardcover ahead of a write that is likely soon
+    /// ([`Client::warm_up`]), on a thread of its own so it holds none of the
+    /// I/O threads. Does nothing in tests or once the session has ended.
+    pub fn warm_up(&self) {
+        if !self.is_alive() || !matches!(self.inner.io, Io::Threads) {
+            return;
+        }
+        let client = self.inner.client.clone();
+        drop(crate::io::run_on_own_thread("warm-up", move || {
+            client.warm_up();
+        }));
+    }
+
     /// [`Self::run`] for what the user is waiting on: a write, a search, a
     /// page they opened.
     pub fn interactive<R, F>(&self, call: F) -> impl Future<Output = Option<R>> + use<R, F>
