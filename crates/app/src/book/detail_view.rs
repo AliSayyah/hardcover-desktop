@@ -1204,7 +1204,11 @@ impl Render for BookDetailView {
             self.renders += 1;
         }
         if std::mem::take(&mut self.settle_when_drawn) {
-            self.settle(cx);
+            // After the frame: it updates other models.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = this.update(cx, |this, cx| this.settle(cx));
+            });
         }
         // The cover first: loading it needs the context mutably, and the
         // rest borrows the book and the entry from the model.

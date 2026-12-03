@@ -185,9 +185,9 @@ impl UreqTransport {
 }
 
 impl HttpTransport for UreqTransport {
-    /// A `HEAD` request: Hardcover's endpoint answers it with an empty 400,
-    /// keeping the connection, and without a token it runs nothing and
-    /// costs the account no rate limit.
+    /// A `HEAD` request: Hardcover's auth layer answers it with an empty 400,
+    /// keeping the connection. Without a token it runs nothing and costs the
+    /// account no rate limit (checked 2026-12-03 against the daily count).
     fn warm_up(&self, url: &str) {
         let agent = {
             let mut pool = self
