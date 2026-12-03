@@ -113,7 +113,7 @@ where
         who,
         prepare: Box::new(prepare),
         cancelled: context.cancelled.clone(),
-        deadline: context.deadline,
+        deadline: context.ask_by,
         answer: tx,
     });
     if !questions.serving {

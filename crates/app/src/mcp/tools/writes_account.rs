@@ -24,7 +24,8 @@ use super::announce::{Undo, announce, assistant_name};
 use super::confirm::{self, Question};
 use super::writes_library::started;
 use super::{
-    CallContext, book_title, invalid, not_signed_in, ready, session_for, tool, until, when_free,
+    CallContext, book_title, finishing, invalid, not_signed_in, ready, session_for, tool, until,
+    when_free,
 };
 use crate::dates::today;
 use crate::format::{goal_description, goal_period, needs_permission, retargeted_description};
@@ -148,7 +149,7 @@ fn follow_write(
         .followed()
         .map(|_| model.read(cx).is_followed(id) == follow)
         .unwrap_or(false);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let series = series_name(id, context.deadline, cx).await;
         let called = series
             .as_deref()
@@ -162,16 +163,18 @@ fn follow_write(
             return Ok(follow_answer(id, series.as_deref(), follow, false, said));
         }
         let task = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !model.read(cx).is_writing(id),
             |cx| {
-                model.update(cx, |m, cx| {
-                    if follow {
-                        m.follow(id, cx)
-                    } else {
-                        m.unfollow(id, cx)
-                    }
+                Ok({
+                    model.update(cx, |m, cx| {
+                        if follow {
+                            m.follow(id, cx)
+                        } else {
+                            m.unfollow(id, cx)
+                        }
+                    })
                 })
             },
         );
@@ -353,7 +356,7 @@ fn list_book_write(
     let lists = started!(lists_model(cx));
     let who = assistant_name(&context.client);
     let ListBookArgs { list: id, book } = args;
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let list = list_of(&lists, id, context.deadline, cx).await?;
         not_owned_list(&list)?;
         let title = quoted(&book_title(book, context.deadline, cx).await?);
@@ -372,16 +375,18 @@ fn list_book_write(
             return Ok(list_answer(&list, Some((book, !add)), false, said));
         }
         let task = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !lists.read(cx).is_busy(book),
             |cx| {
-                lists.update(cx, |m, cx| {
-                    if add {
-                        m.add(id, book, None, None, cx)
-                    } else {
-                        m.remove(id, book, cx)
-                    }
+                Ok({
+                    lists.update(cx, |m, cx| {
+                        if add {
+                            m.add(id, book, None, None, cx)
+                        } else {
+                            m.remove(id, book, cx)
+                        }
+                    })
                 })
             },
         );
@@ -438,12 +443,12 @@ pub fn create_list(
         ranked: args.ranked,
     };
     let name = quoted(&draft.name);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let (id, _) = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !lists.read(cx).is_writing(),
-            |cx| lists.update(cx, |m, cx| m.create(draft, None, cx)),
+            |cx| Ok(lists.update(cx, |m, cx| m.create(draft, None, cx))),
         )
         .await?;
         let list = list_of(&lists, id, context.deadline, cx).await?;
@@ -466,7 +471,7 @@ pub fn update_list(
     let (args, _) = started!(start("update_list", || ListEditArgs::parse(&args), cx));
     let lists = started!(lists_model(cx));
     let who = assistant_name(&context.client);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let list = list_of(&lists, args.list, context.deadline, cx).await?;
         not_owned_list(&list)?;
         let draft = ListDraft {
@@ -491,10 +496,10 @@ pub fn update_list(
             ));
         }
         let task = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !lists.read(cx).is_writing(),
-            |cx| lists.update(cx, |m, cx| m.update(list.id, draft, cx)),
+            |cx| Ok(lists.update(cx, |m, cx| m.update(list.id, draft, cx))),
         );
         task.await?;
         let said = format!("changed the list {name}");
@@ -518,7 +523,7 @@ pub fn delete_list(
     let (id, _) = started!(start("delete_list", || list_only(&args), cx));
     let lists = started!(lists_model(cx));
     let who = assistant_name(&context.client);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let list = list_of(&lists, id, context.deadline, cx).await?;
         if list.is_owned() {
             return Err(CallError::failed("The Owned list can't be deleted."));
@@ -547,10 +552,10 @@ pub fn delete_list(
         };
         ask.await?;
         let task = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !lists.read(cx).is_writing(),
-            |cx| lists.update(cx, |m, cx| m.delete(id, cx)),
+            |cx| Ok(lists.update(cx, |m, cx| m.delete(id, cx))),
         );
         task.await?;
         let said = format!("deleted the list {}", quoted(&list.name));
@@ -590,7 +595,7 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         structured: json!({ "book_id": book.get(), "owned": owned, "changed": changed }),
         text: said,
     };
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let rows = until(
             context.deadline,
             "Your Owned list is still loading. Try again in a moment.",
@@ -667,10 +672,10 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         }
         let edition = edition.map(|e| e.id);
         let task = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !lists.read(cx).is_busy(book),
-            |cx| lists.update(cx, |m, cx| m.set_owned(book, edition, owned, cx)),
+            |cx| Ok(lists.update(cx, |m, cx| m.set_owned(book, edition, owned, cx))),
         );
         task.await?;
         let said = if owned {
@@ -769,12 +774,12 @@ pub fn create_goal(
         start,
         end,
     };
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let id = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !goals.read(cx).is_writing(),
-            |cx| goals.update(cx, |m, cx| m.create(goal, cx)),
+            |cx| Ok(goals.update(cx, |m, cx| m.create(goal, cx))),
         )
         .await?;
         let goal = goal_of(&goals, id, context.deadline, cx).await?;
@@ -797,7 +802,7 @@ pub fn update_goal(
     let goals = started!(goals_model(cx));
     let who = assistant_name(&context.client);
     let target = args.target;
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let goal = goal_of(&goals, args.goal, context.deadline, cx).await?;
         let period = goal_period(goal.start, goal.end);
         if goal.target == target {
@@ -805,19 +810,21 @@ pub fn update_goal(
             return Ok(goal_answer(&goal, false, said));
         }
         let task = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !goals.read(cx).is_writing(),
             |cx| {
-                goals.update(cx, |m, cx| {
-                    m.update(
-                        goal.id,
-                        move |g| {
-                            g.description = Some(retargeted_description(g, target));
-                            g.target = target;
-                        },
-                        cx,
-                    )
+                Ok({
+                    goals.update(cx, |m, cx| {
+                        m.update(
+                            goal.id,
+                            move |g| {
+                                g.description = Some(retargeted_description(g, target));
+                                g.target = target;
+                            },
+                            cx,
+                        )
+                    })
                 })
             },
         );
@@ -837,7 +844,7 @@ pub fn delete_goal(
     let (id, _) = started!(start("delete_goal", || goal_only(&args), cx));
     let goals = started!(goals_model(cx));
     let who = assistant_name(&context.client);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let goal = goal_of(&goals, id, context.deadline, cx).await?;
         let ask = {
             let goals = goals.clone();
@@ -863,10 +870,10 @@ pub fn delete_goal(
         };
         ask.await?;
         let task = when_free(
-            context.deadline,
+            &context,
             cx,
             |cx| !goals.read(cx).is_writing(),
-            |cx| goals.update(cx, |m, cx| m.delete(id, cx)),
+            |cx| Ok(goals.update(cx, |m, cx| m.delete(id, cx))),
         );
         task.await?;
         let said = format!(
@@ -903,7 +910,7 @@ pub fn never_recommend(
     } else {
         "For you"
     };
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         cx.update(|cx| vibes.update(cx, |m, cx| m.request_system(Demand::Shown, cx)));
         let vibe = until(
             context.deadline,
@@ -939,7 +946,10 @@ pub fn never_recommend(
         let shown = cx.update(|cx| VibesModel::shown_books(&vibe, cx).contains(&book));
         if !shown {
             let mut output = answer(true);
-            output.text = format!("{} is already left out of your recommendations.", quoted(&title));
+            output.text = format!(
+                "{} is already left out of your recommendations.",
+                quoted(&title)
+            );
             return Ok(output);
         }
         let question = {
@@ -954,7 +964,12 @@ pub fn never_recommend(
         };
         let ask = cx.update(|cx| confirm::ask(who.clone(), &context, move |_| Ok(question), cx));
         ask.await?;
-        let task = when_free(context.deadline, cx, |cx| !vibes.read(cx).is_excluding(vibe.id, book), |cx| vibes.update(cx, |m, cx| m.exclude(vibe.id, book, cx)));
+        let task = when_free(
+            &context,
+            cx,
+            |cx| !vibes.read(cx).is_excluding(vibe.id, book),
+            |cx| Ok(vibes.update(cx, |m, cx| m.exclude(vibe.id, book, cx))),
+        );
         task.await?;
         let said = format!("told Hardcover never to recommend {}", quoted(&title));
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));

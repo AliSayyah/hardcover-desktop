@@ -135,14 +135,17 @@ fn begin(tool: &str, args: Value, deadline: Option<Instant>, cx: &mut VisualTest
         .find(|(name, _)| *name == tool)
         .map(|(_, h)| *h)
         .unwrap();
-    let context = CallContext {
-        client: ClientInfo {
+    let mut context = CallContext::starting(
+        ClientInfo {
             name: "claude-code".into(),
             version: None,
         },
-        cancelled: Arc::new(AtomicBool::new(false)),
-        deadline: deadline.unwrap_or_else(|| super::answer_by(catalogue::tool(tool).unwrap())),
-    };
+        Arc::new(AtomicBool::new(false)),
+        catalogue::tool(tool).unwrap(),
+    );
+    if let Some(deadline) = deadline {
+        context.ask_by = deadline;
+    }
     let Value::Object(args) = args else {
         panic!("arguments are an object");
     };
@@ -610,22 +613,70 @@ fn an_accepted_removal_removes(cx: &mut TestAppContext) {
     assert_eq!(announced(), "Claude Code removed “Dune” from your library");
 }
 
-/// A question whose call runs out of time closes, and says so.
+/// A question whose time runs out closes, and says so.
 #[gpui_kit::test]
 fn an_unanswered_question_closes_at_the_deadline(cx: &mut TestAppContext) {
     let (ws, cx) = workspace(cx);
-    let soon = Instant::now() + Duration::from_millis(300);
+    let soon = Instant::now() + Duration::from_secs(1);
     let slot = start(
         "remove_from_library",
         json!({ "book_id": DUNE }),
         Some(soon),
         cx,
     );
-    std::thread::sleep(Duration::from_millis(400));
+    assert!(dialog_open(cx), "the reader is asked");
+    std::thread::sleep(Duration::from_millis(1100));
     let e = reply(&slot, cx).expect_err("unanswered");
     assert_eq!(e.kind, ErrorKind::Timeout);
     assert!(!dialog_open(cx), "the question closed");
     assert!(entry(DUNE, &ws, cx).is_some());
+}
+
+/// A question closes early enough for the write after it to be answered
+/// within the call.
+#[test]
+fn a_question_leaves_the_write_its_time() {
+    let tool = catalogue::tool("remove_from_library").unwrap();
+    let context = CallContext::starting(
+        ClientInfo::unknown(),
+        Arc::new(AtomicBool::new(false)),
+        tool,
+    );
+    assert_eq!(context.deadline - context.ask_by, super::WRITE_ROOM);
+    assert!(context.ask_by > Instant::now() + Duration::from_secs(80));
+}
+
+/// The call ends (its handler dropped) after the reader agreed: the write
+/// still lands, and the reader is still told who made it.
+#[gpui_kit::test]
+fn a_write_outlives_its_call_and_is_announced(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let handler = HANDLERS
+        .iter()
+        .find(|(name, _)| *name == "remove_from_library")
+        .map(|(_, h)| *h)
+        .unwrap();
+    let context = CallContext::starting(
+        ClientInfo {
+            name: "claude-code".into(),
+            version: None,
+        },
+        Arc::new(AtomicBool::new(false)),
+        catalogue::tool("remove_from_library").unwrap(),
+    );
+    let Value::Object(args) = json!({ "book_id": DUNE }) else {
+        unreachable!()
+    };
+    let task = cx.update(|_, cx| handler(args, context, cx));
+    settle(cx);
+    assert!(dialog_open(cx), "the reader is asked");
+    press(cx, "tab");
+    redraw(cx);
+    press(cx, "enter");
+    drop(task);
+    settle(cx);
+    assert!(entry(DUNE, &ws, cx).is_none(), "the write landed");
+    assert_eq!(announced(), "Claude Code removed “Dune” from your library");
 }
 
 #[gpui_kit::test]
@@ -931,4 +982,30 @@ fn a_follow_and_a_ranked_list_change(cx: &mut TestAppContext) {
     assert_eq!(out.structured["on_list"], false);
     assert_eq!(out.structured["changed"], true);
     assert!(shown::take().pop().unwrap().1.is_none());
+}
+
+/// A rating resends the status the book has when the rating goes out, not
+/// the one it had when the call came: progress sent just before moved a
+/// Want to read book to Currently reading, and the rating keeps it there.
+#[gpui_kit::test]
+fn a_rating_after_progress_keeps_the_status_progress_set(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let progress = begin(
+        "update_progress",
+        json!({ "book_id": WANT, "page": 10 }),
+        None,
+        cx,
+    );
+    let rating = begin(
+        "set_rating",
+        json!({ "book_id": WANT, "rating": 4 }),
+        None,
+        cx,
+    );
+    reply(&progress, cx).expect("the progress went through");
+    reply(&rating, cx).expect("the rating went through");
+    let entry = entry(WANT, &ws, cx).unwrap();
+    assert_eq!(entry.status, ReadingStatus::CurrentlyReading);
+    assert_eq!(entry.rating, Rating::new(4.0));
+    assert_eq!(entry.open_read().and_then(|r| r.progress_pages), Some(10));
 }

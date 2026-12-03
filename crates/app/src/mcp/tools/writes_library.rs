@@ -7,7 +7,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
 
 use gpui_kit::{App, AsyncApp, Entity, Task};
 use hardcover_core::auth::scopes::{READ_LIBRARY, WRITE_LIBRARY};
@@ -27,8 +26,8 @@ use super::announce::{Undo, announce, assistant_name};
 use super::confirm::{self, Question};
 use super::library::{entry_output, entry_state};
 use super::{
-    CallContext, invalid, loaded_library, not_signed_in, ready, run_write, session_for, tool,
-    write_now,
+    CallContext, finishing, invalid, loaded_library, not_signed_in, ready, run_write,
+    run_write_with, session_for, tool, write_now,
 };
 use crate::book::detail_view::{
     delete_read_question, delete_review_question, editable_here, remove_question,
@@ -36,7 +35,7 @@ use crate::book::detail_view::{
 use crate::book::progress_dialog::percent_unavailable;
 use crate::book::progress_input::{self, InputUnit, position_words};
 use crate::format::{duration_text, status_label};
-use crate::library::model::{LibraryModel, LibraryWrite, Removed, WriteKind};
+use crate::library::model::{LibraryModel, LibraryWrite, Removed, WriteKind, WriteTarget};
 use crate::library::writes::{
     StatusChange, add_write, edition_write, rating_write, status_change, status_write,
 };
@@ -152,7 +151,7 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
     let who = assistant_name(&context.client);
     let to = args.status;
     let Some(entry) = model.read(cx).entry_for_book(args.book).cloned() else {
-        return add(args.book, to, who, model, context.deadline, cx);
+        return add(args.book, to, who, model, context, cx);
     };
     let Some(change) = status_change(&entry, to) else {
         let said = format!(
@@ -202,7 +201,7 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
             ))
         }
     };
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         if let Some(question) = question {
             question.await?;
             // What the reader agreed to must still be what happens.
@@ -211,8 +210,12 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
                 return Err(changed_meanwhile());
             }
         }
-        let write = cx.update(|cx| status_write(&model, id, to, cx));
-        let written = run_write(&model, write, context.deadline, cx).await?;
+        // Built as it is sent, so the entry it shows meanwhile is the
+        // entry as another write left it.
+        let written = run_write_with(&model, WriteTarget::Entry(id), &context, cx, |cx| {
+            Ok(status_write(&model, id, to, cx))
+        })
+        .await?;
         let undo = (change == StatusChange::Now && reversible(from, to)).then(|| {
             undo_entry(
                 model.clone(),
@@ -247,11 +250,11 @@ fn add(
     status: ReadingStatus,
     who: String,
     model: Entity<LibraryModel>,
-    deadline: Instant,
+    context: CallContext,
     cx: &mut App,
 ) -> Task<CallReply> {
-    cx.spawn(async move |cx| {
-        let written = run_write(&model, add_write(book, status), deadline, cx).await?;
+    finishing(cx, async move |cx| {
+        let written = run_write(&model, add_write(book, status), &context, cx).await?;
         let added = written.clone();
         let id = written.user_book_id;
         let undo = undo_entry(
@@ -401,7 +404,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
             cx,
         )
     });
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         if let Some(question) = question {
             question.await?;
             let open = cx.update(|cx| model.read(cx).entry(id).map(|e| e.open_read().is_some()));
@@ -412,7 +415,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
         let change = run_write(
             &model,
             progress_write(id, read, update, "Couldn't update progress"),
-            context.deadline,
+            &context,
             cx,
         )
         .await?;
@@ -475,10 +478,19 @@ pub fn set_rating(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
         };
         return ready(Ok(entry_answer(&entry, false, said)));
     }
-    let (id, before, keep) = (entry.user_book_id, entry.rating, entry.status);
-    cx.spawn(async move |cx| {
-        let write = rating_write(id, rating, keep, "Couldn't save the rating");
-        let written = run_write(&model, write, context.deadline, cx).await?;
+    let (id, before, book) = (entry.user_book_id, entry.rating, args.book);
+    finishing(cx, async move |cx| {
+        // The status resent is the one the book has when the rating goes
+        // out: a progress update sent just before may have moved it.
+        let written = run_write_with(&model, WriteTarget::Entry(id), &context, cx, |cx| {
+            let keep = model
+                .read(cx)
+                .entry(id)
+                .ok_or_else(|| not_in_library(book))?
+                .status;
+            Ok(rating_write(id, rating, keep, "Couldn't save the rating"))
+        })
+        .await?;
         // The status as it is then, so Undo keeps a status changed since.
         let undo = undo_entry(
             model.clone(),
@@ -517,11 +529,11 @@ pub fn set_notes(args: Map, context: CallContext, cx: &mut App) -> Task<CallRepl
             client.set_private_notes(id, &text)
         })
     };
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let written = run_write(
             &model,
             notes(text.clone(), "Couldn't save your notes"),
-            context.deadline,
+            &context,
             cx,
         )
         .await?;
@@ -606,7 +618,7 @@ pub fn set_review(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
     let (args, session, model) = started!(start("set_review", || ReviewArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
     let who = assistant_name(&context.client);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let saved = current_review(&model, &session, &entry, cx).await?;
         let saved = saved.filter(Review::exists);
         if !editable_here(saved.as_ref()) {
@@ -637,15 +649,23 @@ pub fn set_review(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
             Some(review) => review.reviewed_at,
             None => Some(crate::dates::today()),
         };
-        let (id, keep, markdown) = (entry.user_book_id, entry.status, args.markdown);
-        let write = LibraryWrite::entry(
-            id,
-            WriteKind::Review,
-            "Couldn't save your review",
-            move |c| c.set_review(id, &markdown, spoilers, date, keep),
-        )
-        .any_scope();
-        let written = run_write(&model, write, context.deadline, cx).await?;
+        let (id, book, markdown) = (entry.user_book_id, entry.book.id, args.markdown);
+        let written = run_write_with(&model, WriteTarget::Entry(id), &context, cx, |cx| {
+            // The status as it is when the review goes out.
+            let keep = model
+                .read(cx)
+                .entry(id)
+                .ok_or_else(|| not_in_library(book))?
+                .status;
+            Ok(LibraryWrite::entry(
+                id,
+                WriteKind::Review,
+                "Couldn't save your review",
+                move |c| c.set_review(id, &markdown, spoilers, date, keep),
+            )
+            .any_scope())
+        })
+        .await?;
         if written.review.text().is_none() {
             return Err(CallError::failed(
                 "Hardcover didn't keep the review. Try again.",
@@ -674,7 +694,7 @@ pub fn delete_review(args: Map, context: CallContext, cx: &mut App) -> Task<Call
     let (book, session, model) = started!(start("delete_review", || book_only(&args), cx));
     let entry = started!(entry_of(&model, book, cx));
     let who = assistant_name(&context.client);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let saved = current_review(&model, &session, &entry, cx).await?;
         let Some(saved) = saved.filter(Review::exists) else {
             return Err(CallError::failed(format!(
@@ -711,17 +731,22 @@ pub fn delete_review(args: Map, context: CallContext, cx: &mut App) -> Task<Call
             })
         };
         ask.await?;
-        let keep = cx
-            .update(|cx| model.read(cx).entry(id).map(|e| e.status))
-            .ok_or_else(changed_meanwhile)?;
-        let write = LibraryWrite::entry(
-            id,
-            WriteKind::Review,
-            "Couldn't delete your review",
-            move |c| c.delete_review(id, keep),
-        )
-        .any_scope();
-        let written = run_write(&model, write, context.deadline, cx).await?;
+        let written = run_write_with(&model, WriteTarget::Entry(id), &context, cx, |cx| {
+            // The status as it is when the deletion goes out.
+            let keep = model
+                .read(cx)
+                .entry(id)
+                .ok_or_else(changed_meanwhile)?
+                .status;
+            Ok(LibraryWrite::entry(
+                id,
+                WriteKind::Review,
+                "Couldn't delete your review",
+                move |c| c.delete_review(id, keep),
+            )
+            .any_scope())
+        })
+        .await?;
         if written.review.markdown.is_some() {
             return Err(CallError::failed(
                 "Hardcover still has the review. Try again, or delete it on the Hardcover website.",
@@ -791,14 +816,14 @@ pub fn set_read_dates(args: Map, context: CallContext, cx: &mut App) -> Task<Cal
     }
     let who = assistant_name(&context.client);
     let (id, read) = (entry.user_book_id, read.id);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let write = LibraryWrite::entry(
             id,
             WriteKind::Dates,
             "Couldn't change the dates",
             move |c| c.set_read_dates(read, started, finished),
         );
-        let written = run_write(&model, write, context.deadline, cx).await?;
+        let written = run_write(&model, write, &context, cx).await?;
         let said = format!("changed the dates of a read of {title}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
@@ -812,11 +837,11 @@ pub fn add_past_read(args: Map, context: CallContext, cx: &mut App) -> Task<Call
     let id = entry.user_book_id;
     let edition = entry.edition.as_ref().map(|e| e.id);
     let (started, finished) = (args.started, args.finished);
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         let write = LibraryWrite::entry(id, WriteKind::Reads, "Couldn't add the read", move |c| {
             c.add_read(id, started, finished, edition)
         });
-        let written = run_write(&model, write, context.deadline, cx).await?;
+        let written = run_write(&model, write, &context, cx).await?;
         let said = format!("added a past read of {}", quoted(&written.book.title));
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
@@ -858,13 +883,13 @@ pub fn delete_read(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
             cx,
         )
     };
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         ask.await?;
         let write =
             LibraryWrite::entry(id, WriteKind::Reads, "Couldn't delete the read", move |c| {
                 c.delete_read(id, read)
             });
-        let written = run_write(&model, write, context.deadline, cx).await?;
+        let written = run_write(&model, write, &context, cx).await?;
         let said = format!("deleted a read of {}", quoted(&written.book.title));
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
@@ -917,20 +942,14 @@ pub fn set_edition(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
     }
     let who = assistant_name(&context.client);
     let id = entry.user_book_id;
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         if !edition_of(&session, args.book, args.edition, cx).await? {
             return Err(CallError::failed(format!(
                 "Edition {} isn't an edition of {title}: book lists its editions.",
                 args.edition
             )));
         }
-        let change = run_write(
-            &model,
-            edition_write(id, args.edition),
-            context.deadline,
-            cx,
-        )
-        .await?;
+        let change = run_write(&model, edition_write(id, args.edition), &context, cx).await?;
         let written = change.entry;
         let format = written
             .edition
@@ -981,9 +1000,9 @@ pub fn remove_from_library(args: Map, context: CallContext, cx: &mut App) -> Tas
             cx,
         )
     };
-    cx.spawn(async move |cx| {
+    finishing(cx, async move |cx| {
         ask.await?;
-        run_write(&model, remove_write(id), context.deadline, cx).await?;
+        run_write(&model, remove_write(id), &context, cx).await?;
         let said = format!("removed {} from your library", quoted(&entry.book.title));
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(ToolOutput {

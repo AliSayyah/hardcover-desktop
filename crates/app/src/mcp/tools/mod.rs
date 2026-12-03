@@ -63,16 +63,54 @@ pub struct CallContext {
     /// When a handler must have answered, a little before the tool's
     /// timeout, so a wait that runs out can still say why ([`answer_by`]).
     pub deadline: Instant,
+    /// When a question to the reader must have its answer: [`WRITE_ROOM`]
+    /// before `deadline`, so the write it allows still has time to go out
+    /// and be answered within the call ([`confirm`]).
+    pub ask_by: Instant,
+}
+
+impl CallContext {
+    /// The context of a call of `tool` starting now.
+    fn starting(client: ClientInfo, cancelled: Arc<AtomicBool>, tool: &Tool) -> Self {
+        let deadline = answer_by(tool);
+        Self {
+            client,
+            cancelled,
+            deadline,
+            ask_by: ask_by(deadline),
+        }
+    }
+
+    /// The call was cancelled or timed out: nothing more is sent for it.
+    fn has_ended(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
 }
 
 /// How long before its tool's timeout a call should have answered: room
 /// for the reply to reach the assistant before the link gives up on it.
 const ANSWER_MARGIN: Duration = Duration::from_secs(5);
 
+/// How long a question leaves the write after it: in a 120 s call, the
+/// reader has 90 s to answer. A request may take longer still (its own
+/// timeout is 35 s), so a write that lands after the call ended is
+/// announced all the same ([`finishing`]).
+const WRITE_ROOM: Duration = Duration::from_secs(25);
+
 /// When a call of `tool` starting now must have answered.
 fn answer_by(tool: &Tool) -> Instant {
     Instant::now() + tool.timeout.saturating_sub(ANSWER_MARGIN)
 }
+
+/// When a question asked in a call that must answer by `deadline` closes.
+fn ask_by(deadline: Instant) -> Instant {
+    deadline
+        .checked_sub(WRITE_ROOM)
+        .map_or_else(Instant::now, |at| at.max(Instant::now()))
+}
+
+/// Why nothing was sent: the call ended first.
+const CALL_ENDED: &str = "The call ended before the change was sent. Nothing changed.";
 
 /// A tool's answer, as a task on the foreground.
 type Handler = fn(Map<String, Value>, CallContext, &mut App) -> Task<CallReply>;
@@ -139,11 +177,7 @@ pub fn dispatch(request: CallRequest, responder: Responder, cx: &mut App) {
         return;
     };
     let cancelled = responder.cancelled_flag();
-    let context = CallContext {
-        client: request.client,
-        cancelled: cancelled.clone(),
-        deadline: answer_by(tool),
-    };
+    let context = CallContext::starting(request.client, cancelled.clone(), tool);
     let mut task = handler(request.arguments, context, cx);
     cx.spawn(async move |cx| {
         let executor = cx.background_executor().clone();
@@ -225,20 +259,35 @@ fn main_window(cx: &App) -> Result<AnyWindowHandle, CallError> {
 /// Runs a library write as the views do (`LibraryModel::write`), its
 /// failure the call's error rather than a notification. A write already
 /// running on the same book (an assistant sends calls in parallel) is
-/// waited for, until `deadline`.
+/// waited for, until the call's deadline.
 async fn run_write<T: Written>(
     model: &Entity<LibraryModel>,
     write: LibraryWrite<T>,
-    deadline: Instant,
+    context: &CallContext,
     cx: &mut AsyncApp,
 ) -> Result<T, CallError> {
-    let mut write = Some(write.reported_by_caller());
+    let target = write.target();
+    run_write_with(model, target, context, cx, move |_| Ok(write)).await
+}
+
+/// [`run_write`], the write built by `build` once `target` is free, from
+/// the library as it is then: what another write changed meanwhile (a
+/// status a rating must resend) is what it sends. `build` may say why there
+/// is nothing to send any more. Nothing is sent once the call has ended.
+async fn run_write_with<T: Written>(
+    model: &Entity<LibraryModel>,
+    target: WriteTarget,
+    context: &CallContext,
+    cx: &mut AsyncApp,
+    build: impl FnOnce(&App) -> Result<LibraryWrite<T>, CallError>,
+) -> Result<T, CallError> {
+    let mut build = Some(build);
     let executor = cx.background_executor().clone();
     let outcome = loop {
         let started = cx.update(|cx| {
-            let Some(target) = write.as_ref().map(LibraryWrite::target) else {
-                return Err(CallError::failed(STILL_SAVING));
-            };
+            if context.has_ended() {
+                return Err(CallError::failed(CALL_ENDED));
+            }
             let library = model.read(cx);
             let busy = match target {
                 WriteTarget::Entry(id) => library.pending_write(id).is_some(),
@@ -248,7 +297,8 @@ async fn run_write<T: Written>(
                 return Ok(None);
             }
             let window = main_window(cx)?;
-            let write = write.take().expect("sent once");
+            let build = build.take().expect("sent once");
+            let write = build(cx)?.reported_by_caller();
             window
                 .update(cx, |_, window, cx| {
                     model.update(cx, |m, cx| m.write(write, window, cx))
@@ -259,7 +309,7 @@ async fn run_write<T: Written>(
         if let Some(outcome) = started {
             break outcome;
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= context.deadline {
             return Err(CallError::failed(STILL_SAVING));
         }
         executor.timer(UNTIL_POLL).await;
@@ -275,21 +325,31 @@ async fn run_write<T: Written>(
 
 /// Starts a model's write once `free` says nothing it would refuse is
 /// running (the lists', goals', follows' and vibes' models take one write
-/// at a time), waiting until `deadline`; its result, or why there is none.
+/// at a time), waiting until the call's deadline; its result, or why there
+/// is none. `start` sees the model as it is then, and may say why there is
+/// nothing to send any more. Nothing is sent once the call has ended.
 async fn when_free<T: 'static>(
-    deadline: Instant,
+    context: &CallContext,
     cx: &mut AsyncApp,
     free: impl Fn(&App) -> bool,
-    start: impl FnOnce(&mut App) -> Task<Option<Result<T, SharedString>>>,
+    start: impl FnOnce(&mut App) -> Result<Task<Option<Result<T, SharedString>>>, CallError>,
 ) -> Result<T, CallError> {
     let mut start = Some(start);
     let executor = cx.background_executor().clone();
     let task = loop {
-        let started = cx.update(|cx| (free(cx)).then(|| start.take().map(|s| s(cx))).flatten());
+        let started = cx.update(|cx| {
+            if context.has_ended() {
+                return Err(CallError::failed(CALL_ENDED));
+            }
+            if !free(cx) {
+                return Ok(None);
+            }
+            start.take().expect("started once")(cx).map(Some)
+        })?;
         if let Some(task) = started {
             break task;
         }
-        if Instant::now() >= deadline {
+        if Instant::now() >= context.deadline {
             return Err(CallError::failed(STILL_SAVING));
         }
         executor.timer(UNTIL_POLL).await;
@@ -299,6 +359,26 @@ async fn when_free<T: 'static>(
         Some(Ok(value)) => Ok(value),
         Some(Err(message)) => Err(CallError::failed(message.to_string())),
     }
+}
+
+/// Runs a write handler's `body` to its end even when the call ends first:
+/// `dispatch` drops the handler's task then, but a write already sent still
+/// lands, so its notification must still show. The call's end stops
+/// whatever hasn't been sent yet ([`run_write`], [`when_free`]).
+fn finishing<T: 'static>(
+    cx: &mut App,
+    body: impl AsyncFnOnce(&mut AsyncApp) -> Result<T, CallError> + 'static,
+) -> Task<Result<T, CallError>> {
+    let (tx, rx) = async_channel::bounded(1);
+    cx.spawn(async move |cx| {
+        let _ = tx.try_send(body(cx).await);
+    })
+    .detach();
+    cx.spawn(async move |_| {
+        rx.recv()
+            .await
+            .unwrap_or_else(|_| Err(CallError::failed(CALL_ENDED)))
+    })
 }
 
 /// Runs a library write from the window (an Undo), as the views do: a
