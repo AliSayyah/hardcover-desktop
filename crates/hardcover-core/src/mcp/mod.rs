@@ -19,8 +19,9 @@
 //! - [`link`]: the internal protocol between the server and the app, one
 //!   request per connection, and both of its ends.
 //!
-//! The socket ([`socket_path`]) is `mcp.sock` in the data directory, beside
-//! `instance.sock`; the demo build uses its own ([`demo_socket_path`]).
+//! The socket ([`socket_path`]) is `mcp/mcp.sock` in the data directory,
+//! beside `instance.sock`, in a directory only the user can open; the demo
+//! build uses its own ([`demo_socket_path`]).
 
 pub mod catalogue;
 pub mod link;
@@ -52,22 +53,28 @@ pub const SUPPORTED_VERSIONS: [&str; 4] = [
 pub const SERVER_NAME: &str = "hardcover";
 
 const SOCKET_FILE: &str = "mcp.sock";
-const DEMO_SOCKET_FILE: &str = "mcp-demo.sock";
+/// The socket's own directory, private to the user ([`link::Listener::bind`]).
+const SOCKET_DIR: &str = "mcp";
+const DEMO_SOCKET_DIR: &str = "mcp-demo";
 
-/// Where the app listens: `mcp.sock` in the data directory, beside
-/// `instance.sock`. Only the copy that holds the instance binds it.
+/// Where the app listens: `mcp/mcp.sock` in the data directory, beside
+/// `instance.sock`, in a directory of its own that only the user can open.
+/// Only the copy that holds the instance binds it.
 ///
 /// # Errors
 ///
 /// Returns an error if the home directory can't be located.
 pub fn socket_path() -> Result<PathBuf> {
-    Ok(crate::project_dirs()?.data_dir().join(SOCKET_FILE))
+    Ok(crate::project_dirs()?
+        .data_dir()
+        .join(SOCKET_DIR)
+        .join(SOCKET_FILE))
 }
 
 /// Where the demo build listens. It never claims the instance, so it has a
-/// socket of its own: `$XDG_RUNTIME_DIR/hardcover-desktop/mcp-demo.sock`,
-/// else in a directory of this user's in the temporary directory. Either
-/// directory is made private to the user when the socket is bound.
+/// socket of its own: `$XDG_RUNTIME_DIR/hardcover-desktop/mcp-demo/mcp.sock`,
+/// else `hardcover-desktop-mcp-demo-<uid>/mcp.sock` in the temporary
+/// directory. Either directory is the socket's own, private to the user.
 ///
 /// # Errors
 ///
@@ -75,14 +82,14 @@ pub fn socket_path() -> Result<PathBuf> {
 pub fn demo_socket_path() -> Result<PathBuf> {
     let dirs = crate::project_dirs()?;
     let dir = match dirs.runtime_dir() {
-        Some(dir) => dir.to_owned(),
+        Some(dir) => dir.join(DEMO_SOCKET_DIR),
         None => {
             let uid = link::current_uid()
                 .map_err(|e| Error::Storage(format!("could not tell who is running: {e}")))?;
-            std::env::temp_dir().join(format!("{}-{uid}", crate::APP_DIR_NAME))
+            std::env::temp_dir().join(format!("{}-{DEMO_SOCKET_DIR}-{uid}", crate::APP_DIR_NAME))
         }
     };
-    Ok(dir.join(DEMO_SOCKET_FILE))
+    Ok(dir.join(SOCKET_FILE))
 }
 
 /// The running app's `instance.sock`, which answers whenever the app runs,

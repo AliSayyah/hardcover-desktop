@@ -168,11 +168,13 @@ impl McpHost {
         let bound = io::run(Priority::Interactive, move || {
             let path = super::socket_path().map_err(|e| e.to_string())?;
             let listener = Listener::bind(&path).map_err(|e| e.to_string())?;
-            Ok::<_, String>(listener.serve(move |request, responder| {
-                // The foreground gone (the app quitting): dropping the
-                // responder answers that the call couldn't be taken.
-                let _ = calls.send_blocking((request, responder));
-            }))
+            listener
+                .serve(move |request, responder| {
+                    // The foreground gone (the app quitting): dropping the
+                    // responder answers that the call couldn't be taken.
+                    let _ = calls.send_blocking((request, responder));
+                })
+                .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
             let bound = bound.await;

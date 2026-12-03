@@ -631,8 +631,11 @@ fn the_schema_check_finds_what_breaks_it() {
 
 // ----- the link -----
 
+/// A directory of the test's own, private as the app makes the socket's.
 fn temp() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
 }
 
 fn tool_call(tool: &str) -> ToolCall {
@@ -702,13 +705,15 @@ fn a_call_goes_to_the_app_and_back() {
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600, "private to the user");
     let (seen_tx, seen) = mpsc::channel();
-    let serving = listener.serve(move |request, responder| {
-        seen_tx.send(request.clone()).unwrap();
-        responder.send(Ok(ToolOutput {
-            structured: json!({ "books": [], "total": 0 }),
-            text: format!("{} for {}", request.tool, request.client.name),
-        }));
-    });
+    let serving = listener
+        .serve(move |request, responder| {
+            seen_tx.send(request.clone()).unwrap();
+            responder.send(Ok(ToolOutput {
+                structured: json!({ "books": [], "total": 0 }),
+                text: format!("{} for {}", request.tool, request.client.name),
+            }));
+        })
+        .unwrap();
 
     // The whole chain: stdio server, socket, app.
     let messages = session(
@@ -752,10 +757,13 @@ fn an_older_app_asks_to_be_restarted() {
     let path = dir.path().join("mcp.sock");
     let called = Arc::new(AtomicBool::new(false));
     let flag = called.clone();
-    let _serving = Listener::bind(&path).unwrap().serve(move |_, responder| {
-        flag.store(true, Ordering::Release);
-        responder.send(Err(CallError::failed("unreachable")));
-    });
+    let _serving = Listener::bind(&path)
+        .unwrap()
+        .serve(move |_, responder| {
+            flag.store(true, Ordering::Release);
+            responder.send(Err(CallError::failed("unreachable")));
+        })
+        .unwrap();
     let newer = raw(
         &path,
         &json!({ "version": LINK_VERSION + 1, "tool": "library", "arguments": {}, "client": { "name": "x" } })
@@ -784,7 +792,8 @@ fn hanging_up_cancels_the_call_in_the_app() {
     let (responders_tx, responders) = mpsc::channel();
     let _serving = Listener::bind(&path)
         .unwrap()
-        .serve(move |_, responder| responders_tx.send(responder).unwrap());
+        .serve(move |_, responder| responders_tx.send(responder).unwrap())
+        .unwrap();
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let backend = SocketBackend::new(path, None);
@@ -818,7 +827,8 @@ fn a_reply_the_app_never_sends_is_an_error_not_a_hang() {
     // The handler drops its responder: the app couldn't take the call.
     let _serving = Listener::bind(&path)
         .unwrap()
-        .serve(|_, responder| drop(responder));
+        .serve(|_, responder| drop(responder))
+        .unwrap();
     let error = SocketBackend::new(path, None)
         .call(&tool_call("library"), &AtomicBool::new(false))
         .unwrap_err();
@@ -831,7 +841,10 @@ fn binding_replaces_a_dead_socket_and_refuses_a_live_one() {
     let path = dir.path().join("mcp.sock");
     // Left by a copy that crashed: nobody answers.
     drop(UnixListener::bind(&path).unwrap());
-    let serving = Listener::bind(&path).unwrap().serve(|_, r| drop(r));
+    let serving = Listener::bind(&path)
+        .unwrap()
+        .serve(|_, r| drop(r))
+        .unwrap();
     // Another copy answers now.
     let refused = Listener::bind(&path).err().unwrap();
     assert_eq!(refused.kind(), std::io::ErrorKind::AddrInUse);
@@ -849,26 +862,78 @@ fn binding_replaces_a_dead_socket_and_refuses_a_live_one() {
 }
 
 #[test]
-fn a_shared_directory_is_refused() {
+fn the_sockets_directory_is_made_private() {
     let dir = temp();
+    // Ours but open to others (a umask of 002, or a hand-made directory):
+    // made 0700 before anything is bound in it.
     let shared = dir.path().join("shared");
     std::fs::create_dir(&shared).unwrap();
-    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let refused = Listener::bind(&shared.join("mcp.sock")).err().unwrap();
-    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
-    // The user's own data directory, as a umask of 022 or 002 makes it.
-    for mode in [0o755, 0o775] {
+    for mode in [0o755, 0o775, 0o777] {
         std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(mode)).unwrap();
         let serving = Listener::bind(&shared.join("mcp.sock"))
             .unwrap_or_else(|e| panic!("{mode:o}: {e}"))
-            .serve(|_, r| drop(r));
+            .serve(|_, r| drop(r))
+            .unwrap();
+        let now = std::fs::metadata(&shared).unwrap().permissions().mode();
+        assert_eq!(now & 0o777, 0o700, "from {mode:o}");
         serving.stop();
     }
     // A new directory is made private.
-    let fresh = dir.path().join("fresh/run");
+    let fresh = dir.path().join("fresh/mcp");
     let _listener = Listener::bind(&fresh.join("mcp.sock")).unwrap();
     let mode = std::fs::metadata(&fresh).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
+    // A link in the directory's place is refused, not followed.
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&shared, &link).unwrap();
+    let refused = Listener::bind(&link.join("mcp.sock")).err().unwrap();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn the_server_trusts_only_a_private_directory() {
+    let dir = temp();
+    let open = dir.path().join("open");
+    std::fs::create_dir(&open).unwrap();
+    let path = open.join("mcp.sock");
+    let _serving = Listener::bind(&path)
+        .unwrap()
+        .serve(|_, r| drop(r))
+        .unwrap();
+    // Opened up after the app bound it: anyone could have put a socket there.
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let error = SocketBackend::new(path, None)
+        .call(&tool_call("library"), &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    assert!(error.message.contains("isn't private"), "{}", error.message);
+    // No directory at all: the app has never listened.
+    let error = SocketBackend::new(dir.path().join("none/mcp.sock"), None)
+        .call(&tool_call("library"), &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::NotRunning);
+}
+
+#[test]
+fn stopping_needs_no_socket_file() {
+    let dir = temp();
+    let path = dir.path().join("mcp.sock");
+    let serving = Listener::bind(&path)
+        .unwrap()
+        .serve(|_, r| drop(r))
+        .unwrap();
+    // Gone from under it (a tidy-up, another copy's bind): nothing can
+    // connect to wake it, and stopping must still return.
+    std::fs::remove_file(&path).unwrap();
+    let (done_tx, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        serving.stop();
+        done_tx.send(()).unwrap();
+    });
+    done.recv_timeout(Duration::from_secs(5))
+        .expect("stop returned");
+    // And the path is free to bind again.
+    let _again = Listener::bind(&path).unwrap();
 }
 
 #[test]

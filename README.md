@@ -140,7 +140,7 @@ The assistant starts `hardcover-desktop mcp`, which asks the running app, so the
 
 ## Your data
 
-The app talks to Hardcover's API, and to GitHub to check for updates. With AI assistants turned on, it also answers them on a socket in `~/.local/share/hardcover-desktop/`, open to your user only. It stores the following on your computer:
+The app talks to Hardcover's API, and to GitHub to check for updates. With AI assistants turned on, it also answers them on a socket in `~/.local/share/hardcover-desktop/mcp/`, a directory open to your user only. It stores the following on your computer:
 
 | What | Where |
 | --- | --- |

@@ -188,6 +188,27 @@ impl SocketBackend {
 
     fn exchange(&self, call: &ToolCall, cancelled: &AtomicBool) -> CallReply {
         let tool = catalogue::tool(&call.tool);
+        // Only the app's own socket: one in a directory someone else made
+        // (the demo's, in a shared temporary directory) could be anyone's.
+        if let Some(dir) = self.socket.parent() {
+            match std::fs::symlink_metadata(dir) {
+                Ok(meta) if is_private(&meta) => {}
+                Ok(_) => {
+                    return Err(CallError::failed(format!(
+                        "{} isn't private to you, so it can't be trusted to reach Hardcover Desktop.",
+                        dir.display()
+                    )));
+                }
+                Err(e) if e.kind() == IoErrorKind::NotFound => {
+                    return Err(self.not_listening());
+                }
+                Err(e) => {
+                    return Err(CallError::failed(format!(
+                        "Couldn't reach Hardcover Desktop: {e}."
+                    )));
+                }
+            }
+        }
         let mut stream = match UnixStream::connect(&self.socket) {
             Ok(stream) => stream,
             Err(e)
@@ -283,31 +304,21 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Binds `path`, private to the user (0600), in a directory that is
-    /// the user's and that not everyone can write to, made 0700 if it
-    /// doesn't exist. A group may write to it: under a umask of 002 the
-    /// data directory is 0775, with `instance.sock` beside. A socket file
-    /// nobody answers on is replaced.
+    /// Binds `path` inside its own private directory: the socket's parent
+    /// is made (0700) if missing, must be a directory of this user's, and is
+    /// set to 0700 if it isn't. Binding inside it leaves no moment when
+    /// someone else could connect, or swap the socket. A socket file nobody
+    /// answers on is replaced.
     ///
     /// # Errors
     ///
-    /// Returns an error if the directory isn't safe, another process answers
-    /// on `path`, or the socket can't be bound.
+    /// Returns an error if the directory isn't this user's, another process
+    /// answers on `path`, or the socket can't be bound.
     pub fn bind(path: &Path) -> io::Result<Self> {
         let dir = path
             .parent()
             .ok_or_else(|| io::Error::other("the socket has no directory"))?;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-        let meta = std::fs::metadata(dir)?;
-        if meta.uid() != current_uid()? || meta.mode() & 0o002 != 0 {
-            return Err(io::Error::new(
-                IoErrorKind::PermissionDenied,
-                format!("{} isn't private to this user", dir.display()),
-            ));
-        }
+        let before = private_dir(dir)?;
         match std::fs::symlink_metadata(path) {
             Ok(existing) => {
                 if UnixStream::connect(path).is_ok() {
@@ -329,6 +340,14 @@ impl Listener {
             Err(e) => return Err(e),
         }
         let listener = UnixListener::bind(path)?;
+        // The directory bound in is the one checked, not one put in its place.
+        if private_dir(dir)? != before {
+            let _ = std::fs::remove_file(path);
+            return Err(io::Error::new(
+                IoErrorKind::PermissionDenied,
+                format!("{} was replaced while binding", dir.display()),
+            ));
+        }
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         let inode = std::fs::metadata(path)?.ino();
         Ok(Self {
@@ -341,27 +360,30 @@ impl Listener {
     /// Answers connections on a thread of their own, each served on its own
     /// thread, until the returned [`Serving`] is stopped or dropped. Each
     /// call the catalogue knows goes to `on_call` with its [`Responder`].
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the listener can't be polled, or its thread
+    /// started.
     pub fn serve(
         self,
         on_call: impl Fn(CallRequest, Responder) + Send + Sync + 'static,
-    ) -> Serving {
+    ) -> io::Result<Serving> {
+        // Polled, so stopping never depends on reaching the socket's path.
+        self.listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let on_call = Arc::new(on_call);
-        let mut serving = Serving {
-            stop: stop.clone(),
-            path: self.path.clone(),
-            thread: None,
-        };
-        let spawned = std::thread::Builder::new()
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
             .name("mcp-listener".into())
             .spawn(move || {
-                for stream in self.listener.incoming() {
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match stream {
-                        Ok(stream) => {
+                while !flag.load(Ordering::Acquire) {
+                    match self.listener.accept() {
+                        Ok((stream, _)) => {
+                            if let Err(e) = stream.set_nonblocking(false) {
+                                eprintln!("hardcover: could not answer an assistant: {e}");
+                                continue;
+                            }
                             let on_call = on_call.clone();
                             let spawned = std::thread::Builder::new()
                                 .name("mcp-call".into())
@@ -369,6 +391,9 @@ impl Listener {
                             if let Err(e) = spawned {
                                 eprintln!("hardcover: could not answer an assistant: {e}");
                             }
+                        }
+                        Err(e) if e.kind() == IoErrorKind::WouldBlock => {
+                            std::thread::sleep(ACCEPT_POLL);
                         }
                         Err(e) if e.kind() == IoErrorKind::Interrupted => {}
                         Err(e) => {
@@ -381,13 +406,46 @@ impl Listener {
                 if std::fs::metadata(&self.path).is_ok_and(|m| m.ino() == self.inode) {
                     let _ = std::fs::remove_file(&self.path);
                 }
-            });
-        match spawned {
-            Ok(thread) => serving.thread = Some(thread),
-            Err(e) => eprintln!("hardcover: could not listen for assistants: {e}"),
-        }
-        serving
+            })?;
+        Ok(Serving {
+            stop,
+            thread: Some(thread),
+        })
     }
+}
+
+/// How often the listener looks for a connection, and for being stopped.
+const ACCEPT_POLL: Duration = Duration::from_millis(100);
+
+/// Makes `dir` private to this user (see [`Listener::bind`]); its device
+/// and inode, to tell it from one put in its place.
+fn private_dir(dir: &Path) -> io::Result<(u64, u64)> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    if !meta.is_dir() {
+        return Err(io::Error::new(
+            IoErrorKind::PermissionDenied,
+            format!("{} isn't a directory", dir.display()),
+        ));
+    }
+    if meta.uid() != current_uid()? {
+        return Err(io::Error::new(
+            IoErrorKind::PermissionDenied,
+            format!("{} belongs to another user", dir.display()),
+        ));
+    }
+    if meta.mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok((meta.dev(), meta.ino()))
+}
+
+/// Whether a directory is the user's own and closed to everyone else.
+fn is_private(meta: &std::fs::Metadata) -> bool {
+    meta.is_dir() && current_uid().is_ok_and(|uid| meta.uid() == uid) && meta.mode() & 0o077 == 0
 }
 
 /// A listener answering calls. Stopping it (or dropping it) stops accepting
@@ -395,32 +453,24 @@ impl Listener {
 /// their reply.
 pub struct Serving {
     stop: Arc<AtomicBool>,
-    path: PathBuf,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Serving {
     /// Stops listening, and returns once the socket is gone, so the path
-    /// can be bound again. Blocking for a moment.
+    /// can be bound again: within [`ACCEPT_POLL`], whatever became of the
+    /// socket's file.
     pub fn stop(mut self) {
-        self.wake();
+        self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
-        }
-    }
-
-    /// Wakes the accept; the listener sees the flag, stops and removes its
-    /// socket.
-    fn wake(&self) {
-        if !self.stop.swap(true, Ordering::AcqRel) {
-            let _ = UnixStream::connect(&self.path);
         }
     }
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        self.wake();
+        self.stop.store(true, Ordering::Release);
     }
 }
 

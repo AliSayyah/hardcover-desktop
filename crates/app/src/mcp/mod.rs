@@ -6,7 +6,7 @@
 //! running, whose [`host`] answers through its models, its session and its
 //! catalogue, as the views do (`hardcover_core::mcp` has the protocol).
 //!
-//! - The socket: `mcp.sock` in the data directory, bound only by the copy
+//! - The socket: `mcp/mcp.sock` in the data directory, bound only by the copy
 //!   that holds the instance; the demo build binds its own
 //!   (`hardcover_core::mcp::demo_socket_path`), and its `mcp` talks to it.
 //! - The app listens only while Settings' "AI assistants" switch is on
