@@ -53,8 +53,13 @@ fn brief(entry: &LibraryEntry) -> Map<String, Value> {
 }
 
 fn brief_line(entry: &LibraryEntry) -> String {
+    format!("- {}", brief_text(entry))
+}
+
+/// [`brief_line`] without the list item's marker.
+fn brief_text(entry: &LibraryEntry) -> String {
     format!(
-        "- {} (book {}, entry {})",
+        "{} (book {}, entry {})",
         shape::title_by(&entry.book.title, &entry.book.authors),
         entry.book.id,
         entry.user_book_id
@@ -214,7 +219,7 @@ pub fn digest_output(
                 put(&mut map, "after_title", after.map(|a| a.book.title.clone()));
                 text.push_str(&format!(
                     "\nUp next: {}, {} #{}",
-                    brief_line(e).trim_start_matches("- "),
+                    brief_text(e),
                     next.series,
                     shape::rounded(next.position, 2)
                 ));
@@ -459,13 +464,14 @@ pub fn stats(args: Map<String, Value>, context: CallContext, cx: &mut App) -> Ta
 }
 
 /// The genres and moods of `books`, from the shelves' tags: asked for as
-/// Stats asks, and waited for until `by`.
+/// Stats asks, and waited for until `by`. With them comes why some books'
+/// tags are missing, when they are.
 async fn tags_of(
     model: &gpui_kit::Entity<ShelfTagsModel>,
     books: Vec<BookId>,
     by: Instant,
     cx: &mut AsyncApp,
-) -> Result<tag_stats::TagStats, String> {
+) -> Result<Genres, String> {
     cx.update(|cx| model.update(cx, |m, cx| m.show_books(books.clone(), Demand::Shown, cx)));
     let watch = cx.update(|cx| super::wait::Watch::new().model(model, cx));
     let still = "The genres and moods of these books are still loading. Ask again in a moment.";
@@ -481,13 +487,23 @@ async fn tags_of(
                         crate::format::needs_permission(READ_CATALOG),
                     ))),
                     ShelfTags::Failed(why) => Some(Err(CallError::failed(why.to_string()))),
-                    ShelfTags::Ready { .. } => Some(Ok(tag_stats::compute(&books, |b| m.facts(b)))),
+                    ShelfTags::Ready { failure } => Some(Ok(Genres {
+                        stats: tag_stats::compute(&books, |b| m.facts(b)),
+                        partial: failure.map(|why| why.to_string()),
+                    })),
                 }
             },
             still,
         )
         .await;
     outcome.map_err(|e| e.message)
+}
+
+/// The genres and moods of the books finished in the period, and why some
+/// of their tags couldn't be loaded, if so.
+pub struct Genres {
+    pub stats: tag_stats::TagStats,
+    pub partial: Option<String>,
 }
 
 fn figure(f: &BookFigure, field: &str) -> Value {
@@ -501,7 +517,7 @@ const MONTHS: [&str; 12] = [
 pub fn stats_output(
     stats: &reading_stats::ReadingStats,
     years: &[i32],
-    genres: Result<tag_stats::TagStats, String>,
+    genres: Result<Genres, String>,
 ) -> ToolOutput {
     let round = |x: f64| (x * 10.0).round() / 10.0;
     let mut s = Map::new();
@@ -808,7 +824,7 @@ pub fn stats_output(
     text.push_str(&format!("\nShelves: {}.", shelves.join(", ")));
 
     match genres {
-        Ok(t) => {
+        Ok(Genres { stats: t, partial }) => {
             let rows = |list: Vec<(String, u32)>, field: &str| -> Value {
                 Value::Array(
                     list.into_iter()
@@ -850,6 +866,13 @@ pub fn stats_output(
                     "unknown": t.unknown,
                 }),
             );
+            if let Some(why) = partial {
+                text.push_str(&format!(
+                    "\nSome books' genres and moods couldn't be loaded, so these counts leave \
+                     them out. {why}"
+                ));
+                s.insert("genres_partial".into(), json!(why));
+            }
         }
         Err(why) => {
             text.push_str(&format!("\nGenres and moods: left out. {why}"));

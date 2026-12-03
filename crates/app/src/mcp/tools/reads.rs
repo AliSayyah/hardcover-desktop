@@ -87,10 +87,16 @@ pub fn book_row(book: &BookSummary, status: Option<ReadingStatus>) -> Map<String
     map
 }
 
-/// A catalogue book in one line of text, ids first so they chain.
+/// A catalogue book in one line of text, a list item, ids first so they
+/// chain.
 pub fn book_line(book: &BookSummary, status: Option<ReadingStatus>) -> String {
+    format!("- {}", book_text(book, status))
+}
+
+/// [`book_line`] without the list item's marker.
+pub fn book_text(book: &BookSummary, status: Option<ReadingStatus>) -> String {
     let mut line = format!(
-        "- {} (book {})",
+        "{} (book {})",
         super::shape::title_by(&book.title, &book.authors),
         book.id
     );

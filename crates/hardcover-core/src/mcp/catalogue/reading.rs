@@ -420,6 +420,7 @@ pub(super) fn tools() -> Vec<Tool> {
                     &["fiction", "non_fiction", "neither", "genres", "moods", "unknown"],
                 ),
                 "genres_unavailable": json!({ "type": "string", "description": "Why genres and moods are left out." }),
+                "genres_partial": json!({ "type": "string", "description": "Why some books' genres and moods couldn't be loaded: `genres` counts only the rest." }),
             }),
             &["period", "years", "books", "reads", "pages", "shelves"],
         ),

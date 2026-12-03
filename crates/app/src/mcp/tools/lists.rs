@@ -233,8 +233,8 @@ pub fn list_books_output(
                 .filter(|_| list.ranked)
                 .map_or_default(|p| format!("#{p} "));
             text.push_str(&format!(
-                "\n{}",
-                reads::book_line(&row.book, status).replacen("- ", &format!("- {place}"), 1)
+                "\n- {place}{}",
+                reads::book_text(&row.book, status)
             ));
             Value::Object(map)
         })

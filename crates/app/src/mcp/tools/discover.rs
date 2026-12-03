@@ -373,7 +373,7 @@ pub fn trending_output(
             text.push_str(&format!(
                 "\n{}. {}",
                 ix + 1,
-                reads::book_line(&b.book, status).trim_start_matches("- ")
+                reads::book_text(&b.book, status)
             ));
             Value::Object(map)
         })

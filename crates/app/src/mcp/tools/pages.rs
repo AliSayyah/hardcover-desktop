@@ -121,10 +121,7 @@ pub fn series_output(
             let place = b
                 .position
                 .map_or_default(|p| format!("#{} ", rounded(p, 2)));
-            text.push_str(&format!(
-                "\n{}",
-                reads::book_line(&b.book, status).replacen("- ", &format!("- {place}"), 1)
-            ));
+            text.push_str(&format!("\n- {place}{}", reads::book_text(&b.book, status)));
             Value::Object(map)
         })
         .collect();
@@ -443,7 +440,9 @@ pub fn editions_output(
     offset: usize,
     next_cursor: Option<String>,
 ) -> ToolOutput {
-    let mut text = if editions.is_empty() {
+    let mut text = if editions.is_empty() && offset == 0 {
+        format!("Hardcover lists no editions of book {book}.")
+    } else if editions.is_empty() {
         format!("No more editions of book {book}.")
     } else {
         format!(

@@ -229,6 +229,31 @@ fn stats_cover_all_time_and_a_year(cx: &mut TestAppContext) {
     assert_eq!(kind, ErrorKind::InvalidArguments);
 }
 
+/// Genres and moods with some books' tags missing say so, in the text and
+/// in a field the schema has.
+#[test]
+fn stats_say_when_some_genres_are_missing() {
+    use crate::stats::reading_stats::{self, Period};
+    let stats = reading_stats::compute(&[], crate::dates::today(), Period::All);
+    let genres = super::reading::Genres {
+        stats: crate::stats::tag_stats::TagStats::default(),
+        partial: Some("Hardcover didn't answer.".to_owned()),
+    };
+    let output = super::reading::stats_output(&stats, &[], Ok(genres));
+    let schema = &catalogue::tool("stats").unwrap().output_schema;
+    catalogue::conforms(schema, &output.structured).unwrap();
+    assert_eq!(
+        output.structured["genres_partial"],
+        "Hardcover didn't answer."
+    );
+    assert!(output.structured["genres"].is_object());
+    assert!(
+        output.text.contains("couldn't be loaded"),
+        "{}",
+        output.text
+    );
+}
+
 #[gpui_kit::test]
 fn followed_series_follows_the_trackers_filter_and_sort(cx: &mut TestAppContext) {
     workspace(cx);
@@ -529,6 +554,16 @@ fn editions_mark_the_entrys(cx: &mut TestAppContext) {
         rows.iter()
             .any(|e| e["edition_id"] == yours && e["yours"] == true)
     );
+}
+
+/// A book with no editions at all says so, not "no more".
+#[test]
+fn no_editions_on_the_first_page_is_not_no_more() {
+    let none = super::pages::editions_output(BookId::new(1), &[], None, 0, None);
+    assert!(!none.text.contains("No more"), "{}", none.text);
+    assert!(none.text.contains("no editions"), "{}", none.text);
+    let past = super::pages::editions_output(BookId::new(1), &[], None, 50, None);
+    assert!(past.text.contains("No more"), "{}", past.text);
 }
 
 #[gpui_kit::test]
