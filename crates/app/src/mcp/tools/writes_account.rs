@@ -5,6 +5,8 @@
 //! notification naming the assistant, with Undo for a follow and a list's
 //! book.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::{App, AsyncApp, Entity, Task};
@@ -16,7 +18,7 @@ use hardcover_core::mcp::catalogue::{
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
 use hardcover_core::{
-    BookId, Goal, GoalId, ListDraft, ListId, NewGoal, SeriesId, UserList, VibeKind,
+    BookId, EditionId, Goal, GoalId, ListDraft, ListId, NewGoal, SeriesId, UserList, VibeKind,
 };
 use serde_json::{Map, Value, json};
 
@@ -631,86 +633,77 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         text: said,
     };
     finishing(cx, async move |cx| {
-        let rows = until(
+        cx.update(|cx| lists.update(cx, |m, cx| m.ensure_book(book, cx)));
+        until(
             context.deadline,
             "Your Owned list is still loading. Try again in a moment.",
             cx,
-            {
-                let lists = lists.clone();
-                let mut asked = false;
-                move |cx| {
-                    if !asked {
-                        asked = true;
-                        lists.update(cx, |m, cx| m.ensure_book(book, cx));
-                    }
-                    let model = lists.read(cx);
-                    match model.owned_rows(book) {
-                        Some(rows) => Some(Ok(rows)),
-                        // No Owned list yet: nothing is owned.
-                        None if model.has_loaded() && model.owned_list().is_none() => {
-                            Some(Ok(Vec::new()))
-                        }
-                        None => model
-                            .book_failure(book)
-                            .filter(|_| {
-                                !matches!(model.status(), LoadStatus::Loading)
-                                    && !model.is_busy(book)
-                            })
-                            .map(|why| {
-                                Err(CallError::failed(format!(
-                                    "Couldn't load your lists. {why}"
-                                )))
-                            }),
-                    }
+            |cx| {
+                let model = lists.read(cx);
+                if owned_rows(model, book).is_some() {
+                    return Some(Ok(()));
                 }
+                model
+                    .book_failure(book)
+                    .filter(|_| {
+                        !matches!(model.status(), LoadStatus::Loading) && !model.is_busy(book)
+                    })
+                    .map(|why| {
+                        Err(CallError::failed(format!(
+                            "Couldn't load your lists. {why}"
+                        )))
+                    })
             },
         )
         .await?;
-        if rows.is_empty() != owned {
+        // Worked out again when the question shows, after a yes, and as the
+        // change goes out, so the reader agrees to exactly what is done.
+        let plan_now = {
+            let lists = lists.clone();
+            Rc::new(move |cx: &App| owned_plan(&lists, &library, book, owned, cx))
+        };
+        let plan = cx.update(|cx| plan_now(cx))?;
+        let Some(change) = plan else {
             let said = if owned {
                 format!("{} is already on your Owned list.", quoted(&title))
             } else {
                 format!("{} isn't on your Owned list.", quoted(&title))
             };
             return Ok(answer(false, said));
-        }
-        let edition = entry.edition.clone();
-        let question = if owned {
-            let Some(edition) = edition.clone() else {
-                return Err(CallError::failed(format!(
-                    "{} has no edition chosen, and Hardcover marks editions as owned, not books. \
-                     Choose one with set_edition first.",
-                    quoted(&title)
-                )));
-            };
-            Some(Question {
-                title: owned_title(&title),
-                description: owned_description(&edition, false),
-                ok: "Add",
-                danger: false,
-            })
-        } else {
-            editions_beyond_own(&rows, edition.as_ref().map(|e| e.id)).map(|count| {
-                let (heading, description) = remove_owned_copy(&title, count);
-                Question {
-                    title: heading.to_string(),
-                    description: description.to_owned(),
-                    ok: "Remove",
-                    danger: true,
-                }
-            })
         };
-        if let Some(question) = question {
-            let ask =
-                cx.update(|cx| confirm::ask(who.clone(), &context, move |_| Ok(question), cx));
+        let agreed = if change.question.is_some() {
+            let shown: Rc<RefCell<Option<OwnedChange>>> = Rc::default();
+            let ask = {
+                let (shown, plan_now) = (shown.clone(), plan_now.clone());
+                cx.update(|cx| {
+                    confirm::ask(
+                        who.clone(),
+                        &context,
+                        move |cx| {
+                            let now = plan_now(cx)?.ok_or_else(changed_meanwhile)?;
+                            let question = now.question.clone().ok_or_else(changed_meanwhile)?;
+                            *shown.borrow_mut() = Some(now);
+                            Ok(question)
+                        },
+                        cx,
+                    )
+                })
+            };
             ask.await?;
-        }
-        let edition = edition.map(|e| e.id);
+            shown.take().ok_or_else(changed_meanwhile)?
+        } else {
+            change
+        };
         let task = when_free(
             &context,
             cx,
             |cx| !lists.read(cx).is_busy(book),
-            |cx| Ok(lists.update(cx, |m, cx| m.set_owned(book, edition, owned, cx))),
+            |cx| {
+                if plan_now(cx)?.as_ref() != Some(&agreed) {
+                    return Err(changed_meanwhile());
+                }
+                Ok(lists.update(cx, |m, cx| m.set_owned(book, agreed.edition, owned, cx)))
+            },
         );
         task.await?;
         let said = if owned {
@@ -721,6 +714,82 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(answer(true, format!("Done: {said}.")))
     })
+}
+
+/// The book's rows on the Owned list, once known: none when there is no
+/// Owned list yet.
+fn owned_rows(model: &ListsModel, book: BookId) -> Option<Vec<hardcover_core::ListMembership>> {
+    match model.owned_rows(book) {
+        Some(rows) => Some(rows),
+        None if model.has_loaded() && model.owned_list().is_none() => Some(Vec::new()),
+        None => None,
+    }
+}
+
+/// What turning Owned on or off for a book does, as things are now.
+#[derive(Debug, Clone, PartialEq)]
+struct OwnedChange {
+    /// The entry's edition: what is marked owned.
+    edition: Option<EditionId>,
+    /// What the reader is asked first, if anything.
+    question: Option<Question>,
+}
+
+/// What setting `book` owned (`owned`) would do now: `None` when it already
+/// is so; an error when it can't be done or isn't known yet.
+fn owned_plan(
+    lists: &Entity<ListsModel>,
+    library: &Entity<LibraryModel>,
+    book: BookId,
+    owned: bool,
+    cx: &App,
+) -> Result<Option<OwnedChange>, CallError> {
+    let entry = library.read(cx).entry_for_book(book).ok_or_else(|| {
+        CallError::failed("The book left your library meanwhile. Nothing changed.")
+    })?;
+    let rows = owned_rows(lists.read(cx), book).ok_or_else(|| {
+        CallError::failed("Your Owned list is still loading. Try again in a moment.")
+    })?;
+    if rows.is_empty() != owned {
+        return Ok(None);
+    }
+    let title = &entry.book.title;
+    let edition = entry.edition.as_ref();
+    let question = if owned {
+        let Some(edition) = edition else {
+            return Err(CallError::failed(format!(
+                "{} has no edition chosen, and Hardcover marks editions as owned, not books. \
+                 Choose one with set_edition first.",
+                quoted(title)
+            )));
+        };
+        Some(Question {
+            title: owned_title(title),
+            description: owned_description(edition, false),
+            ok: "Add",
+            danger: false,
+        })
+    } else {
+        editions_beyond_own(&rows, edition.map(|e| e.id)).map(|count| {
+            let (heading, description) = remove_owned_copy(title, count);
+            Question {
+                title: heading.to_string(),
+                description: description.to_owned(),
+                ok: "Remove",
+                danger: true,
+            }
+        })
+    };
+    Ok(Some(OwnedChange {
+        edition: edition.map(|e| e.id),
+        question,
+    }))
+}
+
+fn changed_meanwhile() -> CallError {
+    CallError::failed(
+        "That changed while the reader was being asked, so nothing was changed. Try again.",
+    )
 }
 
 // ----- goals -----
@@ -987,23 +1056,56 @@ pub fn never_recommend(
             );
             return Ok(output);
         }
-        let question = {
-            let (heading, description) = never_recommend_question(&title);
-            Question {
-                title: heading,
-                description: description.to_owned(),
-                ok: "Never recommend",
-                // Nothing is destroyed: the result is primary, as in the app.
-                danger: false,
-            }
+        // Asked, and sent, only while the vibe still recommends the book.
+        let vibe_id = vibe.id;
+        let still_shown = {
+            let vibes = vibes.clone();
+            Rc::new(move |cx: &App| {
+                let vibe = vibes
+                    .read(cx)
+                    .system_vibe(kind)
+                    .filter(|v| v.id == vibe_id)
+                    .cloned();
+                match vibe {
+                    Some(vibe) if VibesModel::shown_books(&vibe, cx).contains(&book) => Ok(()),
+                    _ => Err(CallError::failed(
+                        "Your recommendations changed while the reader was being asked, so \
+                         nothing was changed. Try again.",
+                    )),
+                }
+            })
         };
-        let ask = cx.update(|cx| confirm::ask(who.clone(), &context, move |_| Ok(question), cx));
+        let ask = {
+            let (still_shown, title) = (still_shown.clone(), title.clone());
+            cx.update(|cx| {
+                confirm::ask(
+                    who.clone(),
+                    &context,
+                    move |cx| {
+                        still_shown(cx)?;
+                        let (heading, description) = never_recommend_question(&title);
+                        Ok(Question {
+                            title: heading,
+                            description: description.to_owned(),
+                            ok: "Never recommend",
+                            // Nothing is destroyed: the result is primary, as in
+                            // the app.
+                            danger: false,
+                        })
+                    },
+                    cx,
+                )
+            })
+        };
         ask.await?;
         let task = when_free(
             &context,
             cx,
-            |cx| !vibes.read(cx).is_excluding(vibe.id, book),
-            |cx| Ok(vibes.update(cx, |m, cx| m.exclude(vibe.id, book, cx))),
+            |cx| !vibes.read(cx).is_excluding(vibe_id, book),
+            |cx| {
+                still_shown(cx)?;
+                Ok(vibes.update(cx, |m, cx| m.exclude(vibe_id, book, cx)))
+            },
         );
         task.await?;
         let said = format!("told Hardcover never to recommend {}", quoted(&title));

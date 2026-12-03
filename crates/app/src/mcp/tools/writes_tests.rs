@@ -1221,3 +1221,31 @@ fn catalogue_readers_need_read_catalog(cx: &mut TestAppContext) {
         assert!(message.contains("permission"), "{tool}: {message}");
     }
 }
+
+/// The Owned list's question is made when it shows: one whose book came off
+/// the list while it waited its turn isn't asked at all.
+#[gpui_kit::test]
+fn the_owned_question_is_made_when_it_shows(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let first = begin("delete_list", json!({ "list_id": BOOK_CLUB }), None, cx);
+    settle(cx);
+    let owned = begin(
+        "set_owned",
+        json!({ "book_id": DUNE, "owned": false }),
+        None,
+        cx,
+    );
+    settle(cx);
+    assert!(owned.borrow().is_none(), "it waits for its turn");
+    // Meanwhile the reader takes Dune off the Owned list themselves.
+    ws.lists.update(cx, |m, cx| {
+        m.set_owned(BookId::new(DUNE), None, false, cx).detach();
+    });
+    settle(cx);
+    decline(cx);
+    assert_eq!(reply(&first, cx).unwrap_err().kind, ErrorKind::Declined);
+    let e = reply(&owned, cx).expect_err("nothing left to ask");
+    assert!(e.message.contains("changed"), "{}", e.message);
+    assert!(!dialog_open(cx), "no question about what is already done");
+    assert!(shown::take().is_empty());
+}
