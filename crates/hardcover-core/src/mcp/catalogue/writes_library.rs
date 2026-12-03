@@ -434,7 +434,10 @@ pub(super) fn tools() -> Vec<Tool> {
                 a page or a time with the edition's length (it fails when the length isn't \
                 known). Books read on an audiobook edition count time, others pages: \
                 library_entry's progress.unit says which. With no open read, this moves the book \
-                to currently_reading and starts one, as the app's progress dialog does.",
+                to currently_reading and starts one, as the app's progress dialog does; on a \
+                book that is read, paused or not finished, the reader is asked in Hardcover \
+                Desktop's window first, and if they decline nothing changes and the call fails \
+                saying so.",
             input_schema: input(
                 json!({
                     "book_id": id_schema(),
@@ -447,7 +450,7 @@ pub(super) fn tools() -> Vec<Tool> {
             output_schema: entry_output(),
             annotations: write(false, true),
             scopes: &[READ_LIBRARY, WRITE_LIBRARY],
-            timeout: WRITE_TIMEOUT,
+            timeout: CONFIRM_TIMEOUT,
             validate: |a| ProgressArgs::parse(a).map(|_| ()),
         },
         Tool {

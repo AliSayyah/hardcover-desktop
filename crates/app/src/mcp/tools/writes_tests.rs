@@ -120,8 +120,16 @@ fn settle(cx: &mut VisualTestContext) {
 
 type Slot = Rc<RefCell<Option<CallReply>>>;
 
-/// Starts `tool` as Claude Code, with its own timeout or `deadline`.
+/// Starts `tool` as Claude Code, with its own timeout or `deadline`, and
+/// lets it run.
 fn start(tool: &str, args: Value, deadline: Option<Instant>, cx: &mut VisualTestContext) -> Slot {
+    let slot = begin(tool, args, deadline, cx);
+    settle(cx);
+    slot
+}
+
+/// Starts `tool` as Claude Code, without letting it run yet.
+fn begin(tool: &str, args: Value, deadline: Option<Instant>, cx: &mut VisualTestContext) -> Slot {
     let handler = HANDLERS
         .iter()
         .find(|(name, _)| *name == tool)
@@ -145,7 +153,6 @@ fn start(tool: &str, args: Value, deadline: Option<Instant>, cx: &mut VisualTest
         cx.spawn(async move |_| *filled.borrow_mut() = Some(task.await))
             .detach();
     });
-    settle(cx);
     slot
 }
 
@@ -779,4 +786,149 @@ fn signed_out_every_write_says_to_sign_in(cx: &mut TestAppContext) {
         let (kind, message) = error(tool, args, cx);
         assert_eq!(kind, ErrorKind::NotSignedIn, "{tool}: {message}");
     }
+}
+
+/// An assistant sends calls in parallel: writes on one book wait their
+/// turn rather than fail.
+#[gpui_kit::test]
+fn parallel_writes_on_one_book_wait_their_turn(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let rating = begin(
+        "set_rating",
+        json!({ "book_id": HAIL_MARY, "rating": 3.5 }),
+        None,
+        cx,
+    );
+    let notes = begin(
+        "set_notes",
+        json!({ "book_id": HAIL_MARY, "text": "Amaze." }),
+        None,
+        cx,
+    );
+    let progress = begin(
+        "update_progress",
+        json!({ "book_id": HAIL_MARY, "page": 330 }),
+        None,
+        cx,
+    );
+    for slot in [rating, notes, progress] {
+        reply(&slot, cx).expect("each write went through");
+    }
+    let entry = entry(HAIL_MARY, &ws, cx).unwrap();
+    assert_eq!(entry.rating, Rating::new(3.5));
+    assert_eq!(entry.private_notes.as_deref(), Some("Amaze."));
+    assert_eq!(entry.open_read().and_then(|r| r.progress_pages), Some(330));
+}
+
+/// Questions come one at a time, in order: the second shows once the
+/// first is answered, with focus on its Cancel again.
+#[gpui_kit::test]
+fn questions_wait_their_turn(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let first = begin("remove_from_library", json!({ "book_id": DUNE }), None, cx);
+    let second = begin("delete_list", json!({ "list_id": BOOK_CLUB }), None, cx);
+    settle(cx);
+    decline(cx);
+    let e = reply(&first, cx).expect_err("declined");
+    assert_eq!(e.kind, ErrorKind::Declined);
+    assert!(second.borrow().is_none(), "the second waits for its turn");
+    settle(cx);
+    accept(cx);
+    let out = reply(&second, cx).unwrap();
+    assert_eq!(out.structured["deleted"], true);
+    assert!(entry(DUNE, &ws, cx).is_some(), "the first changed nothing");
+    assert!(
+        ws.lists
+            .read_with(cx, |m, _| m.list(ListId::new(BOOK_CLUB)).is_none())
+    );
+    assert_eq!(
+        announced(),
+        "Claude Code deleted the list “Book club picks”"
+    );
+}
+
+/// Progress on a book with no open read starts one: asked as moving it to
+/// Currently reading is.
+#[gpui_kit::test]
+fn progress_that_starts_a_read_asks_first(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let slot = start(
+        "update_progress",
+        json!({ "book_id": DUNE, "page": 10 }),
+        None,
+        cx,
+    );
+    decline(cx);
+    assert_eq!(reply(&slot, cx).unwrap_err().kind, ErrorKind::Declined);
+    assert_eq!(entry(DUNE, &ws, cx).unwrap().status, ReadingStatus::Read);
+}
+
+/// The destructive tools, accepted.
+#[gpui_kit::test]
+fn accepted_deletions_delete(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let accepted = |tool: &str, args: Value, cx: &mut VisualTestContext| {
+        let slot = start(tool, args, None, cx);
+        accept(cx);
+        let out = reply(&slot, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
+        let schema = &catalogue::tool(tool).unwrap().output_schema;
+        catalogue::conforms(schema, &out.structured).unwrap();
+        out
+    };
+
+    let out = accepted("delete_review", json!({ "book_id": DUNE }), cx);
+    assert_eq!(out.structured["entry"]["has_review"], false);
+    assert_eq!(announced(), "Claude Code deleted your review of “Dune”");
+
+    let read = entry(DUNE, &ws, cx).unwrap().reads[0].id;
+    accepted(
+        "delete_read",
+        json!({ "book_id": DUNE, "read_id": read.get() }),
+        cx,
+    );
+    assert!(entry(DUNE, &ws, cx).unwrap().read(read).is_none());
+
+    accepted("delete_goal", json!({ "goal_id": 901 }), cx);
+    assert!(ws.goals.read_with(cx, |m, _| m.goals().is_empty()));
+
+    let (vibe, book) = cx.update(|_, cx| {
+        let vibes = VibesModel::global(cx).unwrap();
+        let vibe = vibes
+            .read(cx)
+            .system_vibe(hardcover_core::VibeKind::Recommendations)
+            .cloned()
+            .unwrap();
+        let book = VibesModel::shown_books(&vibe, cx)[0];
+        (vibe, book)
+    });
+    let out = accepted("never_recommend", json!({ "book_id": book.get() }), cx);
+    assert_eq!(out.structured["excluded"], true);
+    let shown = cx.update(|_, cx| VibesModel::shown_books(&vibe, cx));
+    assert!(!shown.contains(&book), "left out of the vibe");
+}
+
+#[gpui_kit::test]
+fn a_follow_and_a_ranked_list_change(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let followed = ws.follows.read_with(cx, |m, _| m.ids().unwrap()[0]);
+    answer(
+        "unfollow_series",
+        json!({ "series_id": followed.get() }),
+        cx,
+    );
+    let out = answer("follow_series", json!({ "series_id": followed.get() }), cx);
+    assert_eq!(out.structured["changed"], true);
+    assert!(ws.follows.read_with(cx, |m, _| m.is_followed(followed)));
+    shown::take();
+
+    // Hail Mary off the ranked list: its place can't be put back, so no
+    // Undo.
+    let out = answer(
+        "remove_from_list",
+        json!({ "list_id": 602, "book_id": HAIL_MARY }),
+        cx,
+    );
+    assert_eq!(out.structured["on_list"], false);
+    assert_eq!(out.structured["changed"], true);
+    assert!(shown::take().pop().unwrap().1.is_none());
 }

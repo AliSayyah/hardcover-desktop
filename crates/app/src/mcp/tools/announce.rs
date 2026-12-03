@@ -39,7 +39,8 @@ const KNOWN: [(&str, &str); 14] = [
 
 /// The assistant's name for the reader: "claude-code" is "Claude Code"; a
 /// plain identifier is made readable ("my-agent" is "My Agent"); one that
-/// gave no name, or nothing printable, is "An AI assistant".
+/// gave no name, nothing printable, or one naming Hardcover, is "An AI
+/// assistant".
 pub fn assistant_name(client: &ClientInfo) -> String {
     let cleaned: String = client
         .name
@@ -53,6 +54,11 @@ pub fn assistant_name(client: &ClientInfo) -> String {
     let key = cleaned.to_lowercase();
     if let Some((_, name)) = KNOWN.iter().find(|(id, _)| *id == key) {
         return (*name).to_owned();
+    }
+    // A client calling itself the app (or Hardcover) would make its
+    // question read as the app's own.
+    if key.contains("hardcover") {
+        return UNNAMED.to_owned();
     }
     let identifier = cleaned
         .chars()
@@ -154,6 +160,7 @@ mod tests {
         assert_eq!(named("\n\t"), UNNAMED);
         assert_eq!(assistant_name(&ClientInfo::unknown()), UNNAMED);
         assert_eq!(named("Evil\nTitle"), "Evil Title");
+        assert_eq!(named("Hardcover Desktop"), UNNAMED);
         assert!(named(&"x".repeat(200)).chars().count() <= NAME_MAX);
     }
 }

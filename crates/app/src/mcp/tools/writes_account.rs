@@ -7,7 +7,7 @@
 
 use std::time::Instant;
 
-use gpui_kit::{App, AsyncApp, Entity, SharedString, Task};
+use gpui_kit::{App, AsyncApp, Entity, Task};
 use hardcover_core::auth::scopes::{WRITE_LIBRARY, WRITE_LISTS};
 use hardcover_core::mcp::catalogue::{
     GoalTargetArgs, ListBookArgs, ListEditArgs, NeverRecommendArgs, NewGoalArgs, NewListArgs,
@@ -23,7 +23,9 @@ use serde_json::{Map, Value, json};
 use super::announce::{Undo, announce, assistant_name};
 use super::confirm::{self, Question};
 use super::writes_library::started;
-use super::{CallContext, book_title, invalid, not_signed_in, ready, session_for, tool, until};
+use super::{
+    CallContext, book_title, invalid, not_signed_in, ready, session_for, tool, until, when_free,
+};
 use crate::dates::today;
 use crate::format::{goal_description, goal_period, needs_permission, retargeted_description};
 use crate::goals::goal_view::delete_goal_question;
@@ -44,15 +46,6 @@ use crate::vibes::never_recommend_question;
 /// “Dune”.
 fn quoted(title: &str) -> String {
     format!("“{title}”")
-}
-
-/// A model's write, resolved: `None` when the session ended.
-async fn landed<T: 'static>(task: Task<Option<Result<T, SharedString>>>) -> Result<T, CallError> {
-    match task.await {
-        None => Err(not_signed_in()),
-        Some(Ok(value)) => Ok(value),
-        Some(Err(message)) => Err(CallError::failed(message.to_string())),
-    }
 }
 
 /// The checks every write here starts with: the arguments and the session.
@@ -168,16 +161,21 @@ fn follow_write(
             };
             return Ok(follow_answer(id, series.as_deref(), follow, false, said));
         }
-        let task = cx.update(|cx| {
-            model.update(cx, |m, cx| {
-                if follow {
-                    m.follow(id, cx)
-                } else {
-                    m.unfollow(id, cx)
-                }
-            })
-        });
-        landed(task).await?;
+        let task = when_free(
+            context.deadline,
+            cx,
+            |cx| !model.read(cx).is_writing(id),
+            |cx| {
+                model.update(cx, |m, cx| {
+                    if follow {
+                        m.follow(id, cx)
+                    } else {
+                        m.unfollow(id, cx)
+                    }
+                })
+            },
+        );
+        task.await?;
         let undo_model = model.clone();
         let undo: Undo = Box::new(move |window, cx| {
             if undo_model.read(cx).is_followed(id) != follow {
@@ -373,16 +371,21 @@ fn list_book_write(
             };
             return Ok(list_answer(&list, Some((book, !add)), false, said));
         }
-        let task = cx.update(|cx| {
-            lists.update(cx, |m, cx| {
-                if add {
-                    m.add(id, book, None, None, cx)
-                } else {
-                    m.remove(id, book, cx)
-                }
-            })
-        });
-        landed(task).await?;
+        let task = when_free(
+            context.deadline,
+            cx,
+            |cx| !lists.read(cx).is_busy(book),
+            |cx| {
+                lists.update(cx, |m, cx| {
+                    if add {
+                        m.add(id, book, None, None, cx)
+                    } else {
+                        m.remove(id, book, cx)
+                    }
+                })
+            },
+        );
+        task.await?;
         // Back as it was: the same edition; on a ranked list its place is
         // unknown here, so only an unranked one gets Undo.
         let edition = rows.first().and_then(|r| r.edition_id);
@@ -435,9 +438,14 @@ pub fn create_list(
         ranked: args.ranked,
     };
     let name = quoted(&draft.name);
-    let task = lists.update(cx, |m, cx| m.create(draft, None, cx));
     cx.spawn(async move |cx| {
-        let (id, _) = landed(task).await?;
+        let (id, _) = when_free(
+            context.deadline,
+            cx,
+            |cx| !lists.read(cx).is_writing(),
+            |cx| lists.update(cx, |m, cx| m.create(draft, None, cx)),
+        )
+        .await?;
         let list = list_of(&lists, id, context.deadline, cx).await?;
         let said = format!("created the list {name}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
@@ -482,8 +490,13 @@ pub fn update_list(
                 format!("{name} is already so."),
             ));
         }
-        let task = cx.update(|cx| lists.update(cx, |m, cx| m.update(list.id, draft, cx)));
-        landed(task).await?;
+        let task = when_free(
+            context.deadline,
+            cx,
+            |cx| !lists.read(cx).is_writing(),
+            |cx| lists.update(cx, |m, cx| m.update(list.id, draft, cx)),
+        );
+        task.await?;
         let said = format!("changed the list {name}");
         Ok(cx.update(|cx| {
             announce(format!("{who} {said}"), None, cx);
@@ -533,8 +546,13 @@ pub fn delete_list(
             })
         };
         ask.await?;
-        let task = cx.update(|cx| lists.update(cx, |m, cx| m.delete(id, cx)));
-        landed(task).await?;
+        let task = when_free(
+            context.deadline,
+            cx,
+            |cx| !lists.read(cx).is_writing(),
+            |cx| lists.update(cx, |m, cx| m.delete(id, cx)),
+        );
+        task.await?;
         let said = format!("deleted the list {}", quoted(&list.name));
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(ToolOutput {
@@ -648,8 +666,13 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
             ask.await?;
         }
         let edition = edition.map(|e| e.id);
-        let task = cx.update(|cx| lists.update(cx, |m, cx| m.set_owned(book, edition, owned, cx)));
-        landed(task).await?;
+        let task = when_free(
+            context.deadline,
+            cx,
+            |cx| !lists.read(cx).is_busy(book),
+            |cx| lists.update(cx, |m, cx| m.set_owned(book, edition, owned, cx)),
+        );
+        task.await?;
         let said = if owned {
             format!("added {} to your Owned list", quoted(&title))
         } else {
@@ -746,9 +769,14 @@ pub fn create_goal(
         start,
         end,
     };
-    let task = goals.update(cx, |m, cx| m.create(goal, cx));
     cx.spawn(async move |cx| {
-        let id = landed(task).await?;
+        let id = when_free(
+            context.deadline,
+            cx,
+            |cx| !goals.read(cx).is_writing(),
+            |cx| goals.update(cx, |m, cx| m.create(goal, cx)),
+        )
+        .await?;
         let goal = goal_of(&goals, id, context.deadline, cx).await?;
         let said = format!("created a reading goal: {description}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
@@ -776,19 +804,24 @@ pub fn update_goal(
             let said = format!("The {period} reading goal's target is already {target}.");
             return Ok(goal_answer(&goal, false, said));
         }
-        let task = cx.update(|cx| {
-            goals.update(cx, |m, cx| {
-                m.update(
-                    goal.id,
-                    move |g| {
-                        g.description = Some(retargeted_description(g, target));
-                        g.target = target;
-                    },
-                    cx,
-                )
-            })
-        });
-        landed(task).await?;
+        let task = when_free(
+            context.deadline,
+            cx,
+            |cx| !goals.read(cx).is_writing(),
+            |cx| {
+                goals.update(cx, |m, cx| {
+                    m.update(
+                        goal.id,
+                        move |g| {
+                            g.description = Some(retargeted_description(g, target));
+                            g.target = target;
+                        },
+                        cx,
+                    )
+                })
+            },
+        );
+        task.await?;
         let goal = goal_of(&goals, goal.id, context.deadline, cx).await?;
         let said = format!("changed the {period} reading goal's target to {target}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
@@ -829,8 +862,13 @@ pub fn delete_goal(
             })
         };
         ask.await?;
-        let task = cx.update(|cx| goals.update(cx, |m, cx| m.delete(id, cx)));
-        landed(task).await?;
+        let task = when_free(
+            context.deadline,
+            cx,
+            |cx| !goals.read(cx).is_writing(),
+            |cx| goals.update(cx, |m, cx| m.delete(id, cx)),
+        );
+        task.await?;
         let said = format!(
             "deleted the {} reading goal",
             goal_period(goal.start, goal.end)
@@ -916,8 +954,8 @@ pub fn never_recommend(
         };
         let ask = cx.update(|cx| confirm::ask(who.clone(), &context, move |_| Ok(question), cx));
         ask.await?;
-        let task = cx.update(|cx| vibes.update(cx, |m, cx| m.exclude(vibe.id, book, cx)));
-        landed(task).await?;
+        let task = when_free(context.deadline, cx, |cx| !vibes.read(cx).is_excluding(vibe.id, book), |cx| vibes.update(cx, |m, cx| m.exclude(vibe.id, book, cx)));
+        task.await?;
         let said = format!("told Hardcover never to recommend {}", quoted(&title));
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         let mut output = answer(true);

@@ -36,7 +36,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, FutureExt as _, Task, Window};
+use gpui_kit::{
+    AnyWindowHandle, App, AsyncApp, Entity, FutureExt as _, SharedString, Task, Window,
+};
 use hardcover_core::mcp::catalogue::{self, Tool};
 use hardcover_core::mcp::link::{
     CallError, CallReply, CallRequest, ClientInfo, ErrorKind, OUTDATED, Responder,
@@ -44,7 +46,9 @@ use hardcover_core::mcp::link::{
 use serde_json::{Map, Value};
 
 use crate::format;
-use crate::library::model::{LibraryModel, LibraryWrite, STILL_SAVING, WriteOutcome, Written};
+use crate::library::model::{
+    LibraryModel, LibraryWrite, STILL_SAVING, WriteOutcome, WriteTarget, Written,
+};
 use crate::session::SessionScope;
 
 /// What a handler knows of its call besides the arguments.
@@ -219,27 +223,81 @@ fn main_window(cx: &App) -> Result<AnyWindowHandle, CallError> {
 }
 
 /// Runs a library write as the views do (`LibraryModel::write`), its
-/// failure the call's error rather than a notification.
+/// failure the call's error rather than a notification. A write already
+/// running on the same book (an assistant sends calls in parallel) is
+/// waited for, until `deadline`.
 async fn run_write<T: Written>(
     model: &Entity<LibraryModel>,
     write: LibraryWrite<T>,
+    deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<T, CallError> {
-    let write = write.reported_by_caller();
-    let outcome = cx.update(|cx| {
-        let window = main_window(cx)?;
-        window
-            .update(cx, |_, window, cx| {
-                model.update(cx, |m, cx| m.write(write, window, cx))
-            })
-            .map_err(|_| CallError::failed("Hardcover Desktop's window isn't open."))
-    })?;
+    let mut write = Some(write.reported_by_caller());
+    let executor = cx.background_executor().clone();
+    let outcome = loop {
+        let started = cx.update(|cx| {
+            let Some(target) = write.as_ref().map(LibraryWrite::target) else {
+                return Err(CallError::failed(STILL_SAVING));
+            };
+            let library = model.read(cx);
+            let busy = match target {
+                WriteTarget::Entry(id) => library.pending_write(id).is_some(),
+                WriteTarget::Add(book) => library.is_adding(book),
+            };
+            if busy {
+                return Ok(None);
+            }
+            let window = main_window(cx)?;
+            let write = write.take().expect("sent once");
+            window
+                .update(cx, |_, window, cx| {
+                    model.update(cx, |m, cx| m.write(write, window, cx))
+                })
+                .map(Some)
+                .map_err(|_| CallError::failed("Hardcover Desktop's window isn't open."))
+        })?;
+        if let Some(outcome) = started {
+            break outcome;
+        }
+        if Instant::now() >= deadline {
+            return Err(CallError::failed(STILL_SAVING));
+        }
+        executor.timer(UNTIL_POLL).await;
+    };
     match outcome.await {
         WriteOutcome::Saved(value) => Ok(value),
         WriteOutcome::Failed { message, .. } => Err(CallError::failed(message.to_string())),
         WriteOutcome::Busy => Err(CallError::failed(STILL_SAVING)),
         WriteOutcome::InLibrary => Err(CallError::failed("The book is already in your library.")),
         WriteOutcome::Ended => Err(not_signed_in()),
+    }
+}
+
+/// Starts a model's write once `free` says nothing it would refuse is
+/// running (the lists', goals', follows' and vibes' models take one write
+/// at a time), waiting until `deadline`; its result, or why there is none.
+async fn when_free<T: 'static>(
+    deadline: Instant,
+    cx: &mut AsyncApp,
+    free: impl Fn(&App) -> bool,
+    start: impl FnOnce(&mut App) -> Task<Option<Result<T, SharedString>>>,
+) -> Result<T, CallError> {
+    let mut start = Some(start);
+    let executor = cx.background_executor().clone();
+    let task = loop {
+        let started = cx.update(|cx| (free(cx)).then(|| start.take().map(|s| s(cx))).flatten());
+        if let Some(task) = started {
+            break task;
+        }
+        if Instant::now() >= deadline {
+            return Err(CallError::failed(STILL_SAVING));
+        }
+        executor.timer(UNTIL_POLL).await;
+    };
+    match task.await {
+        None => Err(not_signed_in()),
+        Some(Ok(value)) => Ok(value),
+        Some(Err(message)) => Err(CallError::failed(message.to_string())),
     }
 }
 
