@@ -79,8 +79,18 @@ impl Draft {
 /// True if the app may write over `saved`: there is none, or it is Markdown.
 /// A review written on the website (only its own editor's form, and the plain
 /// text Hardcover makes from it) is read-only here, so a save can't flatten it.
-fn editable_here(saved: Option<&Review>) -> bool {
+pub(crate) fn editable_here(saved: Option<&Review>) -> bool {
     saved.is_none_or(|r| r.markdown.is_some())
+}
+
+/// Deleting the review of the book titled `title`, asked: its title and
+/// sentence.
+pub(crate) fn delete_review_question(title: &str) -> (String, &'static str) {
+    (
+        format!("Delete your review of “{title}”?"),
+        "Its text, spoiler flag and date are deleted from Hardcover. \
+         The book stays in your library.",
+    )
 }
 
 /// Which review write is in flight.
@@ -423,7 +433,8 @@ impl YourReview {
             return;
         };
         let (id, keep) = (entry.user_book_id, entry.status);
-        let title: SharedString = format!("Delete your review of “{}”?", entry.book.title).into();
+        let (title, description) = delete_review_question(&entry.book.title);
+        let title: SharedString = title.into();
         if !editable_here(self.saved_review(id, cx).as_deref()) {
             return;
         }
@@ -432,10 +443,7 @@ impl YourReview {
             let view = view.clone();
             alert
                 .title(title.clone())
-                .description(
-                    "Its text, spoiler flag and date are deleted from Hardcover. \
-                     The book stays in your library.",
-                )
+                .description(description)
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)

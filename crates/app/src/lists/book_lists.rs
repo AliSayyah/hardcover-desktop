@@ -129,7 +129,7 @@ fn edition_phrase(edition: &EditionSummary) -> String {
 
 /// The confirmation's text. `one_way`: the app can't read the list, so it
 /// can't show the book as owned or take it off again.
-fn owned_description(edition: &EditionSummary, one_way: bool) -> String {
+pub(crate) fn owned_description(edition: &EditionSummary, one_way: bool) -> String {
     let mut text = format!(
         "{} goes on your Owned list on Hardcover and appears in your activity, \
          which others may see even if this book is private.",
@@ -139,6 +139,11 @@ fn owned_description(edition: &EditionSummary, one_way: bool) -> String {
         text.push_str(" To take it off the list, use the Hardcover website.");
     }
     text
+}
+
+/// The title of the question before marking a book owned.
+pub(crate) fn owned_title(title: &str) -> String {
+    format!("Add “{title}” to your Owned list?")
 }
 
 /// Asks before marking the entry's edition owned: Hardcover announces it.
@@ -152,7 +157,7 @@ pub fn confirm_owned(entry: &LibraryEntry, window: &mut Window, cx: &mut App) {
     let book = entry.book.id;
     // Without the switch, the notification is the only sign it worked.
     let one_way = offers_one_way_owned(cx);
-    let title: SharedString = format!("Add “{}” to your Owned list?", entry.book.title).into();
+    let title: SharedString = owned_title(&entry.book.title).into();
     let description: SharedString = owned_description(&edition, one_way).into();
     open_alert_dialog(window, cx, move |alert, _, _| {
         let lists = lists.clone();
@@ -213,14 +218,17 @@ fn take_off_owned(entry: &LibraryEntry, window: &mut Window, cx: &mut App) {
 /// How many rows turning Owned off removes, when that takes more than the
 /// entry's own `edition` off the list (another edition, or several); `None`
 /// when only its own goes.
-fn editions_beyond_own(rows: &[ListMembership], edition: Option<EditionId>) -> Option<usize> {
+pub(crate) fn editions_beyond_own(
+    rows: &[ListMembership],
+    edition: Option<EditionId>,
+) -> Option<usize> {
     let own = |row: &ListMembership| edition.is_some() && row.edition_id == edition;
     (!rows.iter().all(own)).then_some(rows.len())
 }
 
 /// The confirmation's title and sentence for taking `count` editions of
 /// `title` off the Owned list.
-fn remove_owned_copy(title: &str, count: usize) -> (SharedString, &'static str) {
+pub(crate) fn remove_owned_copy(title: &str, count: usize) -> (SharedString, &'static str) {
     if count == 1 {
         (
             format!("Remove 1 edition of “{title}” from your Owned list?").into(),

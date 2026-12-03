@@ -342,7 +342,7 @@ fn has_length(measure: Option<Measure>) -> bool {
 }
 
 /// Why % is off for a book counted in `native`.
-fn percent_unavailable(native: InputUnit) -> &'static str {
+pub(crate) fn percent_unavailable(native: InputUnit) -> &'static str {
     match native {
         InputUnit::Time => "Percent needs the audiobook's length, which this edition doesn't list.",
         InputUnit::Page | InputUnit::Percent => {

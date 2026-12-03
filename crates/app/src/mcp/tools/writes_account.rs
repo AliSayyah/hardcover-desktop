@@ -1,0 +1,927 @@
+//! The write tools beyond a library entry, through the models the views
+//! write with: series follows (`FollowsModel`), lists and the Owned list
+//! (`ListsModel`), reading goals (`GoalsModel`) and "Never recommend"
+//! (`VibesModel`). Their failures are the tool's error; a success is a
+//! notification naming the assistant, with Undo for a follow and a list's
+//! book.
+
+use std::time::Instant;
+
+use gpui_kit::{App, AsyncApp, Entity, SharedString, Task};
+use hardcover_core::auth::scopes::{WRITE_LIBRARY, WRITE_LISTS};
+use hardcover_core::mcp::catalogue::{
+    GoalTargetArgs, ListBookArgs, ListEditArgs, NeverRecommendArgs, NewGoalArgs, NewListArgs,
+    OwnedArgs, goal_only, list_only, metric_name, privacy_name, series_only, vibe_name,
+};
+use hardcover_core::mcp::link::{CallError, CallReply};
+use hardcover_core::mcp::server::ToolOutput;
+use hardcover_core::{
+    BookId, Goal, GoalId, ListDraft, ListId, NewGoal, SeriesId, UserList, VibeKind,
+};
+use serde_json::{Map, Value, json};
+
+use super::announce::{Undo, announce, assistant_name};
+use super::confirm::{self, Question};
+use super::writes_library::started;
+use super::{CallContext, book_title, invalid, not_signed_in, ready, session_for, tool, until};
+use crate::dates::today;
+use crate::format::{goal_description, goal_period, needs_permission, retargeted_description};
+use crate::goals::goal_view::delete_goal_question;
+use crate::goals::model::GoalsModel;
+use crate::library::model::LibraryModel;
+use crate::lists::book_lists::{
+    editions_beyond_own, owned_description, owned_title, remove_owned_copy,
+};
+use crate::lists::list_view::delete_list_question;
+use crate::lists::model::ListsModel;
+use crate::notify::notify_failure;
+use crate::resource::{Catalog, Demand, LoadStatus};
+use crate::series::follows::FollowsModel;
+use crate::session::SessionScope;
+use crate::vibes::model::VibesModel;
+use crate::vibes::never_recommend_question;
+
+/// “Dune”.
+fn quoted(title: &str) -> String {
+    format!("“{title}”")
+}
+
+/// A model's write, resolved: `None` when the session ended.
+async fn landed<T: 'static>(task: Task<Option<Result<T, SharedString>>>) -> Result<T, CallError> {
+    match task.await {
+        None => Err(not_signed_in()),
+        Some(Ok(value)) => Ok(value),
+        Some(Err(message)) => Err(CallError::failed(message.to_string())),
+    }
+}
+
+/// The checks every write here starts with: the arguments and the session.
+fn start<A>(
+    name: &str,
+    parse: impl FnOnce() -> Result<A, String>,
+    cx: &App,
+) -> Result<(A, SessionScope), CallError> {
+    let args = parse().map_err(invalid)?;
+    let session = session_for(tool(name), cx)?;
+    Ok((args, session))
+}
+
+// ----- follows -----
+
+/// A series' name: from the library, else its page in the catalogue,
+/// fetched if it must be.
+async fn series_name(id: SeriesId, deadline: Instant, cx: &mut AsyncApp) -> Option<String> {
+    let known = cx.update(|cx| {
+        LibraryModel::global(cx).and_then(|m| {
+            m.read(cx)
+                .entries()
+                .iter()
+                .flat_map(|e| &e.series)
+                .find(|s| s.id == Some(id))
+                .map(|s| s.name.clone())
+        })
+    });
+    if known.is_some() {
+        return known;
+    }
+    let catalog = cx.update(|cx| Catalog::global(cx))?;
+    cx.update(|cx| catalog.request_series(id, Demand::Shown, cx));
+    until(deadline, "", cx, |cx| {
+        let resource = catalog.series.read(cx).resource();
+        if resource.is_loading(&id) {
+            return None;
+        }
+        Some(Ok(resource.value(&id).map(|s| s.name.clone())))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn follows_model(cx: &App) -> Result<Entity<FollowsModel>, CallError> {
+    FollowsModel::global(cx).ok_or_else(not_signed_in)
+}
+
+fn follow_answer(
+    id: SeriesId,
+    name: Option<&str>,
+    followed: bool,
+    changed: bool,
+    said: String,
+) -> ToolOutput {
+    let mut structured = Map::new();
+    structured.insert("series_id".into(), json!(id.get()));
+    if let Some(name) = name {
+        structured.insert("name".into(), json!(name));
+    }
+    structured.insert("followed".into(), json!(followed));
+    structured.insert("changed".into(), json!(changed));
+    ToolOutput {
+        structured: Value::Object(structured),
+        text: said,
+    }
+}
+
+pub fn follow_series(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    follow_write(true, "follow_series", args, context, cx)
+}
+
+pub fn unfollow_series(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    follow_write(false, "unfollow_series", args, context, cx)
+}
+
+/// Follows (`follow`) or unfollows series; Undo does the other.
+fn follow_write(
+    follow: bool,
+    name: &str,
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (id, _) = started!(start(name, || series_only(&args), cx));
+    let model = started!(follows_model(cx));
+    let who = assistant_name(&context.client);
+    // Known: the follows have loaded.
+    let already = model
+        .read(cx)
+        .followed()
+        .map(|_| model.read(cx).is_followed(id) == follow)
+        .unwrap_or(false);
+    cx.spawn(async move |cx| {
+        let series = series_name(id, context.deadline, cx).await;
+        let called = series
+            .as_deref()
+            .map_or_else(|| format!("series {id}"), quoted);
+        if already {
+            let said = if follow {
+                format!("You already follow {called}.")
+            } else {
+                format!("You don't follow {called}.")
+            };
+            return Ok(follow_answer(id, series.as_deref(), follow, false, said));
+        }
+        let task = cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                if follow {
+                    m.follow(id, cx)
+                } else {
+                    m.unfollow(id, cx)
+                }
+            })
+        });
+        landed(task).await?;
+        let undo_model = model.clone();
+        let undo: Undo = Box::new(move |window, cx| {
+            if undo_model.read(cx).is_followed(id) != follow {
+                return;
+            }
+            let task = undo_model.update(cx, |m, cx| {
+                if follow {
+                    m.unfollow(id, cx)
+                } else {
+                    m.follow(id, cx)
+                }
+            });
+            notify_failure(task, "Couldn't undo the follow", window, cx);
+        });
+        let said = if follow {
+            format!("followed {called}")
+        } else {
+            format!("unfollowed {called}")
+        };
+        cx.update(|cx| announce(format!("{who} {said}"), Some(undo), cx));
+        Ok(follow_answer(
+            id,
+            series.as_deref(),
+            follow,
+            true,
+            format!("Done: {said}."),
+        ))
+    })
+}
+
+// ----- lists -----
+
+fn lists_model(cx: &App) -> Result<Entity<ListsModel>, CallError> {
+    ListsModel::global(cx).ok_or_else(not_signed_in)
+}
+
+/// The list's shape in answers.
+fn list_json(list: &UserList) -> Value {
+    let mut map = Map::new();
+    map.insert("list_id".into(), json!(list.id.get()));
+    map.insert("name".into(), json!(list.name));
+    if let Some(description) = list.description.as_deref().filter(|d| !d.is_empty()) {
+        map.insert("description".into(), json!(description));
+    }
+    map.insert("ranked".into(), json!(list.ranked));
+    if let Some(privacy) = list.privacy() {
+        map.insert("privacy".into(), json!(privacy_name(privacy)));
+    }
+    map.insert("books_count".into(), json!(list.books_count));
+    map.insert("owned_list".into(), json!(list.is_owned()));
+    Value::Object(map)
+}
+
+/// Waits for the lists to have loaded; the list `id` then, or why not.
+async fn list_of(
+    lists: &Entity<ListsModel>,
+    id: ListId,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<UserList, CallError> {
+    until(
+        deadline,
+        "Your lists are still loading. Try again in a moment.",
+        cx,
+        |cx| {
+            let model = lists.read(cx);
+            if let Some(list) = model.list(id) {
+                return Some(Ok(list.clone()));
+            }
+            model.has_loaded().then(|| {
+                Err(CallError::failed(format!(
+                    "List {id} isn't one of your lists."
+                )))
+            })
+        },
+    )
+    .await
+}
+
+/// The lists `book` is on, once known (`ListsModel::rows_for`).
+async fn rows_of(
+    lists: &Entity<ListsModel>,
+    book: BookId,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<Vec<hardcover_core::ListMembership>, CallError> {
+    cx.update(|cx| lists.update(cx, |m, cx| m.ensure_book(book, cx)));
+    until(
+        deadline,
+        "Your lists are still loading. Try again in a moment.",
+        cx,
+        |cx| {
+            let model = lists.read(cx);
+            if let Some(rows) = model.rows_for(book) {
+                return Some(Ok(rows));
+            }
+            if model.is_busy(book) {
+                return None;
+            }
+            model
+                .book_failure(book)
+                .filter(|_| !matches!(model.status(), LoadStatus::Loading))
+                .map(|why| {
+                    Err(CallError::failed(format!(
+                        "Couldn't load your lists. {why}"
+                    )))
+                })
+        },
+    )
+    .await
+}
+
+fn list_answer(
+    list: &UserList,
+    book: Option<(BookId, bool)>,
+    changed: bool,
+    said: String,
+) -> ToolOutput {
+    let mut structured = json!({ "list": list_json(list), "changed": changed });
+    if let Some((book, on)) = book {
+        structured["book_id"] = json!(book.get());
+        structured["on_list"] = json!(on);
+    }
+    ToolOutput {
+        structured,
+        text: said,
+    }
+}
+
+/// The list as the model has it now, else as it was.
+fn list_now(lists: &Entity<ListsModel>, list: &UserList, cx: &App) -> UserList {
+    lists
+        .read(cx)
+        .list(list.id)
+        .cloned()
+        .unwrap_or_else(|| list.clone())
+}
+
+fn not_owned_list(list: &UserList) -> Result<(), CallError> {
+    if list.is_owned() {
+        Err(CallError::failed(
+            "That's the Owned list: use set_owned to put a book on it or take it off.",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+pub fn add_to_list(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    list_book_write(true, "add_to_list", args, context, cx)
+}
+
+pub fn remove_from_list(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    list_book_write(false, "remove_from_list", args, context, cx)
+}
+
+/// Puts a book on a list (`add`) or takes it off; Undo does the other, as
+/// the Lists menu does, while it is still so.
+fn list_book_write(
+    add: bool,
+    name: &str,
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (args, _) = started!(start(name, || ListBookArgs::parse(&args), cx));
+    let lists = started!(lists_model(cx));
+    let who = assistant_name(&context.client);
+    let ListBookArgs { list: id, book } = args;
+    cx.spawn(async move |cx| {
+        let list = list_of(&lists, id, context.deadline, cx).await?;
+        not_owned_list(&list)?;
+        let title = quoted(&book_title(book, context.deadline, cx).await?);
+        let rows: Vec<_> = rows_of(&lists, book, context.deadline, cx)
+            .await?
+            .into_iter()
+            .filter(|r| r.list_id == id)
+            .collect();
+        let name = quoted(&list.name);
+        if rows.is_empty() != add {
+            let said = if add {
+                format!("{title} is already on {name}.")
+            } else {
+                format!("{title} isn't on {name}.")
+            };
+            return Ok(list_answer(&list, Some((book, !add)), false, said));
+        }
+        let task = cx.update(|cx| {
+            lists.update(cx, |m, cx| {
+                if add {
+                    m.add(id, book, None, None, cx)
+                } else {
+                    m.remove(id, book, cx)
+                }
+            })
+        });
+        landed(task).await?;
+        // Back as it was: the same edition; on a ranked list its place is
+        // unknown here, so only an unranked one gets Undo.
+        let edition = rows.first().and_then(|r| r.edition_id);
+        let exact = add || (!list.ranked && rows.len() == 1);
+        let undo = exact.then(|| {
+            let lists = lists.clone();
+            Box::new(move |window: &mut gpui_kit::Window, cx: &mut App| {
+                if lists.read(cx).is_on(id, book) != Some(add) {
+                    return;
+                }
+                let task = lists.update(cx, |m, cx| {
+                    if add {
+                        m.remove(id, book, cx)
+                    } else {
+                        m.add(id, book, edition, None, cx)
+                    }
+                });
+                notify_failure(task, "Couldn't change the list", window, cx);
+            }) as Undo
+        });
+        let said = if add {
+            format!("added {title} to {name}")
+        } else {
+            format!("took {title} off {name}")
+        };
+        Ok(cx.update(|cx| {
+            announce(format!("{who} {said}"), undo, cx);
+            list_answer(
+                &list_now(&lists, &list, cx),
+                Some((book, add)),
+                true,
+                format!("Done: {said}."),
+            )
+        }))
+    })
+}
+
+pub fn create_list(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (args, _) = started!(start("create_list", || NewListArgs::parse(&args), cx));
+    let lists = started!(lists_model(cx));
+    let who = assistant_name(&context.client);
+    let draft = ListDraft {
+        name: args.name,
+        description: args.description,
+        privacy: args.privacy,
+        ranked: args.ranked,
+    };
+    let name = quoted(&draft.name);
+    let task = lists.update(cx, |m, cx| m.create(draft, None, cx));
+    cx.spawn(async move |cx| {
+        let (id, _) = landed(task).await?;
+        let list = list_of(&lists, id, context.deadline, cx).await?;
+        let said = format!("created the list {name}");
+        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        Ok(list_answer(
+            &list,
+            None,
+            true,
+            format!("Done: {said} (list {id})."),
+        ))
+    })
+}
+
+pub fn update_list(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (args, _) = started!(start("update_list", || ListEditArgs::parse(&args), cx));
+    let lists = started!(lists_model(cx));
+    let who = assistant_name(&context.client);
+    cx.spawn(async move |cx| {
+        let list = list_of(&lists, args.list, context.deadline, cx).await?;
+        not_owned_list(&list)?;
+        let draft = ListDraft {
+            name: args.name.unwrap_or_else(|| list.name.clone()),
+            description: args
+                .description
+                .unwrap_or_else(|| list.description.clone().unwrap_or_default()),
+            privacy: args.privacy.or_else(|| list.privacy()),
+            ranked: args.ranked.unwrap_or(list.ranked),
+        };
+        let unchanged = draft.name == list.name
+            && draft.description == list.description.clone().unwrap_or_default()
+            && draft.privacy == list.privacy()
+            && draft.ranked == list.ranked;
+        let name = quoted(&draft.name);
+        if unchanged {
+            return Ok(list_answer(
+                &list,
+                None,
+                false,
+                format!("{name} is already so."),
+            ));
+        }
+        let task = cx.update(|cx| lists.update(cx, |m, cx| m.update(list.id, draft, cx)));
+        landed(task).await?;
+        let said = format!("changed the list {name}");
+        Ok(cx.update(|cx| {
+            announce(format!("{who} {said}"), None, cx);
+            list_answer(
+                &list_now(&lists, &list, cx),
+                None,
+                true,
+                format!("Done: {said}."),
+            )
+        }))
+    })
+}
+
+pub fn delete_list(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (id, _) = started!(start("delete_list", || list_only(&args), cx));
+    let lists = started!(lists_model(cx));
+    let who = assistant_name(&context.client);
+    cx.spawn(async move |cx| {
+        let list = list_of(&lists, id, context.deadline, cx).await?;
+        if list.is_owned() {
+            return Err(CallError::failed("The Owned list can't be deleted."));
+        }
+        let ask = {
+            let lists = lists.clone();
+            cx.update(|cx| {
+                confirm::ask(
+                    who.clone(),
+                    &context,
+                    move |cx| {
+                        let list = lists.read(cx).list(id).cloned().ok_or_else(|| {
+                            CallError::failed("The list is gone already. Nothing changed.")
+                        })?;
+                        let (title, description) = delete_list_question(&list.name);
+                        Ok(Question {
+                            title,
+                            description: description.to_owned(),
+                            ok: "Delete",
+                            danger: true,
+                        })
+                    },
+                    cx,
+                )
+            })
+        };
+        ask.await?;
+        let task = cx.update(|cx| lists.update(cx, |m, cx| m.delete(id, cx)));
+        landed(task).await?;
+        let said = format!("deleted the list {}", quoted(&list.name));
+        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        Ok(ToolOutput {
+            structured: json!({ "list_id": id.get(), "deleted": true }),
+            text: format!("Done: {said}."),
+        })
+    })
+}
+
+// ----- the Owned list -----
+
+pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -> Task<CallReply> {
+    let (args, session) = started!(start("set_owned", || OwnedArgs::parse(&args), cx));
+    // Adding goes through `edition_owned`, taking off through the list.
+    let scope = if args.owned {
+        WRITE_LIBRARY
+    } else {
+        WRITE_LISTS
+    };
+    if !session.allows(scope) {
+        return ready(Err(CallError::failed(needs_permission(scope))));
+    }
+    let lists = started!(lists_model(cx));
+    let library = started!(super::loaded_library(cx));
+    let Some(entry) = library.read(cx).entry_for_book(args.book).cloned() else {
+        return ready(Err(CallError::failed(format!(
+            "Book {} isn't in your library. Add it with set_status first.",
+            args.book
+        ))));
+    };
+    let who = assistant_name(&context.client);
+    let (book, owned) = (args.book, args.owned);
+    let title = entry.book.title.clone();
+    let answer = move |changed: bool, said: String| ToolOutput {
+        structured: json!({ "book_id": book.get(), "owned": owned, "changed": changed }),
+        text: said,
+    };
+    cx.spawn(async move |cx| {
+        let rows = until(
+            context.deadline,
+            "Your Owned list is still loading. Try again in a moment.",
+            cx,
+            {
+                let lists = lists.clone();
+                let mut asked = false;
+                move |cx| {
+                    if !asked {
+                        asked = true;
+                        lists.update(cx, |m, cx| m.ensure_book(book, cx));
+                    }
+                    let model = lists.read(cx);
+                    match model.owned_rows(book) {
+                        Some(rows) => Some(Ok(rows)),
+                        // No Owned list yet: nothing is owned.
+                        None if model.has_loaded() && model.owned_list().is_none() => {
+                            Some(Ok(Vec::new()))
+                        }
+                        None => model
+                            .book_failure(book)
+                            .filter(|_| {
+                                !matches!(model.status(), LoadStatus::Loading)
+                                    && !model.is_busy(book)
+                            })
+                            .map(|why| {
+                                Err(CallError::failed(format!(
+                                    "Couldn't load your lists. {why}"
+                                )))
+                            }),
+                    }
+                }
+            },
+        )
+        .await?;
+        if rows.is_empty() != owned {
+            let said = if owned {
+                format!("{} is already on your Owned list.", quoted(&title))
+            } else {
+                format!("{} isn't on your Owned list.", quoted(&title))
+            };
+            return Ok(answer(false, said));
+        }
+        let edition = entry.edition.clone();
+        let question = if owned {
+            let Some(edition) = edition.clone() else {
+                return Err(CallError::failed(format!(
+                    "{} has no edition chosen, and Hardcover marks editions as owned, not books. \
+                     Choose one with set_edition first.",
+                    quoted(&title)
+                )));
+            };
+            Some(Question {
+                title: owned_title(&title),
+                description: owned_description(&edition, false),
+                ok: "Add",
+                danger: false,
+            })
+        } else {
+            editions_beyond_own(&rows, edition.as_ref().map(|e| e.id)).map(|count| {
+                let (heading, description) = remove_owned_copy(&title, count);
+                Question {
+                    title: heading.to_string(),
+                    description: description.to_owned(),
+                    ok: "Remove",
+                    danger: true,
+                }
+            })
+        };
+        if let Some(question) = question {
+            let ask =
+                cx.update(|cx| confirm::ask(who.clone(), &context, move |_| Ok(question), cx));
+            ask.await?;
+        }
+        let edition = edition.map(|e| e.id);
+        let task = cx.update(|cx| lists.update(cx, |m, cx| m.set_owned(book, edition, owned, cx)));
+        landed(task).await?;
+        let said = if owned {
+            format!("added {} to your Owned list", quoted(&title))
+        } else {
+            format!("took {} off your Owned list", quoted(&title))
+        };
+        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        Ok(answer(true, format!("Done: {said}.")))
+    })
+}
+
+// ----- goals -----
+
+fn goals_model(cx: &App) -> Result<Entity<GoalsModel>, CallError> {
+    GoalsModel::global(cx).ok_or_else(not_signed_in)
+}
+
+fn goal_json(goal: &Goal) -> Value {
+    let mut map = Map::new();
+    map.insert("goal_id".into(), json!(goal.id.get()));
+    map.insert("metric".into(), json!(metric_name(&goal.metric)));
+    map.insert("target".into(), json!(goal.target));
+    map.insert(
+        "progress".into(),
+        json!((goal.progress * 10.0).round() / 10.0),
+    );
+    map.insert("start".into(), json!(goal.start.to_string()));
+    map.insert("end".into(), json!(goal.end.to_string()));
+    if let Some(description) = &goal.description {
+        map.insert("description".into(), json!(description));
+    }
+    Value::Object(map)
+}
+
+fn goal_answer(goal: &Goal, changed: bool, said: String) -> ToolOutput {
+    ToolOutput {
+        structured: json!({ "goal": goal_json(goal), "changed": changed }),
+        text: said,
+    }
+}
+
+/// Waits for the goals to have loaded; the goal `id` then, or why not.
+async fn goal_of(
+    goals: &Entity<GoalsModel>,
+    id: GoalId,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<Goal, CallError> {
+    until(
+        deadline,
+        "Your reading goals are still loading. Try again in a moment.",
+        cx,
+        |cx| {
+            let model = goals.read(cx);
+            if let Some(goal) = model.goal(id) {
+                return Some(Ok(goal.clone()));
+            }
+            model.has_loaded().then(|| {
+                Err(CallError::failed(format!(
+                    "Goal {id} isn't one of your reading goals."
+                )))
+            })
+        },
+    )
+    .await
+}
+
+pub fn create_goal(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (args, _) = started!(start("create_goal", || NewGoalArgs::parse(&args), cx));
+    let goals = started!(goals_model(cx));
+    let who = assistant_name(&context.client);
+    // As the new-goal form: this calendar year unless given.
+    let year = chrono::Datelike::year(&today());
+    let start = args
+        .start
+        .or_else(|| hardcover_core::Date::from_ymd_opt(year, 1, 1));
+    let end = args
+        .end
+        .or_else(|| hardcover_core::Date::from_ymd_opt(year, 12, 31));
+    let (Some(start), Some(end)) = (start, end) else {
+        return ready(Err(invalid("Give `start` and `end`.".into())));
+    };
+    if end < start {
+        return ready(Err(invalid("`end` can't be before `start`.".into())));
+    }
+    let description = goal_description(&args.metric, args.target, start, end);
+    let goal = NewGoal {
+        description: description.clone(),
+        metric: args.metric,
+        target: args.target,
+        start,
+        end,
+    };
+    let task = goals.update(cx, |m, cx| m.create(goal, cx));
+    cx.spawn(async move |cx| {
+        let id = landed(task).await?;
+        let goal = goal_of(&goals, id, context.deadline, cx).await?;
+        let said = format!("created a reading goal: {description}");
+        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        Ok(goal_answer(
+            &goal,
+            true,
+            format!("Done: {said} (goal {id})."),
+        ))
+    })
+}
+
+pub fn update_goal(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (args, _) = started!(start("update_goal", || GoalTargetArgs::parse(&args), cx));
+    let goals = started!(goals_model(cx));
+    let who = assistant_name(&context.client);
+    let target = args.target;
+    cx.spawn(async move |cx| {
+        let goal = goal_of(&goals, args.goal, context.deadline, cx).await?;
+        let period = goal_period(goal.start, goal.end);
+        if goal.target == target {
+            let said = format!("The {period} reading goal's target is already {target}.");
+            return Ok(goal_answer(&goal, false, said));
+        }
+        let task = cx.update(|cx| {
+            goals.update(cx, |m, cx| {
+                m.update(
+                    goal.id,
+                    move |g| {
+                        g.description = Some(retargeted_description(g, target));
+                        g.target = target;
+                    },
+                    cx,
+                )
+            })
+        });
+        landed(task).await?;
+        let goal = goal_of(&goals, goal.id, context.deadline, cx).await?;
+        let said = format!("changed the {period} reading goal's target to {target}");
+        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        Ok(goal_answer(&goal, true, format!("Done: {said}.")))
+    })
+}
+
+pub fn delete_goal(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (id, _) = started!(start("delete_goal", || goal_only(&args), cx));
+    let goals = started!(goals_model(cx));
+    let who = assistant_name(&context.client);
+    cx.spawn(async move |cx| {
+        let goal = goal_of(&goals, id, context.deadline, cx).await?;
+        let ask = {
+            let goals = goals.clone();
+            cx.update(|cx| {
+                confirm::ask(
+                    who.clone(),
+                    &context,
+                    move |cx| {
+                        let goal = goals.read(cx).goal(id).cloned().ok_or_else(|| {
+                            CallError::failed("The goal is gone already. Nothing changed.")
+                        })?;
+                        let (title, description) = delete_goal_question(&goal);
+                        Ok(Question {
+                            title,
+                            description: description.to_owned(),
+                            ok: "Delete",
+                            danger: true,
+                        })
+                    },
+                    cx,
+                )
+            })
+        };
+        ask.await?;
+        let task = cx.update(|cx| goals.update(cx, |m, cx| m.delete(id, cx)));
+        landed(task).await?;
+        let said = format!(
+            "deleted the {} reading goal",
+            goal_period(goal.start, goal.end)
+        );
+        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        Ok(ToolOutput {
+            structured: json!({ "goal_id": id.get(), "deleted": true }),
+            text: format!("Done: {said}."),
+        })
+    })
+}
+
+// ----- never_recommend -----
+
+pub fn never_recommend(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
+    let (args, _) = started!(start(
+        "never_recommend",
+        || NeverRecommendArgs::parse(&args),
+        cx
+    ));
+    let Some(vibes) = VibesModel::global(cx) else {
+        return ready(Err(not_signed_in()));
+    };
+    let who = assistant_name(&context.client);
+    let NeverRecommendArgs { book, vibe: kind } = args;
+    let named = if kind == VibeKind::TopPicks {
+        "Top picks"
+    } else {
+        "For you"
+    };
+    cx.spawn(async move |cx| {
+        cx.update(|cx| vibes.update(cx, |m, cx| m.request_system(Demand::Shown, cx)));
+        let vibe = until(
+            context.deadline,
+            "Your recommendations are still loading. Try again in a moment.",
+            cx,
+            |cx| {
+                let model = vibes.read(cx);
+                if matches!(model.system_status(), LoadStatus::Loading) {
+                    return None;
+                }
+                if let Some(vibe) = model.system_vibe(kind) {
+                    return Some(Ok(vibe.clone()));
+                }
+                Some(Err(CallError::failed(if model.system_loaded() {
+                    format!("You have no {named} recommendations yet.")
+                } else {
+                    "Couldn't load your recommendations. Try again.".to_owned()
+                })))
+            },
+        )
+        .await?;
+        let title = book_title(book, context.deadline, cx).await?;
+        if !vibe.book_ids.contains(&book) {
+            return Err(CallError::failed(format!(
+                "{} isn't among your {named} recommendations.",
+                quoted(&title)
+            )));
+        }
+        let answer = |excluded| ToolOutput {
+            structured: json!({ "book_id": book.get(), "vibe": vibe_name(kind), "excluded": excluded }),
+            text: String::new(),
+        };
+        let shown = cx.update(|cx| VibesModel::shown_books(&vibe, cx).contains(&book));
+        if !shown {
+            let mut output = answer(true);
+            output.text = format!("{} is already left out of your recommendations.", quoted(&title));
+            return Ok(output);
+        }
+        let question = {
+            let (heading, description) = never_recommend_question(&title);
+            Question {
+                title: heading,
+                description: description.to_owned(),
+                ok: "Never recommend",
+                // Nothing is destroyed: the result is primary, as in the app.
+                danger: false,
+            }
+        };
+        let ask = cx.update(|cx| confirm::ask(who.clone(), &context, move |_| Ok(question), cx));
+        ask.await?;
+        let task = cx.update(|cx| vibes.update(cx, |m, cx| m.exclude(vibe.id, book, cx)));
+        landed(task).await?;
+        let said = format!("told Hardcover never to recommend {}", quoted(&title));
+        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        let mut output = answer(true);
+        output.text = format!("Done: {said}.");
+        Ok(output)
+    })
+}

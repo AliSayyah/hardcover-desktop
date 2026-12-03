@@ -451,14 +451,63 @@ pub fn open_alert_dialog_on_result(
     open_alert(window, cx, build, AlertFocus::Result);
 }
 
+/// The focus handles of an alert's two buttons, for an opener that must
+/// tell later whether its alert is the dialog in front ([`alert_in_front`]):
+/// one that closes it from outside, when what it asks about is gone.
+#[derive(Clone)]
+pub struct AlertHandles {
+    pub cancel: FocusHandle,
+    pub ok: FocusHandle,
+}
+
+impl AlertHandles {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            cancel: cx.focus_handle(),
+            ok: cx.focus_handle(),
+        }
+    }
+}
+
+/// [`open_alert_dialog`], its buttons focused through `handles`.
+pub fn open_alert_dialog_with(
+    handles: AlertHandles,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
+) {
+    open_alert_with(handles, window, cx, build, AlertFocus::Cancel);
+}
+
+/// Whether the alert focused through `handles` is the dialog in front:
+/// focus is on one of its buttons, or nowhere.
+pub fn alert_in_front(handles: &AlertHandles, window: &Window, cx: &App) -> bool {
+    window.focused(cx).is_none()
+        || handles.cancel.is_focused(window)
+        || handles.ok.is_focused(window)
+}
+
 fn open_alert(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
     focus: AlertFocus,
 ) {
-    let cancel_focus = cx.focus_handle();
-    let ok_focus = cx.focus_handle();
+    let handles = AlertHandles::new(cx);
+    open_alert_with(handles, window, cx, build, focus);
+}
+
+fn open_alert_with(
+    handles: AlertHandles,
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
+    focus: AlertFocus,
+) {
+    let AlertHandles {
+        cancel: cancel_focus,
+        ok: ok_focus,
+    } = handles;
     // The kit focuses the dialog's shell as it opens; initial focus is set
     // on the first build of this opening only, so a later rebuild never
     // takes it from where the reader moved it.

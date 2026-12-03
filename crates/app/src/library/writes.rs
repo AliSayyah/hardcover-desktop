@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{App, Context, Entity, Subscription, Window};
 use hardcover_core::auth::scopes::WRITE_LIBRARY;
-use hardcover_core::{BookId, EditionId, LibraryEntry, Rating, ReadingStatus, UserBookId};
+use hardcover_core::{
+    BookId, EditionChange, EditionId, LibraryEntry, Rating, ReadingStatus, UserBookId,
+};
 
 use super::model::{LibraryModel, LibraryWrite, WriteKind, WriteOutcome};
 use crate::format::{progress_summary, short_position};
@@ -20,10 +22,15 @@ pub(crate) fn add_to_library(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let write = LibraryWrite::add(book, "Couldn't add the book", move |client| {
-        client.add_to_library(book, status)
-    });
+    let write = add_write(book, status);
     drop(library.update(cx, |model, cx| model.write(write, window, cx)));
+}
+
+/// The write [`add_to_library`] makes.
+pub(crate) fn add_write(book: BookId, status: ReadingStatus) -> LibraryWrite<LibraryEntry> {
+    LibraryWrite::add(book, "Couldn't add the book", move |client| {
+        client.add_to_library(book, status)
+    })
 }
 
 /// Changes an entry's status.
@@ -34,6 +41,17 @@ pub(crate) fn set_status(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let write = status_write(library, id, status, cx);
+    drop(library.update(cx, |model, cx| model.write(write, window, cx)));
+}
+
+/// The write [`set_status`] makes.
+pub(crate) fn status_write(
+    library: &Entity<LibraryModel>,
+    id: UserBookId,
+    status: ReadingStatus,
+    cx: &App,
+) -> LibraryWrite<LibraryEntry> {
     let mut write = LibraryWrite::entry(
         id,
         WriteKind::Status,
@@ -47,7 +65,7 @@ pub(crate) fn set_status(
         foreseen.status = status;
         write = write.shows(foreseen);
     }
-    drop(library.update(cx, |model, cx| model.write(write, window, cx)));
+    write
 }
 
 /// What moving an entry to another status does to its reads, and so
@@ -172,12 +190,7 @@ pub(crate) fn set_edition(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let write = LibraryWrite::entry(
-        id,
-        WriteKind::Edition,
-        "Couldn't change the edition",
-        move |client| client.set_edition(id, edition),
-    );
+    let write = edition_write(id, edition);
     let outcome = library.update(cx, |model, cx| model.write(write, window, cx));
     window
         .spawn(cx, async move |cx| {
@@ -197,6 +210,29 @@ pub(crate) fn set_edition(
             }
         })
         .detach();
+}
+
+/// The write [`set_edition`] makes.
+pub(crate) fn edition_write(id: UserBookId, edition: EditionId) -> LibraryWrite<EditionChange> {
+    LibraryWrite::entry(
+        id,
+        WriteKind::Edition,
+        "Couldn't change the edition",
+        move |client| client.set_edition(id, edition),
+    )
+}
+
+/// The write that rates entry `id`, keeping its status `keep`, as
+/// [`Ratings`] sends it.
+pub(crate) fn rating_write(
+    id: UserBookId,
+    rating: Option<Rating>,
+    keep: ReadingStatus,
+    failure_title: &'static str,
+) -> LibraryWrite<LibraryEntry> {
+    LibraryWrite::entry(id, WriteKind::Rating, failure_title, move |client| {
+        client.set_rating(id, rating, keep)
+    })
 }
 
 /// Ratings asked for and not yet saved, per entry, for a view with rating
@@ -287,12 +323,7 @@ impl Ratings {
             }
             // Sending the status keeps Hardcover from marking the book Read.
             let keep = entry.status;
-            let write = LibraryWrite::entry(
-                id,
-                WriteKind::Rating,
-                "Couldn't save the rating",
-                move |client| client.set_rating(id, rating, keep),
-            );
+            let write = rating_write(id, rating, keep, "Couldn't save the rating");
             // The write's result reaches this through the model's notify.
             drop(self.library.update(cx, |m, cx| m.write(write, window, cx)));
         }

@@ -1,0 +1,159 @@
+//! What the reader sees of an assistant's change: a notification in the
+//! window naming the assistant ("Claude Code rated “Dune” 4.5 stars"), with
+//! Undo when the change can be taken back exactly.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{App, Window};
+use hardcover_core::mcp::link::ClientInfo;
+
+/// What an assistant is called when it gives no usable name.
+pub const UNNAMED: &str = "An AI assistant";
+
+/// The most of a client's own name shown: it goes into a title the reader
+/// trusts, so a long one is cut rather than shown whole.
+const NAME_MAX: usize = 32;
+
+/// Names of assistants as their makers write them, by the name their MCP
+/// client gives, lowercased.
+const KNOWN: [(&str, &str); 14] = [
+    ("claude-code", "Claude Code"),
+    ("claude-ai", "Claude"),
+    ("claude", "Claude"),
+    ("claude-desktop", "Claude"),
+    ("cursor", "Cursor"),
+    ("cursor-vscode", "Cursor"),
+    ("codex", "Codex"),
+    ("codex-mcp-client", "Codex"),
+    ("gemini-cli", "Gemini CLI"),
+    ("visual studio code", "VS Code"),
+    ("vscode", "VS Code"),
+    ("zed", "Zed"),
+    ("goose", "Goose"),
+    ("windsurf", "Windsurf"),
+];
+
+/// The assistant's name for the reader: "claude-code" is "Claude Code"; a
+/// plain identifier is made readable ("my-agent" is "My Agent"); one that
+/// gave no name, or nothing printable, is "An AI assistant".
+pub fn assistant_name(client: &ClientInfo) -> String {
+    let cleaned: String = client
+        .name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() || cleaned == ClientInfo::unknown().name {
+        return UNNAMED.to_owned();
+    }
+    let key = cleaned.to_lowercase();
+    if let Some((_, name)) = KNOWN.iter().find(|(id, _)| *id == key) {
+        return (*name).to_owned();
+    }
+    let identifier = cleaned
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'));
+    let readable = if identifier {
+        cleaned
+            .split(['-', '_'])
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut chars = w.chars();
+                chars.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(chars).collect()
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        cleaned
+    };
+    if readable.chars().count() > NAME_MAX {
+        let cut: String = readable.chars().take(NAME_MAX - 1).collect();
+        format!("{}…", cut.trim_end())
+    } else if readable.is_empty() {
+        UNNAMED.to_owned()
+    } else {
+        readable
+    }
+}
+
+/// Takes an assistant's change back, once.
+pub type Undo = Box<dyn FnOnce(&mut Window, &mut App)>;
+
+/// Shows `text` in the app's window, with Undo when `undo` is given.
+pub fn announce(text: String, undo: Option<Undo>, cx: &mut App) {
+    let undo = undo.map(|undo| Rc::new(RefCell::new(Some(undo))));
+    #[cfg(test)]
+    shown::NOTES.with_borrow_mut(|notes| notes.push((text.clone(), undo.clone())));
+    let Some(window) = cx.windows().into_iter().next() else {
+        return;
+    };
+    let note = match undo {
+        None => Notification::new().message(text),
+        Some(undo) => Notification::new().message(text).action(move |_, _, cx| {
+            let note = cx.entity().downgrade();
+            let undo = undo.clone();
+            Button::new("undo-assistant-change")
+                .label("Undo")
+                .on_click(move |_, window, cx| {
+                    if let Some(undo) = undo.borrow_mut().take() {
+                        undo(window, cx);
+                    }
+                    let _ = note.update(cx, |note, cx| note.dismiss(window, cx));
+                })
+        }),
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.push_notification(note.autohide(true), cx);
+    });
+}
+
+/// What was announced, for the tests: the text, and its Undo.
+#[cfg(test)]
+pub mod shown {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::Undo;
+
+    type Note = (String, Option<Rc<RefCell<Option<Undo>>>>);
+
+    thread_local! {
+        pub static NOTES: RefCell<Vec<Note>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Every announcement since the last call, taken.
+    pub fn take() -> Vec<Note> {
+        NOTES.with_borrow_mut(std::mem::take)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(name: &str) -> String {
+        assistant_name(&ClientInfo {
+            name: name.into(),
+            version: None,
+        })
+    }
+
+    #[test]
+    fn assistants_are_named_readably() {
+        assert_eq!(named("claude-code"), "Claude Code");
+        assert_eq!(named("Claude-AI"), "Claude");
+        assert_eq!(named("my-reading_agent"), "My Reading Agent");
+        assert_eq!(named("Reading Buddy"), "Reading Buddy");
+        assert_eq!(named(""), UNNAMED);
+        assert_eq!(named("\n\t"), UNNAMED);
+        assert_eq!(assistant_name(&ClientInfo::unknown()), UNNAMED);
+        assert_eq!(named("Evil\nTitle"), "Evil Title");
+        assert!(named(&"x".repeat(200)).chars().count() <= NAME_MAX);
+    }
+}

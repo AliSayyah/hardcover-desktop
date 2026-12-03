@@ -1,0 +1,782 @@
+//! The write tools against the demo, whose writes work in memory, in a
+//! window with the kit's root, so questions show as dialogs and are
+//! answered with the keyboard.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{
+    AnyView, AppContext as _, Context, Entity, IntoElement, Render, TestAppContext,
+    VisualTestContext, Window, div,
+};
+use hardcover_core::mcp::catalogue;
+use hardcover_core::mcp::link::{CallReply, ClientInfo, ErrorKind};
+use hardcover_core::mcp::server::ToolOutput;
+use hardcover_core::{BookId, Client, Length, LibraryEntry, ListId, Rating, ReadingStatus};
+use serde_json::{Value, json};
+
+use super::announce::shown;
+use super::{CallContext, HANDLERS};
+use crate::goals::model::GoalsModel;
+use crate::library::model::LibraryModel;
+use crate::lists::model::ListsModel;
+use crate::resource::Catalog;
+use crate::series::follows::FollowsModel;
+use crate::session::SessionScope;
+use crate::ui::test_support::{press, redraw};
+use crate::vibes::model::VibesModel;
+
+/// Dune: read, rated 5, reviewed, two reads.
+const DUNE: i64 = 312_460;
+/// Project Hail Mary: being read on paper, page 312.
+const HAIL_MARY: i64 = 427_578;
+/// Being listened to: progress in seconds.
+const AUDIOBOOK: i64 = 428_023;
+/// Paused, with an open read at page 230.
+const PAUSED: i64 = 89_871;
+/// Being read on paper; it has an audiobook edition with no running time.
+const CRUEL_PRINCE: i64 = 98_065;
+/// On Want to read.
+const WANT: i64 = 427_393;
+/// "Book club picks", unranked.
+const BOOK_CLUB: i64 = 603;
+
+struct Blank;
+
+impl Render for Blank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// The models the workspace makes, kept alive for the test.
+struct Workspace {
+    library: Entity<LibraryModel>,
+    lists: Entity<ListsModel>,
+    goals: Entity<GoalsModel>,
+    follows: Entity<FollowsModel>,
+    _vibes: Entity<VibesModel>,
+}
+
+/// Signed in to the demo on `client`, every model loaded, in a window.
+fn workspace_with(client: Client, cx: &mut TestAppContext) -> (Workspace, &mut VisualTestContext) {
+    shown::take();
+    let session = SessionScope::for_tests(client, None);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::kit::bind_keys(cx);
+        // Nothing saved: no path.
+        crate::preferences::init(Default::default(), None, cx);
+        session.install(cx);
+        Catalog::init(&session, cx);
+    });
+    let library = cx.new(|_| LibraryModel::new(session.clone()));
+    let (lists, follows, vibes) = cx.update(|cx| {
+        LibraryModel::install(&library, cx);
+        (
+            ListsModel::init(session.clone(), &library, cx),
+            FollowsModel::init(session.clone(), &library, cx),
+            VibesModel::init(session.clone(), &library, cx),
+        )
+    });
+    let goals = cx.new(|cx| GoalsModel::new(session.clone(), &library, cx));
+    cx.update(|cx| GoalsModel::install(&goals, cx));
+    library.update(cx, LibraryModel::start);
+    lists.update(cx, ListsModel::load);
+    follows.update(cx, FollowsModel::load);
+    vibes.update(cx, VibesModel::load);
+    cx.run_until_parked();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let blank: AnyView = cx.new(|_| Blank).into();
+        gpui_kit::base::Root::new(blank, window, cx)
+    });
+    cx.update(|window, _| window.activate_window());
+    let workspace = Workspace {
+        library,
+        lists,
+        goals,
+        follows,
+        _vibes: vibes,
+    };
+    (workspace, cx)
+}
+
+fn workspace(cx: &mut TestAppContext) -> (Workspace, &mut VisualTestContext) {
+    workspace_with(hardcover_core::demo::client(), cx)
+}
+
+/// Lets timers run: the questions and waits look every 100 ms.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        redraw(cx);
+    }
+}
+
+type Slot = Rc<RefCell<Option<CallReply>>>;
+
+/// Starts `tool` as Claude Code, with its own timeout or `deadline`.
+fn start(tool: &str, args: Value, deadline: Option<Instant>, cx: &mut VisualTestContext) -> Slot {
+    let handler = HANDLERS
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, h)| *h)
+        .unwrap();
+    let context = CallContext {
+        client: ClientInfo {
+            name: "claude-code".into(),
+            version: None,
+        },
+        cancelled: Arc::new(AtomicBool::new(false)),
+        deadline: deadline.unwrap_or_else(|| super::answer_by(catalogue::tool(tool).unwrap())),
+    };
+    let Value::Object(args) = args else {
+        panic!("arguments are an object");
+    };
+    let slot: Slot = Rc::default();
+    let filled = slot.clone();
+    cx.update(|_, cx| {
+        let task = handler(args, context, cx);
+        cx.spawn(async move |_| *filled.borrow_mut() = Some(task.await))
+            .detach();
+    });
+    settle(cx);
+    slot
+}
+
+/// The reply, once there is one.
+fn reply(slot: &Slot, cx: &mut VisualTestContext) -> CallReply {
+    for _ in 0..40 {
+        if let Some(reply) = slot.borrow_mut().take() {
+            return reply;
+        }
+        settle(cx);
+    }
+    panic!("no reply");
+}
+
+/// Runs `tool` to its answer and checks it against its output schema.
+fn answer(tool: &str, args: Value, cx: &mut VisualTestContext) -> ToolOutput {
+    let slot = start(tool, args, None, cx);
+    let output = reply(&slot, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
+    let schema = &catalogue::tool(tool).unwrap().output_schema;
+    if let Err(e) = catalogue::conforms(schema, &output.structured) {
+        panic!(
+            "{tool}'s answer breaks its schema: {e}\n{:#}",
+            output.structured
+        );
+    }
+    output
+}
+
+fn error(tool: &str, args: Value, cx: &mut VisualTestContext) -> (ErrorKind, String) {
+    let slot = start(tool, args, None, cx);
+    let e = reply(&slot, cx).expect_err("an error");
+    (e.kind, e.message)
+}
+
+fn dialog_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| window.has_active_dialog(cx))
+}
+
+/// Escape, as the reader closes the question.
+fn decline(cx: &mut VisualTestContext) {
+    assert!(dialog_open(cx), "the reader is asked");
+    press(cx, "escape");
+    settle(cx);
+}
+
+/// Tab from Cancel, where focus opens, to the result, then Enter.
+fn accept(cx: &mut VisualTestContext) {
+    assert!(dialog_open(cx), "the reader is asked");
+    press(cx, "tab");
+    redraw(cx);
+    press(cx, "enter");
+    settle(cx);
+}
+
+fn entry(book: i64, ws: &Workspace, cx: &mut VisualTestContext) -> Option<LibraryEntry> {
+    ws.library
+        .read_with(cx, |m, _| m.entry_for_book(BookId::new(book)).cloned())
+}
+
+/// The last announcement's text.
+fn announced() -> String {
+    shown::take().pop().expect("an announcement").0
+}
+
+#[gpui_kit::test]
+fn a_rating_is_saved_announced_and_undone(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let before = entry(HAIL_MARY, &ws, cx).unwrap();
+    let out = answer(
+        "set_rating",
+        json!({ "book_id": HAIL_MARY, "rating": 4.5 }),
+        cx,
+    );
+    assert_eq!(out.structured["changed"], true);
+    assert_eq!(out.structured["entry"]["rating"], 4.5);
+    let after = entry(HAIL_MARY, &ws, cx).unwrap();
+    assert_eq!(after.rating, Rating::new(4.5));
+    assert_eq!(after.status, before.status, "the status stays");
+
+    let mut notes = shown::take();
+    let (text, undo) = notes.pop().unwrap();
+    assert_eq!(text, "Claude Code rated “Project Hail Mary” 4.5 stars");
+    let undo = undo
+        .expect("a rating can be undone")
+        .borrow_mut()
+        .take()
+        .unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    assert_eq!(entry(HAIL_MARY, &ws, cx).unwrap().rating, before.rating);
+
+    // The same rating again changes nothing and says so.
+    let same = answer("set_rating", json!({ "book_id": DUNE, "rating": 5 }), cx);
+    assert_eq!(same.structured["changed"], false);
+    assert!(shown::take().is_empty(), "nothing to announce");
+    let cleared = answer("set_rating", json!({ "book_id": DUNE, "rating": null }), cx);
+    assert!(cleared.structured["entry"].get("rating").is_none());
+    assert_eq!(announced(), "Claude Code cleared your rating of “Dune”");
+
+    let (kind, _) = error("set_rating", json!({ "book_id": DUNE, "rating": 4.2 }), cx);
+    assert_eq!(kind, ErrorKind::InvalidArguments);
+    let (_, message) = error("set_rating", json!({ "book_id": 1, "rating": 3 }), cx);
+    assert!(message.contains("isn't in your library"), "{message}");
+}
+
+#[gpui_kit::test]
+fn a_refused_scope_says_which_permission(cx: &mut TestAppContext) {
+    let faults = hardcover_core::demo::Faults::parse("scope=write:library").unwrap();
+    let (ws, cx) = workspace_with(hardcover_core::demo::client_with(&faults), cx);
+    cx.update(|_, cx| {
+        SessionScope::current(cx)
+            .cloned()
+            .unwrap()
+            .set_scopes(faults.granted_scopes(), cx);
+    });
+    let (_, message) = error("set_rating", json!({ "book_id": DUNE, "rating": 3 }), cx);
+    assert!(message.contains("permission"), "{message}");
+    assert_eq!(entry(DUNE, &ws, cx).unwrap().rating, Rating::new(5.0));
+}
+
+#[gpui_kit::test]
+fn a_status_that_starts_nothing_goes_at_once_and_can_be_undone(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let out = answer(
+        "set_status",
+        json!({ "book_id": WANT, "status": "paused" }),
+        cx,
+    );
+    assert_eq!(out.structured["entry"]["status"], "paused");
+    let (text, undo) = shown::take().pop().unwrap();
+    assert!(text.ends_with("as Paused"), "{text}");
+    let undo = undo.expect("Undo").borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    assert_eq!(
+        entry(WANT, &ws, cx).unwrap().status,
+        ReadingStatus::WantToRead
+    );
+
+    // Want to read to Currently reading starts a read: at once, no Undo.
+    answer(
+        "set_status",
+        json!({ "book_id": WANT, "status": "currently_reading" }),
+        cx,
+    );
+    assert!(!dialog_open(cx));
+    assert!(shown::take().pop().unwrap().1.is_none(), "no Undo");
+}
+
+#[gpui_kit::test]
+fn a_status_that_starts_a_read_asks_first(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let args = json!({ "book_id": PAUSED, "status": "currently_reading" });
+
+    let slot = start("set_status", args.clone(), None, cx);
+    decline(cx);
+    let e = reply(&slot, cx).expect_err("declined");
+    assert_eq!(e.kind, ErrorKind::Declined);
+    assert_eq!(
+        entry(PAUSED, &ws, cx).unwrap().status,
+        ReadingStatus::Paused
+    );
+    assert!(shown::take().is_empty());
+
+    let slot = start("set_status", args, None, cx);
+    accept(cx);
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["entry"]["status"], "currently_reading");
+    assert!(!dialog_open(cx));
+    let (text, undo) = shown::take().pop().unwrap();
+    let title = entry(PAUSED, &ws, cx).unwrap().book.title;
+    assert_eq!(
+        text,
+        format!("Claude Code marked “{title}” as Currently reading")
+    );
+    assert!(undo.is_none(), "a new read can't be undone");
+}
+
+#[gpui_kit::test]
+fn a_book_not_in_the_library_is_added_and_undo_removes_it(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let catalogue: Value = serde_json::from_str(include_str!(
+        "../../../../hardcover-core/src/demo/catalogue.json"
+    ))
+    .unwrap();
+    let book = catalogue["books"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["id"].as_i64())
+        .find(|id| entry(*id, &ws, cx).is_none())
+        .expect("a catalogue book outside the library");
+    let out = answer(
+        "set_status",
+        json!({ "book_id": book, "status": "want_to_read" }),
+        cx,
+    );
+    assert_eq!(out.structured["entry"]["status"], "want_to_read");
+    let (text, undo) = shown::take().pop().unwrap();
+    assert!(text.contains("added"), "{text}");
+    let undo = undo.unwrap().borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    assert!(entry(book, &ws, cx).is_none(), "Undo removed it");
+}
+
+#[gpui_kit::test]
+fn progress_takes_pages_times_and_percentages(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    // Pages, and Undo puts the page back.
+    let out = answer(
+        "update_progress",
+        json!({ "book_id": HAIL_MARY, "page": 320 }),
+        cx,
+    );
+    assert_eq!(out.structured["entry"]["progress"]["value"], 320);
+    let (text, undo) = shown::take().pop().unwrap();
+    assert!(text.contains("to page 320"), "{text}");
+    let undo = undo.unwrap().borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    let page = |cx: &mut VisualTestContext| {
+        entry(HAIL_MARY, &ws, cx)
+            .unwrap()
+            .open_read()
+            .and_then(|r| r.progress_pages)
+    };
+    assert_eq!(page(cx), Some(312));
+
+    // A percentage becomes a page, with the edition's length.
+    let total = match entry(HAIL_MARY, &ws, cx).unwrap().length() {
+        Some(Length::Pages(total)) => total,
+        other => panic!("Hail Mary counts pages: {other:?}"),
+    };
+    answer(
+        "update_progress",
+        json!({ "book_id": HAIL_MARY, "percent": 50 }),
+        cx,
+    );
+    assert_eq!(page(cx), Some(total / 2));
+    let (_, message) = error(
+        "update_progress",
+        json!({ "book_id": HAIL_MARY, "time": "2:05" }),
+        cx,
+    );
+    assert!(message.contains("give `page` or `percent`"), "{message}");
+    let (kind, _) = error(
+        "update_progress",
+        json!({ "book_id": HAIL_MARY, "page": 1, "percent": 2 }),
+        cx,
+    );
+    assert_eq!(kind, ErrorKind::InvalidArguments);
+
+    // An audiobook counts time, and never takes a page.
+    let out = answer(
+        "update_progress",
+        json!({ "book_id": AUDIOBOOK, "time": "2h 30m" }),
+        cx,
+    );
+    assert_eq!(out.structured["entry"]["progress"]["unit"], "seconds");
+    assert_eq!(out.structured["entry"]["progress"]["value"], 9000);
+    let (_, message) = error(
+        "update_progress",
+        json!({ "book_id": AUDIOBOOK, "page": 10 }),
+        cx,
+    );
+    assert!(message.contains("audiobook"), "{message}");
+
+    // A book whose length isn't known can't take a percentage: the
+    // dialog's own reason. The Cruel Prince's second audiobook edition lists
+    // no running time.
+    answer(
+        "set_edition",
+        json!({ "book_id": CRUEL_PRINCE, "edition_id": 5_751_956 }),
+        cx,
+    );
+    let unknown = entry(CRUEL_PRINCE, &ws, cx).unwrap();
+    assert!(unknown.length().is_none());
+    let native = crate::book::progress_input::InputUnit::native(unknown.measure());
+    assert_eq!(native, crate::book::progress_input::InputUnit::Time);
+    let (_, message) = error(
+        "update_progress",
+        json!({ "book_id": CRUEL_PRINCE, "percent": 10 }),
+        cx,
+    );
+    assert_eq!(
+        message,
+        crate::book::progress_dialog::percent_unavailable(native)
+    );
+}
+
+#[gpui_kit::test]
+fn notes_reviews_reads_and_editions(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    // Notes, and Undo puts the old ones back.
+    let before = entry(HAIL_MARY, &ws, cx).unwrap().private_notes;
+    let out = answer(
+        "set_notes",
+        json!({ "book_id": HAIL_MARY, "text": "Rocky!" }),
+        cx,
+    );
+    assert_eq!(out.structured["entry"]["notes"], "Rocky!");
+    let undo = shown::take()
+        .pop()
+        .unwrap()
+        .1
+        .unwrap()
+        .borrow_mut()
+        .take()
+        .unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    assert_eq!(entry(HAIL_MARY, &ws, cx).unwrap().private_notes, before);
+    let cleared = answer("set_notes", json!({ "book_id": DUNE, "text": "" }), cx);
+    assert!(cleared.structured["entry"].get("notes").is_none());
+
+    // A new review, then a change to it.
+    let out = answer(
+        "set_review",
+        json!({ "book_id": HAIL_MARY, "markdown": "A *joy*.", "spoilers": false }),
+        cx,
+    );
+    assert_eq!(out.structured["entry"]["review"]["text"], "A *joy*.");
+    assert_eq!(
+        announced(),
+        "Claude Code wrote a review of “Project Hail Mary”"
+    );
+    answer(
+        "set_review",
+        json!({ "book_id": HAIL_MARY, "markdown": "A joy." }),
+        cx,
+    );
+    assert_eq!(
+        announced(),
+        "Claude Code changed your review of “Project Hail Mary”"
+    );
+
+    // Reads: a past one added, its dates changed.
+    let out = answer(
+        "add_past_read",
+        json!({ "book_id": DUNE, "started": "2019-01-02", "finished": "2019-02-03" }),
+        cx,
+    );
+    let reads = out.structured["entry"]["reads"].as_array().unwrap();
+    let added = reads
+        .iter()
+        .find(|r| r["finished"] == "2019-02-03")
+        .expect("the read is there");
+    let read = added["read_id"].as_i64().unwrap();
+    let out = answer(
+        "set_read_dates",
+        json!({ "book_id": DUNE, "read_id": read, "started": "2019-01-05" }),
+        cx,
+    );
+    let changed = out.structured["entry"]["reads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["read_id"] == read)
+        .cloned()
+        .unwrap();
+    assert_eq!(changed["started"], "2019-01-05");
+    assert_eq!(changed["finished"], "2019-02-03");
+    let open = entry(HAIL_MARY, &ws, cx)
+        .unwrap()
+        .open_read()
+        .unwrap()
+        .id
+        .get();
+    let (_, message) = error(
+        "set_read_dates",
+        json!({ "book_id": HAIL_MARY, "read_id": open, "finished": "2026-01-01" }),
+        cx,
+    );
+    assert!(message.contains("set_status read"), "{message}");
+
+    // An edition of the book; another book's is refused.
+    let client = hardcover_core::demo::client();
+    let editions = client
+        .book_editions(BookId::new(HAIL_MARY), 0)
+        .unwrap()
+        .items;
+    let current = entry(HAIL_MARY, &ws, cx).unwrap().edition.map(|e| e.id);
+    let other = editions
+        .iter()
+        .find(|e| Some(e.id) != current)
+        .expect("Hail Mary has more than one edition");
+    let out = answer(
+        "set_edition",
+        json!({ "book_id": HAIL_MARY, "edition_id": other.id.get() }),
+        cx,
+    );
+    assert_eq!(
+        out.structured["entry"]["edition"]["edition_id"],
+        other.id.get()
+    );
+    let dune = client.book_editions(BookId::new(DUNE), 0).unwrap().items;
+    let (_, message) = error(
+        "set_edition",
+        json!({ "book_id": HAIL_MARY, "edition_id": dune[0].id.get() }),
+        cx,
+    );
+    assert!(message.contains("isn't an edition"), "{message}");
+}
+
+/// Each destructive tool asks, and a decline changes nothing.
+#[gpui_kit::test]
+fn every_destructive_tool_asks_and_a_decline_changes_nothing(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let dune_read = entry(DUNE, &ws, cx).unwrap().reads[0].id.get();
+    let vibe_book = cx.update(|_, cx| {
+        let vibes = VibesModel::global(cx).unwrap();
+        let vibe = vibes
+            .read(cx)
+            .system_vibe(hardcover_core::VibeKind::Recommendations)
+            .cloned()
+            .unwrap();
+        VibesModel::shown_books(&vibe, cx)[0].get()
+    });
+    for (tool, args) in [
+        ("remove_from_library", json!({ "book_id": DUNE })),
+        ("delete_review", json!({ "book_id": DUNE })),
+        (
+            "delete_read",
+            json!({ "book_id": DUNE, "read_id": dune_read }),
+        ),
+        ("delete_list", json!({ "list_id": BOOK_CLUB })),
+        ("delete_goal", json!({ "goal_id": 901 })),
+        ("never_recommend", json!({ "book_id": vibe_book })),
+    ] {
+        let slot = start(tool, args, None, cx);
+        decline(cx);
+        let e = reply(&slot, cx).expect_err(tool);
+        assert_eq!(e.kind, ErrorKind::Declined, "{tool}");
+        assert!(!dialog_open(cx), "{tool}");
+    }
+    assert!(shown::take().is_empty(), "nothing was done");
+    let dune = entry(DUNE, &ws, cx).expect("still in the library");
+    assert!(dune.read(hardcover_core::ReadId::new(dune_read)).is_some());
+    assert!(
+        ws.lists
+            .read_with(cx, |m, _| m.list(ListId::new(BOOK_CLUB)).is_some())
+    );
+    assert!(ws.goals.read_with(cx, |m, _| !m.goals().is_empty()));
+}
+
+#[gpui_kit::test]
+fn an_accepted_removal_removes(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let slot = start("remove_from_library", json!({ "book_id": DUNE }), None, cx);
+    accept(cx);
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["removed"], true);
+    assert!(entry(DUNE, &ws, cx).is_none());
+    assert_eq!(announced(), "Claude Code removed “Dune” from your library");
+}
+
+/// A question whose call runs out of time closes, and says so.
+#[gpui_kit::test]
+fn an_unanswered_question_closes_at_the_deadline(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let soon = Instant::now() + Duration::from_millis(300);
+    let slot = start(
+        "remove_from_library",
+        json!({ "book_id": DUNE }),
+        Some(soon),
+        cx,
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    let e = reply(&slot, cx).expect_err("unanswered");
+    assert_eq!(e.kind, ErrorKind::Timeout);
+    assert!(!dialog_open(cx), "the question closed");
+    assert!(entry(DUNE, &ws, cx).is_some());
+}
+
+#[gpui_kit::test]
+fn follows_lists_and_goals(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    // A followed series, unfollowed and followed again by Undo.
+    let followed = ws.follows.read_with(cx, |m, _| m.ids().unwrap()[0].get());
+    let out = answer("unfollow_series", json!({ "series_id": followed }), cx);
+    assert_eq!(out.structured["followed"], false);
+    let (text, undo) = shown::take().pop().unwrap();
+    assert!(text.starts_with("Claude Code unfollowed “"), "{text}");
+    let undo = undo.unwrap().borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    let id = hardcover_core::SeriesId::new(followed);
+    assert!(ws.follows.read_with(cx, |m, _| m.is_followed(id)));
+    let again = answer("follow_series", json!({ "series_id": followed }), cx);
+    assert_eq!(again.structured["changed"], false);
+
+    // A book on a list, taken off by Undo.
+    let out = answer(
+        "add_to_list",
+        json!({ "list_id": BOOK_CLUB, "book_id": DUNE }),
+        cx,
+    );
+    assert_eq!(out.structured["on_list"], true);
+    let (text, undo) = shown::take().pop().unwrap();
+    assert_eq!(text, "Claude Code added “Dune” to “Book club picks”");
+    let undo = undo.unwrap().borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    let on = ws.lists.read_with(cx, |m, _| {
+        m.is_on(ListId::new(BOOK_CLUB), BookId::new(DUNE))
+    });
+    assert_eq!(on, Some(false));
+    let (_, message) = error(
+        "add_to_list",
+        json!({ "list_id": 601, "book_id": DUNE }),
+        cx,
+    );
+    assert!(message.contains("set_owned"), "{message}");
+
+    // A new list, changed.
+    let out = answer(
+        "create_list",
+        json!({ "name": "Rainy days", "ranked": true }),
+        cx,
+    );
+    let list = out.structured["list"]["list_id"].as_i64().unwrap();
+    assert_eq!(out.structured["list"]["ranked"], true);
+    let out = answer(
+        "update_list",
+        json!({ "list_id": list, "description": "Cosy ones.", "privacy": "private" }),
+        cx,
+    );
+    assert_eq!(out.structured["list"]["description"], "Cosy ones.");
+    assert_eq!(out.structured["list"]["name"], "Rainy days");
+
+    // A goal, and a new target.
+    let out = answer(
+        "create_goal",
+        json!({ "metric": "pages", "target": 5000 }),
+        cx,
+    );
+    let goal = out.structured["goal"]["goal_id"].as_i64().unwrap();
+    assert_eq!(out.structured["goal"]["metric"], "pages");
+    let out = answer(
+        "update_goal",
+        json!({ "goal_id": goal, "target": 6000 }),
+        cx,
+    );
+    assert_eq!(out.structured["goal"]["target"], 6000);
+    assert!(ws.goals.read_with(cx, |m, _| m.goals().len() >= 2));
+}
+
+#[gpui_kit::test]
+fn marking_a_book_owned_asks_first(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    // A book with an edition, not on the Owned list.
+    let owned = [312_460, 2_459_845, 386_446, 369_692, 379_647, 428_023];
+    let book = ws.library.read_with(cx, |m, _| {
+        m.entries()
+            .iter()
+            .find(|e| e.edition.is_some() && !owned.contains(&e.book.id.get()))
+            .map(|e| e.book.id.get())
+            .expect("an entry with an edition, not owned")
+    });
+    let slot = start(
+        "set_owned",
+        json!({ "book_id": book, "owned": true }),
+        None,
+        cx,
+    );
+    accept(cx);
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["owned"], true);
+    assert!(announced().contains("Owned list"));
+    let rows = ws
+        .lists
+        .read_with(cx, |m, _| m.owned_rows(BookId::new(book)));
+    assert!(rows.is_some_and(|r| !r.is_empty()));
+
+    // Dune's owned edition isn't its entry's (it has none): taking it off
+    // asks, as the Owned switch does.
+    let slot = start(
+        "set_owned",
+        json!({ "book_id": DUNE, "owned": false }),
+        None,
+        cx,
+    );
+    accept(cx);
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["changed"], true);
+    let rows = ws
+        .lists
+        .read_with(cx, |m, _| m.owned_rows(BookId::new(DUNE)));
+    assert_eq!(rows, Some(Vec::new()));
+}
+
+#[gpui_kit::test]
+fn signed_out_every_write_says_to_sign_in(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let blank: AnyView = cx.new(|_| Blank).into();
+        gpui_kit::base::Root::new(blank, window, cx)
+    });
+    for (tool, args) in [
+        ("set_status", json!({ "book_id": DUNE, "status": "read" })),
+        ("update_progress", json!({ "book_id": DUNE, "page": 3 })),
+        ("set_rating", json!({ "book_id": DUNE, "rating": 3 })),
+        ("set_review", json!({ "book_id": DUNE, "markdown": "x" })),
+        ("set_notes", json!({ "book_id": DUNE, "text": "" })),
+        (
+            "set_read_dates",
+            json!({ "book_id": DUNE, "read_id": 1, "started": null }),
+        ),
+        (
+            "add_past_read",
+            json!({ "book_id": DUNE, "finished": "2020-01-01" }),
+        ),
+        ("set_edition", json!({ "book_id": DUNE, "edition_id": 1 })),
+        ("remove_from_library", json!({ "book_id": DUNE })),
+        ("delete_review", json!({ "book_id": DUNE })),
+        ("delete_read", json!({ "book_id": DUNE, "read_id": 1 })),
+        ("follow_series", json!({ "series_id": 1 })),
+        ("unfollow_series", json!({ "series_id": 1 })),
+        ("add_to_list", json!({ "list_id": 1, "book_id": DUNE })),
+        ("remove_from_list", json!({ "list_id": 1, "book_id": DUNE })),
+        ("create_list", json!({ "name": "x" })),
+        ("update_list", json!({ "list_id": 1, "name": "x" })),
+        ("set_owned", json!({ "book_id": DUNE, "owned": true })),
+        ("create_goal", json!({ "target": 3 })),
+        ("update_goal", json!({ "goal_id": 1, "target": 3 })),
+        ("delete_list", json!({ "list_id": 1 })),
+        ("delete_goal", json!({ "goal_id": 1 })),
+        ("never_recommend", json!({ "book_id": DUNE })),
+    ] {
+        let (kind, message) = error(tool, args, cx);
+        assert_eq!(kind, ErrorKind::NotSignedIn, "{tool}: {message}");
+    }
+}

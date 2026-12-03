@@ -54,6 +54,13 @@ impl GoalsModel {
         cx.set_global(GoalsGlobal(model.downgrade()));
     }
 
+    /// Forgets the workspace's model, on signing out.
+    pub fn release(cx: &mut App) {
+        if cx.has_global::<GoalsGlobal>() {
+            cx.remove_global::<GoalsGlobal>();
+        }
+    }
+
     /// The workspace's model, once signed in.
     pub fn global(cx: &App) -> Option<Entity<Self>> {
         cx.try_global::<GoalsGlobal>()?.0.upgrade()
@@ -199,12 +206,12 @@ impl GoalsModel {
     /// Runs one goal write and applies its result. Resolves to `None` if the
     /// write was dropped because the session ended (nothing to show), else
     /// to `Err` with the message to show; the goals are unchanged then.
-    fn write<T: Send + 'static>(
+    fn write<T: Send + 'static, R: 'static>(
         &mut self,
         run: impl FnOnce(&hardcover_core::Client) -> Result<T, Error> + Send + 'static,
-        apply: impl FnOnce(&mut Vec<Goal>, T) + 'static,
+        apply: impl FnOnce(&mut Vec<Goal>, T) -> R + 'static,
         cx: &mut Context<Self>,
-    ) -> Task<Option<Result<(), SharedString>>> {
+    ) -> Task<Option<Result<R, SharedString>>> {
         if !self.session.is_alive() {
             return Task::ready(None);
         }
@@ -234,10 +241,10 @@ impl GoalsModel {
                         // A load that started before the write is dropped
                         // when it lands (and loads again then).
                         let mut goals = this.goals().to_vec();
-                        apply(&mut goals, value);
+                        let applied = apply(&mut goals, value);
                         sort(&mut goals);
                         this.goals.set((), goals, cx);
-                        Ok(())
+                        Ok(applied)
                     }
                     Err(e) => Err(this.session.error_message(&e, Some(WRITE_GOALS), cx).into()),
                 })
@@ -247,14 +254,19 @@ impl GoalsModel {
         })
     }
 
+    /// Creates a goal; resolves to its id.
     pub fn create(
         &mut self,
         goal: NewGoal,
         cx: &mut Context<Self>,
-    ) -> Task<Option<Result<(), SharedString>>> {
+    ) -> Task<Option<Result<GoalId, SharedString>>> {
         self.write(
             move |client| client.create_goal(&goal),
-            |goals, created| goals.push(created),
+            |goals, created| {
+                let id = created.id;
+                goals.push(created);
+                id
+            },
             cx,
         )
     }

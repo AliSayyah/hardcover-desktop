@@ -200,6 +200,45 @@ pub fn library_entry(args: Map<String, Value>, _: CallContext, cx: &mut App) -> 
 /// What `library_entry` says of `entry`, with its review as fetched (or why
 /// it couldn't be).
 pub fn entry_output(entry: &LibraryEntry, review: Result<Option<Review>, String>) -> ToolOutput {
+    let (mut structured, mut text) = entry_state(entry);
+    match review {
+        Ok(Some(review)) if review.exists() => {
+            let mut map = Map::new();
+            put(&mut map, "text", review.text().map(str::to_owned));
+            map.insert("has_spoilers".into(), json!(review.has_spoilers));
+            put(
+                &mut map,
+                "reviewed_at",
+                review.reviewed_at.map(|d| d.to_string()),
+            );
+            map.insert("readable".into(), json!(review.text().is_some()));
+            structured.insert("review".into(), Value::Object(map));
+            structured.insert("has_review".into(), json!(true));
+            match review.text() {
+                Some(review_text) => {
+                    text.push_str(&format!("\nTheir review:\n{review_text}"));
+                }
+                None => text
+                    .push_str("\nThey reviewed it on hardcover.app, in a form the app can't read."),
+            }
+        }
+        Ok(_) => {
+            structured.insert("has_review".into(), json!(false));
+        }
+        Err(why) => {
+            text.push_str(&format!("\nTheir review couldn't be read: {why}"));
+            structured.insert("review_unavailable".into(), json!(why));
+        }
+    }
+    ToolOutput {
+        structured: Value::Object(structured),
+        text,
+    }
+}
+
+/// What `library_entry` says of `entry`, but its review: the fields, and
+/// the text.
+pub fn entry_state(entry: &LibraryEntry) -> (Map<String, Value>, String) {
     let mut structured = shape::entry_row(entry);
     let reads: Vec<Value> = entry
         .reads
@@ -271,37 +310,5 @@ pub fn entry_output(entry: &LibraryEntry, review: Result<Option<Review>, String>
     if let Some(notes) = &entry.private_notes {
         text.push_str(&format!("\nPrivate notes:\n{notes}"));
     }
-    match review {
-        Ok(Some(review)) if review.exists() => {
-            let mut map = Map::new();
-            put(&mut map, "text", review.text().map(str::to_owned));
-            map.insert("has_spoilers".into(), json!(review.has_spoilers));
-            put(
-                &mut map,
-                "reviewed_at",
-                review.reviewed_at.map(|d| d.to_string()),
-            );
-            map.insert("readable".into(), json!(review.text().is_some()));
-            structured.insert("review".into(), Value::Object(map));
-            structured.insert("has_review".into(), json!(true));
-            match review.text() {
-                Some(review_text) => {
-                    text.push_str(&format!("\nTheir review:\n{review_text}"));
-                }
-                None => text
-                    .push_str("\nThey reviewed it on hardcover.app, in a form the app can't read."),
-            }
-        }
-        Ok(_) => {
-            structured.insert("has_review".into(), json!(false));
-        }
-        Err(why) => {
-            text.push_str(&format!("\nTheir review couldn't be read: {why}"));
-            structured.insert("review_unavailable".into(), json!(why));
-        }
-    }
-    ToolOutput {
-        structured: Value::Object(structured),
-        text,
-    }
+    (structured, text)
 }

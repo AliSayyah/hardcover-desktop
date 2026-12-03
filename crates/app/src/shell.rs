@@ -171,6 +171,7 @@ impl Shell {
         SessionScope::uninstall(cx);
         LibraryModel::release(cx);
         ListsModel::release(cx);
+        GoalsModel::release(cx);
         VibesModel::release(cx);
         FollowsModel::release(cx);
         Catalog::release(cx);

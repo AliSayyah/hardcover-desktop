@@ -8,12 +8,19 @@
 //! `SessionScope::error_message`, so a refused scope shows "Sign in again…"
 //! in the app as for any other request.
 //!
+//! A write goes through the model the views write with, so it shows in the
+//! window at once ([`writes_library`], [`writes_account`]); the reader sees
+//! a notification naming the assistant ([`announce`]), and is asked in the
+//! window first before anything is removed or deleted ([`confirm`]).
+//!
 //! To add a tool: its entry in the catalogue, its handler here (in
 //! [`HANDLERS`]), and a test that runs it against the demo and checks its
 //! answer against the tool's output schema.
 
+mod announce;
 mod app;
 mod catalog;
+mod confirm;
 mod discover;
 mod library;
 mod lists;
@@ -22,12 +29,14 @@ mod reading;
 mod reads;
 mod shape;
 mod wait;
+mod writes_account;
+mod writes_library;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui_kit::{App, Entity, FutureExt as _, Task};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, FutureExt as _, Task, Window};
 use hardcover_core::mcp::catalogue::{self, Tool};
 use hardcover_core::mcp::link::{
     CallError, CallReply, CallRequest, ClientInfo, ErrorKind, OUTDATED, Responder,
@@ -35,19 +44,17 @@ use hardcover_core::mcp::link::{
 use serde_json::{Map, Value};
 
 use crate::format;
-use crate::library::model::LibraryModel;
+use crate::library::model::{LibraryModel, LibraryWrite, STILL_SAVING, WriteOutcome, Written};
 use crate::session::SessionScope;
 
 /// What a handler knows of its call besides the arguments.
 #[derive(Clone)]
 pub struct CallContext {
     /// The assistant, as it named itself: for notifications such as "Claude
-    /// marked Dune as read" once tools write.
-    #[expect(dead_code, reason = "the first writes will name it")]
+    /// Code marked “Dune” as Read", and the questions it asks.
     pub client: ClientInfo,
     /// True once the call was cancelled or timed out. A handler that waits
     /// on the reader (a confirmation) gives up then.
-    #[expect(dead_code, reason = "no handler waits on the reader yet")]
     pub cancelled: Arc<AtomicBool>,
     /// When a handler must have answered, a little before the tool's
     /// timeout, so a wait that runs out can still say why ([`answer_by`]).
@@ -88,6 +95,29 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("vibe_books", discover::vibe_books),
     ("trending", discover::trending),
     ("books_by_tag", discover::books_by_tag),
+    ("set_status", writes_library::set_status),
+    ("update_progress", writes_library::update_progress),
+    ("set_rating", writes_library::set_rating),
+    ("set_review", writes_library::set_review),
+    ("set_notes", writes_library::set_notes),
+    ("set_read_dates", writes_library::set_read_dates),
+    ("add_past_read", writes_library::add_past_read),
+    ("set_edition", writes_library::set_edition),
+    ("remove_from_library", writes_library::remove_from_library),
+    ("delete_review", writes_library::delete_review),
+    ("delete_read", writes_library::delete_read),
+    ("follow_series", writes_account::follow_series),
+    ("unfollow_series", writes_account::unfollow_series),
+    ("add_to_list", writes_account::add_to_list),
+    ("remove_from_list", writes_account::remove_from_list),
+    ("create_list", writes_account::create_list),
+    ("update_list", writes_account::update_list),
+    ("set_owned", writes_account::set_owned),
+    ("create_goal", writes_account::create_goal),
+    ("update_goal", writes_account::update_goal),
+    ("delete_list", writes_account::delete_list),
+    ("delete_goal", writes_account::delete_goal),
+    ("never_recommend", writes_account::never_recommend),
 ];
 
 /// How often a call's waiter looks for a cancel.
@@ -180,6 +210,96 @@ fn loaded_library(cx: &mut App) -> Result<Entity<LibraryModel>, CallError> {
     Ok(model)
 }
 
+/// The app's window, where writes report and questions show.
+fn main_window(cx: &App) -> Result<AnyWindowHandle, CallError> {
+    cx.windows()
+        .into_iter()
+        .next()
+        .ok_or_else(|| CallError::failed("Hardcover Desktop's window isn't open."))
+}
+
+/// Runs a library write as the views do (`LibraryModel::write`), its
+/// failure the call's error rather than a notification.
+async fn run_write<T: Written>(
+    model: &Entity<LibraryModel>,
+    write: LibraryWrite<T>,
+    cx: &mut AsyncApp,
+) -> Result<T, CallError> {
+    let write = write.reported_by_caller();
+    let outcome = cx.update(|cx| {
+        let window = main_window(cx)?;
+        window
+            .update(cx, |_, window, cx| {
+                model.update(cx, |m, cx| m.write(write, window, cx))
+            })
+            .map_err(|_| CallError::failed("Hardcover Desktop's window isn't open."))
+    })?;
+    match outcome.await {
+        WriteOutcome::Saved(value) => Ok(value),
+        WriteOutcome::Failed { message, .. } => Err(CallError::failed(message.to_string())),
+        WriteOutcome::Busy => Err(CallError::failed(STILL_SAVING)),
+        WriteOutcome::InLibrary => Err(CallError::failed("The book is already in your library.")),
+        WriteOutcome::Ended => Err(not_signed_in()),
+    }
+}
+
+/// Runs a library write from the window (an Undo), as the views do: a
+/// failure is the app's own notification.
+fn write_now<T: Written>(
+    model: &Entity<LibraryModel>,
+    write: LibraryWrite<T>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    drop(model.update(cx, |m, cx| m.write(write, window, cx)));
+}
+
+/// How often [`until`] looks again.
+const UNTIL_POLL: Duration = Duration::from_millis(100);
+
+/// Waits until `check` has an answer, looking every [`UNTIL_POLL`], or
+/// fails with `slow` at `deadline`.
+async fn until<T>(
+    deadline: Instant,
+    slow: &str,
+    cx: &mut AsyncApp,
+    mut check: impl FnMut(&mut App) -> Option<Result<T, CallError>>,
+) -> Result<T, CallError> {
+    let executor = cx.background_executor().clone();
+    loop {
+        if let Some(answer) = cx.update(&mut check) {
+            return answer;
+        }
+        if Instant::now() >= deadline {
+            return Err(CallError::failed(slow));
+        }
+        executor.timer(UNTIL_POLL).await;
+    }
+}
+
+/// A book's title: the library's, else the catalogue's.
+async fn book_title(
+    book: hardcover_core::BookId,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<String, CallError> {
+    let known = cx.update(|cx| {
+        LibraryModel::global(cx).and_then(|m| {
+            m.read(cx)
+                .entry_for_book(book)
+                .map(|e| e.book.title.clone())
+        })
+    });
+    match known {
+        Some(title) => Ok(title),
+        None => Ok(catalog::details(book, deadline, cx)
+            .await?
+            .summary
+            .title
+            .clone()),
+    }
+}
+
 /// A handler's answer when it has it at once.
 fn ready(reply: CallReply) -> Task<CallReply> {
     Task::ready(reply)
@@ -189,3 +309,5 @@ fn ready(reply: CallReply) -> Task<CallReply> {
 mod read_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod writes_tests;

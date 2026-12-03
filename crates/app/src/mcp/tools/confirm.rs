@@ -1,0 +1,270 @@
+//! Asking the reader, in the window, before an assistant's change that
+//! destroys something or that the app itself would ask about.
+//!
+//! The question is the app's own confirmation (an `Alert`, Cancel focused,
+//! the result in danger when it destroys something), titled with who asks:
+//! "Claude Code wants to remove “Dune” from your library". Its title and
+//! body are made when it is shown, not when it is asked for, so they say
+//! what is true then; the handler checks again after a yes.
+//!
+//! One question shows at a time. Others wait their turn in order, as do
+//! they all while the reader has a dialog of their own open (overlays don't
+//! stack), each within its call's deadline. A question whose call is
+//! cancelled or reaches its deadline is closed, if it is still the dialog in
+//! front; one still waiting is dropped. The queue owns the dialog, since a
+//! handler's task is dropped when its call is cancelled.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Global};
+use hardcover_core::mcp::link::{CallError, ErrorKind};
+
+use super::CallContext;
+use crate::shell::raise_window;
+use crate::ui::kit::{AlertHandles, alert_in_front, open_alert_dialog_with};
+
+/// What a question asks, in the app's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    /// The app's own title: "Remove “Dune” from your library?".
+    pub title: String,
+    /// The consequence, as the app's own confirmation says it.
+    pub description: String,
+    /// The result's label: "Remove".
+    pub ok: &'static str,
+    /// The result destroys something: in danger.
+    pub danger: bool,
+}
+
+impl Question {
+    /// The title as asked for an assistant: "Claude Code wants to remove
+    /// “Dune” from your library".
+    pub fn asked_by(&self, who: &str) -> String {
+        let action = self.title.trim().trim_end_matches('?');
+        let mut chars = action.chars();
+        let action: String = match chars.next() {
+            Some(first) => first.to_lowercase().chain(chars).collect(),
+            None => String::new(),
+        };
+        format!("{who} wants to {action}")
+    }
+}
+
+/// What the reader is told when they say no.
+pub const DECLINED: &str = "The reader declined in Hardcover Desktop. Nothing changed.";
+/// What the reader is told when the call's time runs out first.
+pub const UNANSWERED: &str =
+    "The reader didn't answer in Hardcover Desktop in time. Nothing changed.";
+
+/// How often a shown or waiting question looks at its dialog and its call.
+pub const POLL: Duration = Duration::from_millis(100);
+
+/// Makes the question when its turn comes, or says why there is none to ask
+/// any more (the book left the library meanwhile).
+type Prepare = Box<dyn FnOnce(&mut App) -> Result<Question, CallError>>;
+
+struct Waiting {
+    who: String,
+    prepare: Prepare,
+    cancelled: Arc<AtomicBool>,
+    deadline: Instant,
+    answer: async_channel::Sender<Result<(), CallError>>,
+}
+
+impl Waiting {
+    /// The call no longer wants an answer.
+    fn gone(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire) || self.answer.is_closed()
+    }
+
+    fn send(&self, answer: Result<(), CallError>) {
+        let _ = self.answer.try_send(answer);
+    }
+}
+
+#[derive(Default)]
+struct Questions {
+    waiting: VecDeque<Waiting>,
+    serving: bool,
+}
+
+impl Global for Questions {}
+
+/// Asks the reader `prepare`'s question for `who`, when its turn comes:
+/// `Ok` once they confirm; [`DECLINED`] or [`UNANSWERED`] otherwise, or
+/// `prepare`'s own error.
+pub fn ask<F>(
+    who: String,
+    context: &CallContext,
+    prepare: F,
+    cx: &mut App,
+) -> impl Future<Output = Result<(), CallError>> + use<F>
+where
+    F: FnOnce(&mut App) -> Result<Question, CallError> + 'static,
+{
+    let (tx, rx) = async_channel::bounded(1);
+    let questions = cx.default_global::<Questions>();
+    questions.waiting.push_back(Waiting {
+        who,
+        prepare: Box::new(prepare),
+        cancelled: context.cancelled.clone(),
+        deadline: context.deadline,
+        answer: tx,
+    });
+    if !questions.serving {
+        questions.serving = true;
+        cx.spawn(async move |cx| serve(cx).await).detach();
+    }
+    async move {
+        rx.recv()
+            .await
+            .unwrap_or_else(|_| Err(CallError::new(ErrorKind::Timeout, UNANSWERED)))
+    }
+}
+
+/// The window questions show in: the app's one window.
+fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.windows().into_iter().next()
+}
+
+/// Asks the waiting questions one at a time, until none is left.
+async fn serve(cx: &mut AsyncApp) {
+    loop {
+        let next = cx.update(|cx| {
+            let questions = cx.default_global::<Questions>();
+            let next = questions.waiting.pop_front();
+            questions.serving = next.is_some();
+            next
+        });
+        let Some(waiting) = next else {
+            return;
+        };
+        ask_one(waiting, cx).await;
+    }
+}
+
+async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
+    let executor = cx.background_executor().clone();
+    // The reader's own dialog goes first.
+    let window = loop {
+        if waiting.gone() {
+            return;
+        }
+        if Instant::now() >= waiting.deadline {
+            waiting.send(Err(CallError::new(ErrorKind::Timeout, UNANSWERED)));
+            return;
+        }
+        let Some(window) = cx.update(|cx| main_window(cx)) else {
+            waiting.send(Err(CallError::failed(
+                "Hardcover Desktop's window isn't open, so the reader can't be asked.",
+            )));
+            return;
+        };
+        let busy = cx
+            .update(|cx| window.update(cx, |_, window, cx| window.has_active_dialog(cx)))
+            .unwrap_or(false);
+        if !busy {
+            break window;
+        }
+        executor.timer(POLL).await;
+    };
+
+    let Waiting {
+        who,
+        prepare,
+        cancelled,
+        deadline,
+        answer,
+    } = waiting;
+    let send = |reply| {
+        let _ = answer.try_send(reply);
+    };
+    let question = match cx.update(prepare) {
+        Ok(question) => question,
+        Err(e) => return send(Err(e)),
+    };
+    let confirmed = Arc::new(AtomicBool::new(false));
+    let handles = cx.update(AlertHandles::new);
+    let opened = cx.update(|cx| {
+        raise_window(cx);
+        window.update(cx, |_, window, cx| {
+            let title = question.asked_by(&who);
+            let (confirmed, question) = (confirmed.clone(), question.clone());
+            open_alert_dialog_with(handles.clone(), window, cx, move |alert, _, _| {
+                let confirmed = confirmed.clone();
+                alert
+                    .title(title.clone())
+                    .description(question.description.clone())
+                    .confirm()
+                    .ok_text(question.ok)
+                    .ok_variant(if question.danger {
+                        ButtonVariant::Danger
+                    } else {
+                        ButtonVariant::Primary
+                    })
+                    .on_ok(move |_, _, _| {
+                        confirmed.store(true, Ordering::Release);
+                        true
+                    })
+            });
+        })
+    });
+    if opened.is_err() {
+        return send(Err(CallError::failed(
+            "Hardcover Desktop's window closed before the reader could answer.",
+        )));
+    }
+    let close = |cx: &mut AsyncApp| {
+        let _ = cx.update(|cx| {
+            window.update(cx, |_, window, cx| {
+                if window.has_active_dialog(cx) && alert_in_front(&handles, window, cx) {
+                    window.close_dialog(cx);
+                }
+            })
+        });
+    };
+    loop {
+        executor.timer(POLL).await;
+        if confirmed.load(Ordering::Acquire) {
+            return send(Ok(()));
+        }
+        let open = cx
+            .update(|cx| window.update(cx, |_, window, cx| window.has_active_dialog(cx)))
+            .unwrap_or(false);
+        // Cancel, Escape, or the window went.
+        if !open {
+            return send(Err(CallError::new(ErrorKind::Declined, DECLINED)));
+        }
+        if cancelled.load(Ordering::Acquire) || answer.is_closed() {
+            return close(cx);
+        }
+        if Instant::now() >= deadline {
+            close(cx);
+            return send(Err(CallError::new(ErrorKind::Timeout, UNANSWERED)));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_title_names_who_asks() {
+        let question = Question {
+            title: "Remove “Dune” from your library?".into(),
+            description: String::new(),
+            ok: "Remove",
+            danger: true,
+        };
+        assert_eq!(
+            question.asked_by("Claude Code"),
+            "Claude Code wants to remove “Dune” from your library"
+        );
+    }
+}

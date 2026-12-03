@@ -90,6 +90,7 @@ use crate::ui::{
 };
 
 mod catalog_sections;
+pub(crate) use review_section::{delete_review_question, editable_here};
 mod community_reviews;
 mod header;
 mod notes;
@@ -156,6 +157,25 @@ impl Shown {
 /// Whether focus is on `on` (if any) or nowhere: after an in-place change
 /// took away the control focus was on, it may be moved somewhere sensible
 /// without taking it from wherever the reader went meanwhile.
+/// Removing a book from the library, asked: its title and sentence.
+pub(crate) fn remove_question(title: &str) -> (String, &'static str) {
+    (
+        format!("Remove “{title}” from your library?"),
+        "Its status, rating, progress and reading dates are deleted from Hardcover.",
+    )
+}
+
+/// Deleting `read` of the book titled `title`, asked: its title and sentence.
+pub(crate) fn delete_read_question(title: &str, read: &ReadSession) -> (String, String) {
+    (
+        format!("Delete this read of “{title}”?"),
+        format!(
+            "{}. Its dates and progress are deleted from Hardcover.",
+            read_dates_text(read.started_at, read.finished_at)
+        ),
+    )
+}
+
 fn focus_gone(on: Option<&FocusHandle>, window: &Window, cx: &App) -> bool {
     window.focused(cx).is_none() || on.is_some_and(|handle| handle.is_focused(window))
 }
@@ -837,12 +857,8 @@ impl BookDetailView {
             return;
         };
         let id = entry.user_book_id;
-        let title: SharedString = format!("Delete this read of “{}”?", entry.book.title).into();
-        let description: SharedString = format!(
-            "{}. Its dates and progress are deleted from Hardcover.",
-            read_dates_text(session.started_at, session.finished_at)
-        )
-        .into();
+        let (title, description) = delete_read_question(&entry.book.title, session);
+        let (title, description): (SharedString, SharedString) = (title.into(), description.into());
         let view = cx.entity().downgrade();
         open_alert_dialog(window, cx, move |alert, _, _| {
             let view = view.clone();
@@ -884,16 +900,14 @@ impl BookDetailView {
             return;
         };
         let id = entry.user_book_id;
-        let title: SharedString =
-            format!("Remove “{}” from your library?", entry.book.title).into();
+        let (title, description) = remove_question(&entry.book.title);
+        let title: SharedString = title.into();
         let view = cx.entity().downgrade();
         open_alert_dialog(window, cx, move |alert, _, _| {
             let view = view.clone();
             alert
                 .title(title.clone())
-                .description(
-                    "Its status, rating, progress and reading dates are deleted from Hardcover.",
-                )
+                .description(description)
                 .confirm()
                 .ok_text("Remove")
                 .ok_variant(ButtonVariant::Danger)

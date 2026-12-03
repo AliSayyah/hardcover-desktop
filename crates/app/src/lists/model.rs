@@ -593,14 +593,15 @@ impl ListsModel {
         })
     }
 
-    /// Creates a list; `then_add` also puts that book on it. `Ok(Some(_))`
-    /// says why the book isn't on the new list: the list itself was created.
+    /// Creates a list; `then_add` also puts that book on it. Resolves to the
+    /// new list's id, and why the book isn't on it, if it isn't: the list
+    /// itself was created.
     pub fn create(
         &mut self,
         draft: ListDraft,
         then_add: Option<BookId>,
         cx: &mut Context<Self>,
-    ) -> Task<Option<Result<Option<SharedString>, SharedString>>> {
+    ) -> Task<Option<Result<Created, SharedString>>> {
         self.write_list(
             move |client| {
                 let list = client.create_list(&draft)?;
@@ -625,7 +626,9 @@ impl ListsModel {
                     None => this.edit_lists(|lists| lists.push(list), cx),
                 }
                 cx.emit(ListsEvent::BookAdded(id));
-                failure.map(|e| this.session.error_message(&e, Some(WRITE_LISTS), cx).into())
+                let failure =
+                    failure.map(|e| this.session.error_message(&e, Some(WRITE_LISTS), cx).into());
+                (id, failure)
             },
             cx,
         )
@@ -845,6 +848,9 @@ impl ListsModel {
         )
     }
 }
+
+/// A new list's id, and why the book asked for isn't on it, if it isn't.
+pub type Created = (ListId, Option<SharedString>);
 
 /// Whether a list's count can't be right, given its books as fetched:
 /// `sent` rows, all of them when `complete`, else at least that many.
