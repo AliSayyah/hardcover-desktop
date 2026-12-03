@@ -5,7 +5,7 @@
 //! not a notification; a success is a notification naming the assistant
 //! (`announce`), with Undo where the change can be taken back exactly.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::{App, AsyncApp, Entity, Task};
@@ -204,18 +204,35 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
     finishing(cx, async move |cx| {
         if let Some(question) = question {
             question.await?;
-            // What the reader agreed to must still be what happens.
-            let now = cx.update(|cx| model.read(cx).entry(id).and_then(|e| status_change(e, to)));
-            if now != asked.borrow().clone() {
-                return Err(changed_meanwhile());
-            }
         }
-        // Built as it is sent, so the entry it shows meanwhile is the
-        // entry as another write left it.
-        let written = run_write_with(&model, WriteTarget::Entry(id), &context, cx, |cx| {
-            Ok(status_write(&model, id, to, cx))
+        // Decided again as it is sent, after any question and any other
+        // write on the book (progress sent just before may have started the
+        // read this would start again): what happens must still be what was
+        // decided, or what the reader agreed to.
+        let decided = asked.borrow().clone().unwrap_or_else(|| change.clone());
+        let from_then = Rc::new(Cell::new(from));
+        let sent = run_write_with(&model, WriteTarget::Entry(id), &context, cx, |cx| {
+            let entry = model.read(cx).entry(id).ok_or_else(changed_meanwhile)?;
+            from_then.set(entry.status);
+            match status_change(entry, to) {
+                None => Ok(None),
+                Some(now) if now == decided => Ok(Some(status_write(&model, id, to, cx))),
+                Some(_) => Err(changed_meanwhile()),
+            }
         })
         .await?;
+        let Some(written) = sent else {
+            let entry = cx
+                .update(|cx| model.read(cx).entry(id).cloned())
+                .ok_or_else(changed_meanwhile)?;
+            let said = format!(
+                "{} is already {}.",
+                quoted(&entry.book.title),
+                status_label(to)
+            );
+            return Ok(entry_answer(&entry, false, said));
+        };
+        let from = from_then.get();
         let undo = (change == StatusChange::Now && reversible(from, to)).then(|| {
             undo_entry(
                 model.clone(),
@@ -239,8 +256,8 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
 
 fn changed_meanwhile() -> CallError {
     CallError::failed(
-        "The book changed while the reader was being asked, so nothing was changed. Look at it \
-         again with library_entry, then try again.",
+        "The book changed before this change went out, so nothing was changed. Look at it again \
+         with library_entry, then try again.",
     )
 }
 
@@ -365,6 +382,17 @@ fn progress_question(entry: &LibraryEntry, update: ProgressUpdate) -> Option<Sta
     None
 }
 
+/// What a progress write sends, worked out as it goes out.
+struct Sending {
+    /// The open read it goes on, if any (none: it starts one).
+    read: Option<hardcover_core::ReadId>,
+    update: ProgressUpdate,
+    /// Where that read was, for Undo.
+    before: Option<ProgressUpdate>,
+    /// The book's status before it.
+    status: ReadingStatus,
+}
+
 fn progress_write(
     id: UserBookId,
     read: Option<hardcover_core::ReadId>,
@@ -432,27 +460,57 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
             cx,
         )
     });
+    let input = args.position;
     finishing(cx, async move |cx| {
         if let Some(question) = question {
             question.await?;
-            // What the reader agreed to must still be what happens.
-            let now = cx.update(|cx| {
-                model
-                    .read(cx)
-                    .entry(id)
-                    .and_then(|e| progress_question(e, update))
-            });
-            if now != shown.borrow().clone() {
+        }
+        // Worked out again as it is sent, after any question and any other
+        // write on the book: the place, the read it goes on, and what it
+        // starts or finishes, which must be what the reader agreed to (or,
+        // with no question, still nothing to ask about).
+        let agreed = shown.borrow().clone();
+        let sending: RefCell<Option<Sending>> = RefCell::default();
+        let sent = run_write_with(&model, WriteTarget::Entry(id), &context, cx, |cx| {
+            let entry = model.read(cx).entry(id).ok_or_else(changed_meanwhile)?;
+            let update = position(entry, &input)?;
+            let read = entry.open_read().map(|r| r.id);
+            let before = read.and_then(|_| current_position(entry));
+            if before == Some(update) {
+                return Ok(None);
+            }
+            if progress_question(entry, update) != agreed {
                 return Err(changed_meanwhile());
             }
-        }
-        let change = run_write(
-            &model,
-            progress_write(id, read, update, "Couldn't update progress"),
-            &context,
-            cx,
-        )
+            *sending.borrow_mut() = Some(Sending {
+                read,
+                update,
+                before,
+                status: entry.status,
+            });
+            Ok(Some(progress_write(
+                id,
+                read,
+                update,
+                "Couldn't update progress",
+            )))
+        })
         .await?;
+        let Some(change) = sent else {
+            let entry = cx
+                .update(|cx| model.read(cx).entry(id).cloned())
+                .ok_or_else(changed_meanwhile)?;
+            let at =
+                current_position(&entry).map_or_else(String::new, |at| position_said(at, &entry));
+            let said = format!("{} is already at {at}.", quoted(&entry.book.title));
+            return Ok(entry_answer(&entry, false, said));
+        };
+        let Sending {
+            read,
+            update,
+            before,
+            status,
+        } = sending.take().ok_or_else(changed_meanwhile)?;
         let written = change.entry;
         match change.progress_left_out {
             None => {}
@@ -484,7 +542,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
             quoted(&written.book.title),
             position_said(update, &written)
         );
-        if entry.status != ReadingStatus::Read && written.status == ReadingStatus::Read {
+        if status != ReadingStatus::Read && written.status == ReadingStatus::Read {
             said.push_str(", and marked it as Read");
         }
         cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
@@ -525,9 +583,15 @@ pub fn set_rating(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
                 .entry(id)
                 .ok_or_else(|| not_in_library(book))?
                 .status;
-            Ok(rating_write(id, rating, keep, "Couldn't save the rating"))
+            Ok(Some(rating_write(
+                id,
+                rating,
+                keep,
+                "Couldn't save the rating",
+            )))
         })
-        .await?;
+        .await?
+        .ok_or_else(changed_meanwhile)?;
         // The status as it is then, so Undo keeps a status changed since.
         let undo = undo_entry(
             model.clone(),
@@ -694,15 +758,18 @@ pub fn set_review(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
                 .entry(id)
                 .ok_or_else(|| not_in_library(book))?
                 .status;
-            Ok(LibraryWrite::entry(
-                id,
-                WriteKind::Review,
-                "Couldn't save your review",
-                move |c| c.set_review(id, &markdown, spoilers, date, keep),
-            )
-            .any_scope())
+            Ok(Some(
+                LibraryWrite::entry(
+                    id,
+                    WriteKind::Review,
+                    "Couldn't save your review",
+                    move |c| c.set_review(id, &markdown, spoilers, date, keep),
+                )
+                .any_scope(),
+            ))
         })
-        .await?;
+        .await?
+        .ok_or_else(changed_meanwhile)?;
         if written.review.text().is_none() {
             return Err(CallError::failed(
                 "Hardcover didn't keep the review. Try again.",
@@ -775,15 +842,18 @@ pub fn delete_review(args: Map, context: CallContext, cx: &mut App) -> Task<Call
                 .entry(id)
                 .ok_or_else(changed_meanwhile)?
                 .status;
-            Ok(LibraryWrite::entry(
-                id,
-                WriteKind::Review,
-                "Couldn't delete your review",
-                move |c| c.delete_review(id, keep),
-            )
-            .any_scope())
+            Ok(Some(
+                LibraryWrite::entry(
+                    id,
+                    WriteKind::Review,
+                    "Couldn't delete your review",
+                    move |c| c.delete_review(id, keep),
+                )
+                .any_scope(),
+            ))
         })
-        .await?;
+        .await?
+        .ok_or_else(changed_meanwhile)?;
         if written.review.markdown.is_some() {
             return Err(CallError::failed(
                 "Hardcover still has the review. Try again, or delete it on the Hardcover website.",

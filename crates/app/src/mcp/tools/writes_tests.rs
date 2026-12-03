@@ -1263,3 +1263,70 @@ fn the_owned_question_is_made_when_it_shows(cx: &mut TestAppContext) {
     assert!(!dialog_open(cx), "no question about what is already done");
     assert!(shown::take().is_empty());
 }
+
+/// A status change is decided again as it goes out: progress sent just
+/// before already started the read that moving a Want to read book to
+/// Currently reading would start, so the status sends nothing and no second
+/// read starts.
+#[gpui_kit::test]
+fn a_status_after_progress_starts_no_second_read(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let progress = begin(
+        "update_progress",
+        json!({ "book_id": WANT, "page": 10 }),
+        None,
+        cx,
+    );
+    let status = begin(
+        "set_status",
+        json!({ "book_id": WANT, "status": "currently_reading" }),
+        None,
+        cx,
+    );
+    reply(&progress, cx).expect("the progress went through");
+    let out = reply(&status, cx).expect("the status answered");
+    assert_eq!(out.structured["changed"], false, "{}", out.text);
+    let entry = entry(WANT, &ws, cx).unwrap();
+    assert_eq!(entry.status, ReadingStatus::CurrentlyReading);
+    let open = entry
+        .reads
+        .iter()
+        .filter(|r| r.finished_at.is_none())
+        .count();
+    assert_eq!(open, 1, "one read, the one progress started");
+    assert_eq!(entry.open_read().and_then(|r| r.progress_pages), Some(10));
+}
+
+/// A call that ends between the reader's yes and the write sends nothing.
+#[gpui_kit::test]
+fn nothing_is_sent_once_the_call_ended(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let handler = HANDLERS
+        .iter()
+        .find(|(name, _)| *name == "remove_from_library")
+        .map(|(_, h)| *h)
+        .unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let context = CallContext::starting(
+        ClientInfo {
+            name: "claude-code".into(),
+            version: None,
+        },
+        cancelled.clone(),
+        catalogue::tool("remove_from_library").unwrap(),
+    );
+    let Value::Object(args) = json!({ "book_id": DUNE }) else {
+        unreachable!()
+    };
+    let task = cx.update(|_, cx| handler(args, context, cx));
+    settle(cx);
+    assert!(dialog_open(cx), "the reader is asked");
+    press(cx, "tab");
+    redraw(cx);
+    press(cx, "enter");
+    cancelled.store(true, std::sync::atomic::Ordering::Release);
+    drop(task);
+    settle(cx);
+    assert!(entry(DUNE, &ws, cx).is_some(), "nothing was sent");
+    assert!(shown::take().is_empty(), "nothing to announce");
+}

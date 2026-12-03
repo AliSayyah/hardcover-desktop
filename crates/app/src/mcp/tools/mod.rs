@@ -267,20 +267,23 @@ async fn run_write<T: Written>(
     cx: &mut AsyncApp,
 ) -> Result<T, CallError> {
     let target = write.target();
-    run_write_with(model, target, context, cx, move |_| Ok(write)).await
+    run_write_with(model, target, context, cx, move |_| Ok(Some(write)))
+        .await?
+        .ok_or_else(|| CallError::failed(STILL_SAVING))
 }
 
 /// [`run_write`], the write built by `build` once `target` is free, from
 /// the library as it is then: what another write changed meanwhile (a
-/// status a rating must resend) is what it sends. `build` may say why there
-/// is nothing to send any more. Nothing is sent once the call has ended.
+/// status a rating must resend) is what it sends. `build` may find nothing
+/// left to send (`None`: the book already is as asked), or say why it can't
+/// be sent any more. Nothing is sent once the call has ended.
 async fn run_write_with<T: Written>(
     model: &Entity<LibraryModel>,
     target: WriteTarget,
     context: &CallContext,
     cx: &mut AsyncApp,
-    build: impl FnOnce(&App) -> Result<LibraryWrite<T>, CallError>,
-) -> Result<T, CallError> {
+    build: impl FnOnce(&App) -> Result<Option<LibraryWrite<T>>, CallError>,
+) -> Result<Option<T>, CallError> {
     let mut build = Some(build);
     let executor = cx.background_executor().clone();
     let outcome = loop {
@@ -298,16 +301,21 @@ async fn run_write_with<T: Written>(
             }
             let window = main_window(cx)?;
             let build = build.take().expect("sent once");
-            let write = build(cx)?.reported_by_caller();
+            let Some(write) = build(cx)? else {
+                return Ok(Some(None));
+            };
+            let write = write.reported_by_caller();
             window
                 .update(cx, |_, window, cx| {
                     model.update(cx, |m, cx| m.write(write, window, cx))
                 })
-                .map(Some)
+                .map(|outcome| Some(Some(outcome)))
                 .map_err(|_| CallError::failed("Hardcover Desktop's window isn't open."))
         })?;
-        if let Some(outcome) = started {
-            break outcome;
+        match started {
+            Some(Some(outcome)) => break outcome,
+            Some(None) => return Ok(None),
+            None => {}
         }
         if Instant::now() >= context.deadline {
             return Err(CallError::failed(STILL_SAVING));
@@ -315,7 +323,7 @@ async fn run_write_with<T: Written>(
         executor.timer(UNTIL_POLL).await;
     };
     match outcome.await {
-        WriteOutcome::Saved(value) => Ok(value),
+        WriteOutcome::Saved(value) => Ok(Some(value)),
         WriteOutcome::Failed { message, .. } => Err(CallError::failed(message.to_string())),
         WriteOutcome::Busy => Err(CallError::failed(STILL_SAVING)),
         WriteOutcome::InLibrary => Err(CallError::failed("The book is already in your library.")),
