@@ -44,9 +44,14 @@ impl AppPreferences {
 
 /// Blocking: reads the preferences file. Runs in `main` before the window opens.
 pub fn load() -> (Preferences, Option<PathBuf>) {
-    // A demo build keeps its choices for the run only.
+    // A demo build keeps its choices for the run only, and answers
+    // assistants unless turned off, so its `mcp` can be tried.
     if cfg!(feature = "demo") {
-        return (Preferences::default(), None);
+        let demo = Preferences {
+            ai_assistants: true,
+            ..Preferences::default()
+        };
+        return (demo, None);
     }
     match Preferences::default_path() {
         Ok(path) => (Preferences::load(&path), Some(path)),
@@ -78,6 +83,12 @@ impl PreferencesModel {
 
     pub fn automatic_update_checks(&self) -> bool {
         self.preferences.automatic_update_checks
+    }
+
+    /// Whether AI assistants may read the library through the app
+    /// (`crate::mcp`).
+    pub fn ai_assistants(&self) -> bool {
+        self.preferences.ai_assistants
     }
 
     /// The books left out of a vibe that Hardcover may still list
@@ -114,6 +125,10 @@ impl PreferencesModel {
 
     pub fn set_automatic_update_checks(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.update(cx, |p| p.automatic_update_checks = enabled);
+    }
+
+    pub fn set_ai_assistants(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update(cx, |p| p.ai_assistants = enabled);
     }
 
     fn update(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Preferences)) {

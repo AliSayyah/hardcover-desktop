@@ -674,6 +674,20 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                         format!("it reads back, with its plain text (review_raw): {r:?}")
                     }))
                 })?;
+                // The sync's own flag (`UserBookFields`), which the library
+                // and the assistants' `library` tool show.
+                let synced = |want: bool| {
+                    settle(|| {
+                        let e = c.library_entry(id)?.ok_or("the entry")?;
+                        Ok((e.has_review == Some(want)).then_some(()).ok_or_else(|| {
+                            format!(
+                                "the synced entry's has_review is {want}, not {:?}",
+                                e.has_review
+                            )
+                        }))
+                    })
+                };
+                synced(true)?;
                 c.delete_review(id, ReadingStatus::CurrentlyReading)?;
                 settle(|| {
                     let r = c.review(id)?;
@@ -681,6 +695,7 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                         .then_some(())
                         .ok_or_else(|| format!("the review is gone: {r:?}")))
                 })?;
+                synced(false)?;
                 let e = c.library_entry(id)?.ok_or("the entry")?;
                 ensure(
                     e.status == ReadingStatus::CurrentlyReading,

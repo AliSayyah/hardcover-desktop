@@ -16,7 +16,7 @@ macro_rules! book_summary_fields {
 macro_rules! user_book_fields {
     () => {
         "fragment UserBookFields on user_books {
-  id user_id status_id rating date_added updated_at privacy_setting_id private_notes
+  id user_id status_id rating date_added updated_at privacy_setting_id private_notes has_review
   book {
     ...BookSummaryFields
     default_audio_edition_id

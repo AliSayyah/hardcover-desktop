@@ -21,6 +21,7 @@ mod icons;
 mod io;
 mod library;
 mod lists;
+mod mcp;
 mod notify;
 mod preferences;
 mod resource;
@@ -114,16 +115,16 @@ fn bind_keys(cx: &mut App) {
 }
 
 /// `None` if another copy is running: it was asked to show its window, and
-/// this one should exit. `Some(None)` if the check itself failed: the app
-/// runs anyway, as it did before there was one.
+/// this one should exit. `Some(Err(why))` if the check itself failed: the
+/// app runs anyway, as it did before there was one.
 ///
 /// The demo build shares nothing with a real one (no keyring, no cache, no
 /// settings), so it never claims the instance and runs beside it.
 #[cfg(not(feature = "demo"))]
-fn claim_instance() -> Option<Option<hardcover_core::instance::Primary>> {
+fn claim_instance() -> Option<Result<hardcover_core::instance::Primary, String>> {
     use hardcover_core::instance::{self, Claim};
     match instance::claim() {
-        Ok(Claim::Primary(primary)) => Some(Some(primary)),
+        Ok(Claim::Primary(primary)) => Some(Ok(primary)),
         Ok(Claim::Running { shown }) => {
             if shown {
                 eprintln!("hardcover: already running; showing that window");
@@ -134,7 +135,7 @@ fn claim_instance() -> Option<Option<hardcover_core::instance::Primary>> {
         }
         Err(e) => {
             eprintln!("hardcover: {e}; starting anyway");
-            Some(None)
+            Some(Err(e.to_string()))
         }
     }
 }
@@ -150,11 +151,7 @@ fn show_on_later_launch(primary: hardcover_core::instance::Primary, cx: &mut App
     });
     cx.spawn(async move |cx| {
         while requests.recv().await.is_ok() {
-            cx.update(|cx| {
-                if let Some(window) = cx.windows().into_iter().next() {
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
-                }
-            });
+            cx.update(shell::raise_window);
         }
     })
     .detach();
@@ -167,6 +164,11 @@ fn main() {
     {
         println!("hardcover-desktop {}", env!("CARGO_PKG_VERSION"));
         return;
+    }
+    // An AI assistant starting the MCP server: it only talks to the running
+    // app, so nothing of GPUI starts, and the instance is left alone.
+    if std::env::args().nth(1).as_deref() == Some(mcp::SUBCOMMAND) {
+        std::process::exit(mcp::run_stdio());
     }
     // One copy per data directory: a later launch shows this one's window
     // and exits. Claimed before the event loop (like the preferences below):
@@ -205,8 +207,16 @@ fn main() {
             }
             preferences::init(prefs.clone(), prefs_path.clone(), cx);
             update::init(exe.clone(), cx);
+            // Only the copy that holds the instance answers assistants: one
+            // whose check failed may run beside another copy listening. The
+            // demo has a socket of its own.
             #[cfg(not(feature = "demo"))]
-            if let Some(primary) = instance {
+            let claim = instance.as_ref().map(|_| ()).map_err(Clone::clone);
+            #[cfg(feature = "demo")]
+            let claim = Ok(());
+            mcp::init(claim, exe.clone(), cx);
+            #[cfg(not(feature = "demo"))]
+            if let Ok(primary) = instance {
                 show_on_later_launch(primary, cx);
             }
 

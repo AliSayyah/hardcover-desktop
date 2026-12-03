@@ -65,6 +65,9 @@ pub struct Preferences {
     pub automatic_update_checks: bool,
     /// Books left out of a vibe, hidden until Hardcover rebuilds it.
     pub vibe_exclusions: Vec<VibeExclusion>,
+    /// Let AI assistants read the library through the app (`crate::mcp`).
+    /// Off unless the user turns it on.
+    pub ai_assistants: bool,
 }
 
 /// A book the user left out of a vibe ("Never recommend…"). Hardcover drops
@@ -115,6 +118,7 @@ impl Default for Preferences {
             theme_family: ThemeFamily::Paper,
             automatic_update_checks: true,
             vibe_exclusions: Vec::new(),
+            ai_assistants: false,
         }
     }
 }
@@ -132,6 +136,7 @@ impl<'de> Deserialize<'de> for Preferences {
                 defaults.automatic_update_checks,
             ),
             vibe_exclusions: field(&map, "vibe_exclusions", defaults.vibe_exclusions),
+            ai_assistants: field(&map, "ai_assistants", defaults.ai_assistants),
         })
     }
 }
@@ -302,6 +307,7 @@ mod tests {
                 vibe: VibeId::new(4),
                 at: "2026-11-23T10:00:00Z".parse().unwrap(),
             }],
+            ai_assistants: true,
         };
         prefs.save(&path).unwrap();
         assert_eq!(Preferences::load(&path), prefs);
@@ -374,6 +380,22 @@ mod tests {
         let loaded = Preferences::load(&path);
         assert_eq!(loaded.theme_family, ThemeFamily::Paper);
         assert_eq!(loaded.theme, ThemePreference::Dark);
+    }
+
+    /// AI assistants stay off unless the file says, in so many words, that
+    /// they are on.
+    #[test]
+    fn ai_assistants_are_off_unless_turned_on() {
+        let dir = temp();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, br#"{"theme": "dark"}"#).unwrap();
+        assert!(!Preferences::load(&path).ai_assistants);
+        fs::write(&path, br#"{"theme": "dark", "ai_assistants": "yes"}"#).unwrap();
+        let loaded = Preferences::load(&path);
+        assert!(!loaded.ai_assistants);
+        assert_eq!(loaded.theme, ThemePreference::Dark);
+        fs::write(&path, br#"{"ai_assistants": true}"#).unwrap();
+        assert!(Preferences::load(&path).ai_assistants);
     }
 
     #[test]

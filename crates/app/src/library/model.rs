@@ -18,7 +18,10 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{AppContext as _, Context, EventEmitter, SharedString, Task, Window};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, Global, SharedString, Task, WeakEntity,
+    Window,
+};
 use hardcover_core::auth::scopes::{READ_LIBRARY, WRITE_LIBRARY};
 use hardcover_core::store::LibraryCache;
 use hardcover_core::{
@@ -159,7 +162,30 @@ struct SyncFetch {
     call: SyncResult,
 }
 
+/// Weak, so the model goes with the workspace that owns it.
+struct LibraryGlobal(WeakEntity<LibraryModel>);
+
+impl Global for LibraryGlobal {}
+
 impl LibraryModel {
+    /// Makes `model` the one [`Self::global`] finds, for what has no view to
+    /// hand it over (the assistants' calls, `crate::mcp`).
+    pub fn install(model: &Entity<Self>, cx: &mut App) {
+        cx.set_global(LibraryGlobal(model.downgrade()));
+    }
+
+    /// Forgets the workspace's model, on signing out.
+    pub fn release(cx: &mut App) {
+        if cx.has_global::<LibraryGlobal>() {
+            cx.remove_global::<LibraryGlobal>();
+        }
+    }
+
+    /// The workspace's model, once signed in.
+    pub fn global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<LibraryGlobal>()?.0.upgrade()
+    }
+
     pub fn new(session: SessionScope) -> Self {
         let cache = session.cache_worker();
         Self {

@@ -11,6 +11,7 @@
 //! - [`update`]: self-update from signed GitHub releases.
 //! - [`tags`]: moods, pace and character votes, the mood line rule, and genres merged across spellings.
 //! - [`instance`]: one running app per data directory; a later launch shows it.
+//! - [`mcp`]: the MCP server AI assistants start, which forwards their tool calls to the running app.
 //! - [`lock`]: advisory file locks between processes (the token refresh, the instance).
 //! - `demo` (with the `demo` feature): a sample library of popular books, served without an account.
 
@@ -22,6 +23,7 @@ pub mod demo;
 pub mod error;
 pub mod instance;
 pub mod lock;
+pub mod mcp;
 pub mod prefs;
 pub mod store;
 pub mod tags;

@@ -726,6 +726,11 @@ pub struct LibraryEntry {
     /// until the next sync.
     #[serde(default)]
     pub book_audio_edition: Option<EditionId>,
+    /// `user_books.has_review`: whether the entry has a review, readable
+    /// here or not. The text isn't synced ([`Review`]). `None` in caches
+    /// written before it was stored, until the next sync.
+    #[serde(default)]
+    pub has_review: Option<bool>,
 }
 
 impl LibraryEntry {
@@ -750,6 +755,7 @@ impl LibraryEntry {
             privacy: None,
             series: Vec::new(),
             book_audio_edition: None,
+            has_review: None,
         }
     }
 
@@ -798,6 +804,21 @@ impl LibraryEntry {
         let read = self.open_read().and_then(|r| r.edition.as_ref());
         measure_of(
             [read, self.edition.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(EditionSummary::parts),
+            self.book.pages,
+        )
+    }
+
+    /// What `read`'s progress is counted in, and its length in that unit:
+    /// the read's own edition, else the entry's, as [`Self::measure`] does
+    /// for the open read. A finished read on an audiobook counts time even
+    /// when the book is read on paper now.
+    #[must_use]
+    pub fn read_measure(&self, read: &ReadSession) -> Option<Measure> {
+        measure_of(
+            [read.edition.as_ref(), self.edition.as_ref()]
                 .into_iter()
                 .flatten()
                 .map(EditionSummary::parts),
@@ -1694,6 +1715,41 @@ mod tests {
             BookSummary::new(BookId::new(id), "Synthetic"),
             status,
         )
+    }
+
+    /// Each read counts in its own edition's unit: a finished audiobook
+    /// read in time, beside an open read on paper in pages.
+    #[test]
+    fn a_reads_measure_is_its_own_editions() {
+        let mut audiobook = EditionSummary::new(EditionId::new(10));
+        audiobook.reading_format_id = Some(AUDIOBOOK_FORMAT_ID);
+        audiobook.audio_seconds = Some(36_000);
+        let mut paperback = EditionSummary::new(EditionId::new(11));
+        paperback.reading_format_id = Some(1);
+        paperback.pages = Some(400);
+
+        let mut e = entry(1, ReadingStatus::CurrentlyReading);
+        e.edition = Some(paperback.clone());
+        let mut listened = read(1, Some((2025, 1, 1)), Some((2025, 2, 1)));
+        listened.edition = Some(audiobook);
+        let mut reading = read(2, Some((2026, 1, 1)), None);
+        reading.edition = Some(paperback);
+        let undated = read(3, None, None);
+        e.reads = vec![reading.clone(), listened.clone(), undated.clone()];
+
+        let time = Measure {
+            unit: ProgressUnit::Time,
+            total: Some(36_000),
+        };
+        let pages = Measure {
+            unit: ProgressUnit::Pages,
+            total: Some(400),
+        };
+        assert_eq!(e.read_measure(&listened), Some(time));
+        assert_eq!(e.read_measure(&reading), Some(pages));
+        assert_eq!(e.read_measure(&reading), e.measure());
+        // A read with no edition counts in the entry's.
+        assert_eq!(e.read_measure(&undated), Some(pages));
     }
 
     /// D9: a sync keeps the old copy of every entry it can't vouch for.

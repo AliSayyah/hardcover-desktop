@@ -64,7 +64,7 @@ pub fn claim() -> Result<Claim> {
 ///
 /// Returns an error if the directory, the lock or the socket can't be set up.
 pub fn claim_in(dir: &Path) -> io::Result<Claim> {
-    let socket = dir.join(SOCKET_FILE);
+    let socket = socket_in(dir);
     let Some(lock) = FileLock::try_acquire(&dir.join(LOCK_FILE))? else {
         return Ok(Claim::Running {
             shown: ask_to_show(&socket),
@@ -82,6 +82,11 @@ pub fn claim_in(dir: &Path) -> io::Result<Claim> {
         _lock: lock,
         listener,
     }))
+}
+
+/// The socket the copy holding the instance in `dir` listens on.
+pub(crate) fn socket_in(dir: &Path) -> std::path::PathBuf {
+    dir.join(SOCKET_FILE)
 }
 
 /// Asks the running copy to show its window; true once it confirmed.

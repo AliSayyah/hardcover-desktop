@@ -1,24 +1,30 @@
-//! The Settings dialog: the theme and its mode, update checks and the
-//! signed-in account.
+//! The Settings dialog: the theme and its mode, update checks, AI assistants
+//! and the signed-in account.
 //!
 //! Every change applies at once and is saved; there is nothing to confirm, so
 //! the dialog only has its close button.
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _,
 };
 use hardcover_core::prefs::ThemePreference;
 
 use crate::design::TypeRoles as _;
 use crate::library::model::LibraryModel;
+use crate::mcp::{LaunchCommand, Listening, McpHost};
 use crate::preferences::{AppPreferences, PreferencesModel, theme_family_override, theme_override};
 use crate::ui::Avatar;
 use crate::ui::ThemeTiles;
+use crate::ui::kit::RaisedField as _;
 use crate::ui::kit::SmallControl as _;
 use crate::ui::kit::small_tab;
 use crate::ui::theme_tiles::family_name;
@@ -50,6 +56,16 @@ fn mode_description(mode: ThemePreference) -> &'static str {
 
 const FORCED: &str = "Set by HARDCOVER_THEME.";
 
+/// What turning AI assistants on shares, in one line.
+const PRIVACY: &str = "Assistants can see your library, notes and reviews, and what they read \
+    goes to their model provider.";
+
+/// Puts `text` on the clipboard and says so.
+fn copy(text: &str, said: &'static str, window: &mut Window, cx: &mut gpui_kit::App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    window.push_notification(Notification::new().message(said), cx);
+}
+
 /// Asks the workspace to sign out (after its own confirmation).
 pub struct SignOutRequested;
 
@@ -57,25 +73,59 @@ pub struct SettingsView {
     preferences: Entity<PreferencesModel>,
     updates: Entity<UpdateModel>,
     library: Entity<LibraryModel>,
+    /// Whether the app answers AI assistants, and how they start it.
+    assistants: Option<Entity<McpHost>>,
+    /// The command assistants start, shown read-only so it can be selected.
+    command: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SignOutRequested> for SettingsView {}
 
 impl SettingsView {
-    pub fn new(library: Entity<LibraryModel>, cx: &mut Context<Self>) -> Self {
+    pub fn new(library: Entity<LibraryModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let preferences = AppPreferences::global(cx).clone();
         let updates = Updates::global(cx).clone();
-        let subscriptions = vec![
+        let assistants = McpHost::global(cx);
+        let command = cx.new(|cx| InputState::new(window, cx));
+        let mut subscriptions = vec![
             cx.observe(&preferences, |_, _, cx| cx.notify()),
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.observe(&library, |_, _, cx| cx.notify()),
         ];
-        Self {
+        if let Some(host) = &assistants {
+            subscriptions.push(cx.observe_in(host, window, |this, _, window, cx| {
+                this.show_command(window, cx);
+                cx.notify();
+            }));
+        }
+        let mut view = Self {
             preferences,
             updates,
             library,
+            assistants,
+            command,
             _subscriptions: subscriptions,
+        };
+        view.show_command(window, cx);
+        view
+    }
+
+    /// The command assistants start, as worked out (`McpHost::command`).
+    fn launch_command(&self, cx: &Context<Self>) -> Option<LaunchCommand> {
+        self.assistants
+            .as_ref()
+            .and_then(|host| host.read(cx).command().cloned())
+    }
+
+    fn show_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = self
+            .launch_command(cx)
+            .map(|c| c.shell())
+            .unwrap_or_default();
+        if self.command.read(cx).value() != shell.as_str() {
+            self.command
+                .update(cx, |input, cx| input.set_value(shell, window, cx));
         }
     }
 
@@ -184,6 +234,85 @@ impl SettingsView {
         section("Updates", v_flex().gap_4().child(automatic).child(version))
     }
 
+    /// The switch that lets assistants read the library, the privacy line,
+    /// and once on, the command that starts the server with its copy
+    /// buttons.
+    fn render_assistants(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let on = self.preferences.read(cx).ai_assistants();
+        let preferences = self.preferences.clone();
+        let switch = Switch::new("ai-assistants")
+            .small()
+            .checked(on)
+            .accessibility_label("Let AI assistants read your library")
+            .on_change(move |checked, _, cx| {
+                preferences.update(cx, |p, cx| p.set_ai_assistants(*checked, cx));
+            });
+        let row = setting_row(
+            "Let AI assistants read your library",
+            Some(PRIVACY.into()),
+            switch,
+            cx,
+        );
+        let listening = self
+            .assistants
+            .as_ref()
+            .map(|host| host.read(cx).listening().clone());
+        // Said next to the switch, as a muted sentence: why it isn't on.
+        let problem: Option<SharedString> = match listening {
+            Some(Listening::Failed(why)) => Some(why),
+            _ => None,
+        };
+        let command = self.launch_command(cx).filter(|_| on);
+        section(
+            "AI assistants",
+            v_flex()
+                .gap_4()
+                .child(row)
+                .when_some(problem, |this, problem| {
+                    this.child(div().caption(cx).child(problem))
+                })
+                .when_some(command, |this, command| {
+                    this.child(self.render_command(command, cx))
+                }),
+        )
+    }
+
+    fn render_command(&self, command: LaunchCommand, cx: &Context<Self>) -> impl IntoElement {
+        let claude = command.claude_code();
+        let json = command.json();
+        v_flex()
+            .gap_2()
+            .child(div().caption(cx).child(
+                "Add this command to your assistant's MCP servers. It works while the app is open.",
+            ))
+            .child(
+                Input::new(&self.command)
+                    .raised_field(false, cx)
+                    .readonly(true)
+                    .w_full(),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("copy-claude-code")
+                            .small_control()
+                            .label("Copy for Claude Code")
+                            .on_click(move |_, window, cx| {
+                                copy(&claude, "Claude Code command copied", window, cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("copy-mcp-json")
+                            .small_control()
+                            .label("Copy JSON")
+                            .on_click(move |_, window, cx| {
+                                copy(&json, "MCP settings copied", window, cx);
+                            }),
+                    ),
+            )
+    }
+
     fn render_account(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let user = self.library.read(cx).user().cloned();
         let username: SharedString = user
@@ -226,6 +355,7 @@ impl Render for SettingsView {
             .body()
             .child(self.render_appearance(cx))
             .child(self.render_updates(cx))
+            .child(self.render_assistants(cx))
             .child(self.render_account(cx))
     }
 }
