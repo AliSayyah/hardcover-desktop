@@ -284,18 +284,24 @@ pub async fn loaded<M: 'static, T>(
             deadline,
             cx,
             |cx| {
-                // The copy is read before asking: a fetch the ask starts
-                // mustn't hold up an answer that is already here.
-                let held = known(model.read(cx), cx);
                 if !asked {
+                    // The copy is read before asking: a fetch the ask
+                    // starts mustn't hold up an answer already here.
                     asked = true;
+                    let held = known(model.read(cx), cx);
                     model.update(cx, |m, cx| load(m, cx));
+                    if let Some(value) = held {
+                        return Some(Ok(value));
+                    }
                 }
-                if let Some(value) = held.or_else(|| known(model.read(cx), cx)) {
-                    return Some(Ok(value));
-                }
+                // Loading is read first: a slot that only ever failed counts
+                // as settled, and while it is tried again `known` would take
+                // it for loaded and empty.
                 if status(model.read(cx), cx) == LoadStatus::Loading {
                     return None;
+                }
+                if let Some(value) = known(model.read(cx), cx) {
+                    return Some(Ok(value));
                 }
                 Some(Err(match status(model.read(cx), cx) {
                     LoadStatus::Failed(why) => CallError::failed(why.to_string()),

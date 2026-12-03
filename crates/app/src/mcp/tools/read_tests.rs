@@ -401,6 +401,17 @@ fn a_stale_copy_is_fetched_again(cx: &mut TestAppContext) {
     assert_eq!(array(&fresh.structured, "lists").len(), before + 1);
 }
 
+/// Offline with nothing ever loaded, the retry each call makes doesn't
+/// pass for "none": the tools say they couldn't load.
+#[gpui_kit::test]
+fn offline_with_no_copy_is_a_failure_not_none(cx: &mut TestAppContext) {
+    workspace_faulty("offline", cx);
+    for tool in ["lists", "goals"] {
+        let (kind, message) = error(tool, json!({}), cx);
+        assert_eq!(kind, ErrorKind::Failed, "{tool}: {message}");
+    }
+}
+
 /// A list made on the website since the lists loaded is found: the lists
 /// are fetched again before the id is called unknown.
 #[gpui_kit::test]
