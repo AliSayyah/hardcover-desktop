@@ -169,6 +169,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         SessionScope::uninstall(cx);
+        LibraryModel::release(cx);
         ListsModel::release(cx);
         VibesModel::release(cx);
         FollowsModel::release(cx);
@@ -212,6 +213,15 @@ impl Render for Shell {
                 Screen::SignIn(view) => this.child(view.clone()),
                 Screen::Workspace(view) => this.child(view.clone()),
             })
+    }
+}
+
+/// Brings the app's window forward. On Wayland the compositor decides:
+/// without a recent input event in this app it may only mark the window as
+/// wanting attention.
+pub fn raise_window(cx: &mut App) {
+    if let Some(window) = cx.windows().into_iter().next() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
     }
 }
 
@@ -302,6 +312,7 @@ impl Focusable for Workspace {
 impl Workspace {
     fn new(session: SessionScope, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = cx.new(|_| LibraryModel::new(session.clone()));
+        LibraryModel::install(&model, cx);
         // Before the views: they find the catalogue and the lists through
         // their globals.
         Catalog::init(&session, cx);
@@ -517,6 +528,7 @@ impl Workspace {
                 |this, _, event: &NavigationEvent, window, cx| match event {
                     NavigationEvent::Open(page) => this.open_page(page.clone(), window, cx),
                     NavigationEvent::Replace(page) => this.replace_page(page.clone(), cx),
+                    NavigationEvent::List(id) => this.show(Destination::List(*id), window, cx),
                     NavigationEvent::Shelf(status, pick) => {
                         this.show(Destination::Shelf(*status), window, cx);
                         this.library
@@ -856,7 +868,7 @@ impl Workspace {
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
-        let view = cx.new(|cx| SettingsView::new(model, cx));
+        let view = cx.new(|cx| SettingsView::new(model, window, cx));
         self.settings_subscription =
             Some(
                 cx.subscribe_in(&view, window, |_, _, _: &SignOutRequested, window, cx| {

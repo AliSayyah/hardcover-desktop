@@ -7,7 +7,9 @@
 //! `GoBack`.
 
 use gpui_kit::{App, AppContext as _, Entity, EventEmitter, Global};
-use hardcover_core::{AuthorId, BookSummary, ReadingStatus, SeriesId, TrendingPeriod, VibeId};
+use hardcover_core::{
+    AuthorId, BookSummary, ListId, ReadingStatus, SeriesId, TrendingPeriod, VibeId,
+};
 
 use super::tag::Tag;
 use crate::library::tag_filter::TagPick;
@@ -126,6 +128,8 @@ pub enum NavigationEvent {
     Shelf(ReadingStatus, TagPick),
     /// The page shown changed in place: keep it in its stead, for Back.
     Replace(Page),
+    /// One of the reader's lists, as its sidebar row shows it.
+    List(ListId),
 }
 
 /// Carries [`NavigationEvent`]s from any view to the workspace.
@@ -160,6 +164,11 @@ pub fn open(page: Page, cx: &mut App) {
 /// Shows the shelf `status`, filtered by `pick`.
 pub fn open_shelf(status: ReadingStatus, pick: TagPick, cx: &mut App) {
     Navigator::emit(NavigationEvent::Shelf(status, pick), cx);
+}
+
+/// Shows the reader's list `id`, as its sidebar row does.
+pub fn open_list(id: ListId, cx: &mut App) {
+    Navigator::emit(NavigationEvent::List(id), cx);
 }
 
 /// Records that the page shown is now `page` (a tag's page narrowed by its

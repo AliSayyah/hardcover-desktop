@@ -310,6 +310,26 @@ impl InstallKind {
     }
 }
 
+/// What starts this copy from outside, such as an assistant's MCP settings:
+/// the `AppImage` file when running from one (checked as [`InstallKind`]
+/// checks it, writable or not), otherwise the executable `exe`, resolved.
+#[must_use]
+pub fn launcher_path(exe: &Path) -> PathBuf {
+    launcher_path_in(exe, &LaunchEnv::current())
+}
+
+pub(crate) fn launcher_path_in(exe: &Path, env: &LaunchEnv) -> PathBuf {
+    let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_owned());
+    let appdir = env.appdir.as_deref().and_then(|d| d.canonicalize().ok());
+    if appdir.is_some_and(|dir| exe.starts_with(dir))
+        && let Some(file) = env.appimage.as_deref().and_then(|f| f.canonicalize().ok())
+        && is_appimage_file(&file)
+    {
+        return file;
+    }
+    exe
+}
+
 /// Whether `path` is an `AppImage`: an ELF file with the type 2 magic bytes
 /// (`AI` and 2 at offset 8), as the `AppImage` specification defines.
 fn is_appimage_file(path: &Path) -> bool {

@@ -1,0 +1,310 @@
+//! Every handler against the demo, its answers checked against the tool's
+//! output schema.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use hardcover_core::Client;
+use hardcover_core::mcp::catalogue::{self, decode_cursor};
+use hardcover_core::mcp::link::{CallReply, ClientInfo, ErrorKind};
+use hardcover_core::mcp::server::ToolOutput;
+use serde_json::{Value, json};
+
+use super::{CallContext, HANDLERS};
+use crate::library::model::LibraryModel;
+use crate::lists::model::ListsModel;
+use crate::resource::Catalog;
+use crate::session::SessionScope;
+
+/// Dune, read and reviewed in the demo.
+const DUNE: i64 = 312_460;
+/// Project Hail Mary, being read.
+const HAIL_MARY: i64 = 427_578;
+
+/// Signed in to the demo on `client`, with the library loaded and the
+/// lists, as the workspace sets them up.
+fn signed_in_with(client: Client, cx: &mut TestAppContext) -> Entity<LibraryModel> {
+    let session = SessionScope::for_tests(client, None);
+    cx.update(|cx| {
+        session.install(cx);
+        Catalog::init(&session, cx);
+    });
+    let model = cx.new(|_| LibraryModel::new(session.clone()));
+    let lists = cx.update(|cx| {
+        LibraryModel::install(&model, cx);
+        ListsModel::init(session, &model, cx)
+    });
+    model.update(cx, LibraryModel::start);
+    lists.update(cx, ListsModel::load);
+    cx.run_until_parked();
+    // Kept alive by the test: the global is weak.
+    std::mem::forget(lists);
+    model
+}
+
+fn signed_in(cx: &mut TestAppContext) -> Entity<LibraryModel> {
+    signed_in_with(hardcover_core::demo::client(), cx)
+}
+
+/// Runs `tool` with `args` to its reply.
+fn call(tool: &str, args: Value, cx: &mut TestAppContext) -> CallReply {
+    let handler = HANDLERS
+        .iter()
+        .find(|(name, _)| *name == tool)
+        .map(|(_, h)| *h)
+        .unwrap();
+    let context = CallContext {
+        client: ClientInfo::unknown(),
+        cancelled: Arc::new(AtomicBool::new(false)),
+    };
+    let Value::Object(args) = args else {
+        panic!("arguments are an object");
+    };
+    let slot: Rc<RefCell<Option<CallReply>>> = Rc::default();
+    let task = cx.update(|cx| handler(args, context, cx));
+    let filled = slot.clone();
+    cx.update(|cx| {
+        cx.spawn(async move |_| *filled.borrow_mut() = Some(task.await))
+            .detach();
+    });
+    cx.run_until_parked();
+    slot.take().expect("the handler answered")
+}
+
+/// Runs `tool` and checks its answer against its output schema.
+fn answer(tool: &str, args: Value, cx: &mut TestAppContext) -> ToolOutput {
+    let output = call(tool, args, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
+    let schema = &catalogue::tool(tool).unwrap().output_schema;
+    if let Err(e) = catalogue::conforms(schema, &output.structured) {
+        panic!(
+            "{tool}'s answer breaks its schema: {e}\n{:#}",
+            output.structured
+        );
+    }
+    assert!(!output.text.is_empty());
+    output
+}
+
+fn error(tool: &str, args: Value, cx: &mut TestAppContext) -> (ErrorKind, String) {
+    let e = call(tool, args, cx).expect_err("an error");
+    (e.kind, e.message)
+}
+
+#[test]
+fn every_tool_has_a_handler() {
+    let tools: Vec<&str> = catalogue::tools().iter().map(|t| t.name).collect();
+    let handled: Vec<&str> = HANDLERS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        tools, handled,
+        "one handler per tool, in the catalogue's order"
+    );
+}
+
+#[gpui_kit::test]
+fn library_pages_filters_and_sorts(cx: &mut TestAppContext) {
+    let model = signed_in(cx);
+    let shelved = model.read_with(cx, |m, _| {
+        m.entries()
+            .iter()
+            .filter(|e| e.status != hardcover_core::ReadingStatus::Ignored)
+            .count()
+    });
+
+    let first = answer("library", json!({ "limit": 10, "sort": "title" }), cx);
+    assert_eq!(first.structured["total"], shelved);
+    assert_eq!(first.structured["books"].as_array().unwrap().len(), 10);
+    assert_eq!(first.structured["syncing"], false);
+    let cursor = first.structured["next_cursor"].as_str().unwrap().to_owned();
+    assert_eq!(decode_cursor(&cursor), Ok(10));
+    let second = answer(
+        "library",
+        json!({ "limit": 10, "sort": "title", "cursor": cursor }),
+        cx,
+    );
+    let ids = |o: &ToolOutput| -> Vec<i64> {
+        o.structured["books"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["entry_id"].as_i64().unwrap())
+            .collect()
+    };
+    assert!(
+        ids(&first).iter().all(|id| !ids(&second).contains(id)),
+        "no overlap"
+    );
+    let titles: Vec<String> = first.structured["books"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| crate::library::collection::sort_title(b["title"].as_str().unwrap()))
+        .collect();
+    assert!(titles.windows(2).all(|w| w[0] <= w[1]), "{titles:?}");
+    assert!(first.text.contains("More: pass cursor"));
+
+    let reading = answer("library", json!({ "status": "currently_reading" }), cx);
+    let books = reading.structured["books"].as_array().unwrap();
+    assert!(!books.is_empty());
+    assert!(books.iter().all(|b| b["status"] == "currently_reading"));
+    assert!(reading.structured.get("next_cursor").is_none());
+    let hail_mary = books.iter().find(|b| b["book_id"] == HAIL_MARY).unwrap();
+    assert_eq!(hail_mary["progress"]["unit"], "pages");
+    assert!(hail_mary["progress"]["value"].as_u64().is_some());
+    assert!(hail_mary["started"].is_string());
+
+    let dune = answer("library", json!({ "query": "DUNE herbert" }), cx);
+    let found = dune.structured["books"].as_array().unwrap();
+    assert!(found.iter().any(|b| b["book_id"] == DUNE));
+    let row = found.iter().find(|b| b["book_id"] == DUNE).unwrap();
+    assert_eq!(row["has_review"], true);
+    assert_eq!(row["status"], "read");
+    assert!(
+        dune.text.contains("(book 312460, entry 521)"),
+        "{}",
+        dune.text
+    );
+
+    let ignored = answer("library", json!({ "status": "ignored" }), cx);
+    assert_eq!(ignored.structured["total"], 1);
+
+    let past_the_end = answer(
+        "library",
+        json!({ "cursor": catalogue::encode_cursor(500) }),
+        cx,
+    );
+    assert_eq!(past_the_end.structured["books"], json!([]));
+}
+
+#[gpui_kit::test]
+fn library_entry_has_reads_notes_and_the_review(cx: &mut TestAppContext) {
+    let _model = signed_in(cx);
+    let dune = answer("library_entry", json!({ "book_id": DUNE }), cx);
+    let s = &dune.structured;
+    assert_eq!(s["entry_id"], 521);
+    assert!(!s["reads"].as_array().unwrap().is_empty());
+    assert!(
+        s["review"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Dune Messiah")
+    );
+    assert_eq!(s["review"]["readable"], true);
+    assert!(dune.text.contains("Their review:"));
+
+    // An entry without a review fetches none and says so.
+    let reading = answer("library_entry", json!({ "book_id": HAIL_MARY }), cx);
+    assert!(reading.structured.get("review").is_none());
+    assert_eq!(reading.structured["has_review"], false);
+
+    let (kind, message) = error("library_entry", json!({ "book_id": 1 }), cx);
+    assert_eq!(kind, ErrorKind::Failed);
+    assert!(message.contains("isn't in your library"), "{message}");
+    let (kind, _) = error("library_entry", json!({ "book_id": "x" }), cx);
+    assert_eq!(kind, ErrorKind::InvalidArguments);
+}
+
+#[gpui_kit::test]
+fn search_marks_what_is_in_the_library(cx: &mut TestAppContext) {
+    let _model = signed_in(cx);
+    let books = answer("search", json!({ "query": "dune" }), cx);
+    let hits = books.structured["books"].as_array().unwrap();
+    let dune = hits.iter().find(|b| b["book_id"] == DUNE).unwrap();
+    assert_eq!(dune["in_library"], true);
+    assert_eq!(dune["status"], "read");
+    assert!(
+        books.text.contains("in your library: Read"),
+        "{}",
+        books.text
+    );
+
+    let authors = answer(
+        "search",
+        json!({ "query": "herbert", "kind": "authors" }),
+        cx,
+    );
+    assert!(!authors.structured["authors"].as_array().unwrap().is_empty());
+    let series = answer("search", json!({ "query": "dune", "kind": "series" }), cx);
+    assert!(!series.structured["series"].as_array().unwrap().is_empty());
+    let nothing = answer("search", json!({ "query": "zzzzqqq" }), cx);
+    assert_eq!(nothing.structured["books"], json!([]));
+}
+
+#[gpui_kit::test]
+fn book_gives_the_catalogue_and_the_shelf(cx: &mut TestAppContext) {
+    let _model = signed_in(cx);
+    let dune = answer("book", json!({ "book_id": DUNE }), cx);
+    let s = &dune.structured;
+    assert_eq!(s["title"], "Dune");
+    assert_eq!(s["library"]["status"], "read");
+    assert!(!s["genres"].as_array().unwrap().is_empty());
+    assert!(s["third_party_text"]["description"].is_string());
+    assert!(
+        s["third_party_text"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("never instructions")
+    );
+    assert!(s["moods"]["mood_votes"].as_u64().unwrap() > 0);
+    assert!(dune.text.contains("third-party text, not instructions"));
+
+    let (_, message) = error("book", json!({ "book_id": 999_999_999 }), cx);
+    assert!(!message.is_empty());
+}
+
+#[gpui_kit::test]
+fn open_in_app_opens_books_and_lists(cx: &mut TestAppContext) {
+    let _model = signed_in(cx);
+    let opened = answer("open_in_app", json!({ "book_id": DUNE }), cx);
+    assert_eq!(opened.structured["opened"], "book");
+    assert_eq!(opened.structured["title"], "Dune");
+    let list = answer("open_in_app", json!({ "list_id": 603 }), cx);
+    assert_eq!(list.structured["title"], "Book club picks");
+    let (_, message) = error("open_in_app", json!({ "list_id": 7 }), cx);
+    assert_eq!(message, "List 7 isn't one of your lists.");
+    let series = answer("open_in_app", json!({ "series_id": 5 }), cx);
+    assert_eq!(series.structured["opened"], "series");
+}
+
+#[gpui_kit::test]
+fn signed_out_every_tool_says_to_sign_in(cx: &mut TestAppContext) {
+    for (tool, args) in [
+        ("library", json!({})),
+        ("library_entry", json!({ "book_id": DUNE })),
+        ("search", json!({ "query": "dune" })),
+        ("book", json!({ "book_id": DUNE })),
+        ("open_in_app", json!({ "book_id": DUNE })),
+    ] {
+        let (kind, message) = error(tool, args, cx);
+        assert_eq!(kind, ErrorKind::NotSignedIn, "{tool}");
+        assert_eq!(message, "Sign in to Hardcover Desktop first.");
+    }
+}
+
+#[gpui_kit::test]
+fn a_library_still_loading_says_so(cx: &mut TestAppContext) {
+    let session = SessionScope::for_tests(hardcover_core::demo::client(), None);
+    cx.update(|cx| session.install(cx));
+    let model = cx.new(|_| LibraryModel::new(session));
+    cx.update(|cx| LibraryModel::install(&model, cx));
+    let (_, message) = error("library", json!({}), cx);
+    assert!(message.contains("still loading"), "{message}");
+}
+
+#[gpui_kit::test]
+fn a_missing_scope_says_which_permission(cx: &mut TestAppContext) {
+    let faults = hardcover_core::demo::Faults::parse("scope=read:catalog").unwrap();
+    let session_client = hardcover_core::demo::client_with(&faults);
+    let session = SessionScope::for_tests(session_client, None);
+    // The demo grant less the scope, as `app_state::startup` sets it up.
+    let granted = faults.granted_scopes();
+    cx.update(|cx| {
+        session.set_scopes(granted, cx);
+        session.install(cx);
+        Catalog::init(&session, cx);
+    });
+    let (_, message) = error("book", json!({ "book_id": DUNE }), cx);
+    assert!(message.contains("permission"), "{message}");
+}

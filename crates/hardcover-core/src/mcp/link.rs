@@ -346,9 +346,10 @@ impl Listener {
     ) -> Serving {
         let stop = Arc::new(AtomicBool::new(false));
         let on_call = Arc::new(on_call);
-        let serving = Serving {
+        let mut serving = Serving {
             stop: stop.clone(),
             path: self.path.clone(),
+            thread: None,
         };
         let spawned = std::thread::Builder::new()
             .name("mcp-listener".into())
@@ -379,8 +380,9 @@ impl Listener {
                     let _ = std::fs::remove_file(&self.path);
                 }
             });
-        if let Err(e) = spawned {
-            eprintln!("hardcover: could not listen for assistants: {e}");
+        match spawned {
+            Ok(thread) => serving.thread = Some(thread),
+            Err(e) => eprintln!("hardcover: could not listen for assistants: {e}"),
         }
         serving
     }
@@ -392,21 +394,31 @@ impl Listener {
 pub struct Serving {
     stop: Arc<AtomicBool>,
     path: PathBuf,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Serving {
-    /// Stops listening. Blocking for a moment: it wakes the listener with a
-    /// connection of its own.
-    pub fn stop(self) {
-        drop(self);
+    /// Stops listening, and returns once the socket is gone, so the path
+    /// can be bound again. Blocking for a moment.
+    pub fn stop(mut self) {
+        self.wake();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+
+    /// Wakes the accept; the listener sees the flag, stops and removes its
+    /// socket.
+    fn wake(&self) {
+        if !self.stop.swap(true, Ordering::AcqRel) {
+            let _ = UnixStream::connect(&self.path);
+        }
     }
 }
 
 impl Drop for Serving {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        // Wakes the accept; the listener sees the flag and removes its socket.
-        let _ = UnixStream::connect(&self.path);
+        self.wake();
     }
 }
 

@@ -746,6 +746,34 @@ fn an_appimage_that_cannot_be_replaced_only_announces() {
     }
 }
 
+/// An assistant starts the app as the user would: the AppImage file, not
+/// the executable inside it, which is gone once the AppImage exits.
+#[test]
+fn the_launcher_is_the_appimage_file_or_the_executable() {
+    let app = RunningAppImage::new();
+    assert_eq!(
+        launcher_path_in(&app.exe(), &app.env()),
+        app.file().canonicalize().unwrap()
+    );
+    // Variables inherited from another AppImage name this executable.
+    let other = RunningAppImage::new();
+    let dev = tempfile::tempdir().unwrap();
+    fs::write(dev.path().join(BINARY), "").unwrap();
+    let exe = dev.path().join(BINARY).canonicalize().unwrap();
+    assert_eq!(launcher_path_in(&exe, &other.env()), exe);
+    // A file that isn't an AppImage is never named.
+    let script = app.dir.path().join("apps/script.sh");
+    fs::write(&script, "#!/bin/sh\n").unwrap();
+    let wrong = LaunchEnv {
+        appimage: Some(script),
+        ..app.env()
+    };
+    assert_eq!(
+        launcher_path_in(&app.exe(), &wrong),
+        app.exe().canonicalize().unwrap()
+    );
+}
+
 #[test]
 fn an_appdir_extracted_by_hand_is_not_a_tarball() {
     // `--appimage-extract`, then run without the runtime: no variables.
