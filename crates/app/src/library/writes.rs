@@ -34,12 +34,19 @@ pub(crate) fn set_status(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let write = LibraryWrite::entry(
+    let mut write = LibraryWrite::entry(
         id,
         WriteKind::Status,
         "Couldn't change the status",
         move |client| client.set_status(id, status),
     );
+    // The new status shows at once; the reads it starts or ends come with
+    // Hardcover's answer.
+    if let Some(entry) = library.read(cx).entry(id) {
+        let mut foreseen = entry.clone();
+        foreseen.status = status;
+        write = write.shows(foreseen);
+    }
     drop(library.update(cx, |model, cx| model.write(write, window, cx)));
 }
 

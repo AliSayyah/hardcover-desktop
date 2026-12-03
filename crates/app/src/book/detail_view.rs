@@ -417,6 +417,11 @@ impl BookDetailView {
             return;
         };
         book_lists::book_shown(book, cx);
+        // A status, rating or progress change may follow: have a connection
+        // ready (nothing if one was used lately).
+        if let Some(session) = crate::session::SessionScope::current(cx) {
+            session.warm_up();
+        }
         self.settle = Some(cx.spawn(async move |this, cx| {
             let mut waited = Duration::ZERO;
             for (at, fetch) in SETTLE {

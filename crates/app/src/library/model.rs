@@ -136,6 +136,16 @@ pub struct LibraryModel {
 struct InFlight {
     kind: WriteKind,
     task: Task<()>,
+    /// The entry shown while the write saves, and the one it replaced.
+    shown: Option<ShownMeanwhile>,
+}
+
+/// A write's foreseen result, shown until Hardcover answers
+/// ([`LibraryWrite::shows`]). Never cached, never re-applied by a sync: the
+/// write's own answer replaces it, and a failure puts `before` back.
+struct ShownMeanwhile {
+    before: LibraryEntry,
+    foreseen: LibraryEntry,
 }
 
 /// A sync's whole result, once its call ends.
@@ -459,12 +469,14 @@ impl LibraryModel {
                 // Entries the sync couldn't read or reach keep their copies.
                 let synced = sync.merged_with(&self.entries);
                 let merged = merge_sync(synced, &changes);
+                // A write still saving keeps showing what it will save.
+                let shown = self.with_writes_shown(merged.clone());
                 // Nothing new keeps the revision, so nothing worked out from
                 // the library is redone and the goals aren't fetched again.
                 // The cache is still written: a first sync filled the entries
                 // page by page, so they match, but nothing was saved yet.
-                if !same_entries(&self.entries, &merged) {
-                    self.set_entries(merged.clone());
+                if !same_entries(&self.entries, &shown) {
+                    self.set_entries(shown);
                 }
                 self.loaded = true;
                 self.sync = SyncStatus::Synced;
@@ -552,6 +564,7 @@ impl LibraryModel {
             failure_title,
             fallback_scope,
             notify,
+            shows,
             call,
         } = write;
         let refused = if !self.session.is_alive() {
@@ -580,12 +593,14 @@ impl LibraryModel {
             let result = call.await;
             let outcome = this.update(cx, |this, cx| {
                 // Whatever happened, the write is over.
-                if let Some(write) = this.writes.remove(&target) {
+                let shown = this.writes.remove(&target).and_then(|write| {
                     write.task.detach();
-                }
+                    write.shown
+                });
                 cx.notify();
                 // The session ended (or the call panicked): nothing to apply.
                 let Some(result) = result else {
+                    this.take_back(shown);
                     return WriteOutcome::Ended;
                 };
                 match result {
@@ -594,6 +609,7 @@ impl LibraryModel {
                         WriteOutcome::Saved(value)
                     }
                     Err(error) => {
+                        this.take_back(shown);
                         let message = this.session.error_message(&error, fallback_scope, cx);
                         WriteOutcome::Failed {
                             error,
@@ -612,9 +628,55 @@ impl LibraryModel {
             }
             let _ = tx.try_send(outcome);
         });
-        self.writes.insert(target, InFlight { kind, task });
+        let shown = match (target, shows) {
+            (WriteTarget::Entry(id), Some(foreseen)) if foreseen.user_book_id == id => {
+                self.entry(id).cloned().map(|before| {
+                    self.replace_shown(foreseen.clone());
+                    ShownMeanwhile { before, foreseen }
+                })
+            }
+            _ => None,
+        };
+        self.writes.insert(target, InFlight { kind, task, shown });
         cx.notify();
         outcome
+    }
+
+    /// Shows `entry` in its place, for the screen only: nothing is cached
+    /// or recorded as written.
+    fn replace_shown(&mut self, entry: LibraryEntry) {
+        if let Some(&ix) = self.index.get(&entry.user_book_id) {
+            let mut entries = std::mem::take(&mut self.entries);
+            entries[ix] = entry;
+            self.set_entries(entries);
+        }
+    }
+
+    /// A write shown before it was saved failed: the entry it replaced comes
+    /// back, unless something else has changed it since.
+    fn take_back(&mut self, shown: Option<ShownMeanwhile>) {
+        if let Some(ShownMeanwhile { before, foreseen }) = shown
+            && self.entry(foreseen.user_book_id) == Some(&foreseen)
+        {
+            self.replace_shown(before);
+        }
+    }
+
+    /// `entries` as shown: with the entries of writes still saving in place
+    /// of their rows, and those writes' `before` brought up to date.
+    fn with_writes_shown(&mut self, mut entries: Vec<LibraryEntry>) -> Vec<LibraryEntry> {
+        for write in self.writes.values_mut() {
+            let Some(shown) = &mut write.shown else {
+                continue;
+            };
+            if let Some(row) = entries
+                .iter_mut()
+                .find(|e| e.user_book_id == shown.foreseen.user_book_id)
+            {
+                shown.before = std::mem::replace(row, shown.foreseen.clone());
+            }
+        }
+        entries
     }
 
     fn apply(&mut self, target: WriteTarget, applied: Applied<'_>, cx: &mut Context<Self>) {
@@ -698,6 +760,7 @@ pub struct LibraryWrite<T> {
     failure_title: &'static str,
     fallback_scope: Option<&'static str>,
     notify: bool,
+    shows: Option<LibraryEntry>,
     call: WriteCall<T>,
 }
 
@@ -719,6 +782,7 @@ impl<T: Written> LibraryWrite<T> {
             failure_title,
             fallback_scope: Some(WRITE_LIBRARY),
             notify: true,
+            shows: None,
             call: Box::new(call),
         }
     }
@@ -735,6 +799,7 @@ impl<T: Written> LibraryWrite<T> {
             failure_title,
             fallback_scope: Some(WRITE_LIBRARY),
             notify: true,
+            shows: None,
             call: Box::new(call),
         }
     }
@@ -749,6 +814,16 @@ impl<T: Written> LibraryWrite<T> {
     #[must_use]
     pub fn any_scope(mut self) -> Self {
         self.fallback_scope = None;
+        self
+    }
+
+    /// Shows `entry` until the write is saved, so the change shows at once
+    /// rather than after a round trip to Hardcover. Only for what is certain
+    /// locally (a status, not the reads it starts): the write's answer
+    /// replaces it, and a failure puts back the entry it replaced.
+    #[must_use]
+    pub fn shows(mut self, entry: LibraryEntry) -> Self {
+        self.shows = Some(entry);
         self
     }
 
@@ -1140,6 +1215,127 @@ mod tests {
         model.read_with(window, |m, _| {
             assert_eq!(m.pending_write(id), None, "a failure ends the write too");
             assert_eq!(m.entry(id), Some(&entry));
+        });
+    }
+
+    /// A write that `shows` its result shows it at once, its answer replaces
+    /// it, and nothing foreseen reaches the cache.
+    #[gpui_kit::test]
+    fn a_status_shows_at_once_and_its_answer_replaces_it(cx: &mut gpui_kit::TestAppContext) {
+        let (model, _, cache) = demo_model(cx);
+        model.update(cx, LibraryModel::start);
+        cx.run_until_parked();
+        let (entry, status) = entry_and_other_status(&model, cx);
+        let id = entry.user_book_id;
+        let user = model.read_with(cx, |m, _| m.verified_user_id().unwrap());
+        let window = cx.add_empty_window();
+        let mut foreseen = entry.clone();
+        foreseen.status = status;
+        let saved = window.update(|window, cx| {
+            model.update(cx, |m, cx| {
+                m.write(status_write(id, status).shows(foreseen), window, cx)
+            })
+        });
+        model.read_with(window, |m, _| {
+            assert_eq!(m.entry(id).map(|e| e.status), Some(status), "shown at once");
+        });
+        let cached = |cache: &LibraryCache| {
+            cache
+                .load_library(user)
+                .unwrap()
+                .into_iter()
+                .find(|e| e.user_book_id == id)
+                .map(|e| e.status)
+        };
+        assert_eq!(
+            cached(&cache),
+            Some(entry.status),
+            "not cached before the answer"
+        );
+        let saved = window.foreground_executor().spawn(saved);
+        window.run_until_parked();
+        let WriteOutcome::Saved(written) = gpui_kit::block_on(saved) else {
+            panic!("saved");
+        };
+        model.read_with(window, |m, _| assert_eq!(m.entry(id), Some(&written)));
+        assert_eq!(cached(&cache), Some(status));
+    }
+
+    #[gpui_kit::test]
+    fn a_status_shown_at_once_goes_back_when_its_write_fails(cx: &mut gpui_kit::TestAppContext) {
+        let (model, _, _) = demo_model(cx);
+        model.update(cx, LibraryModel::start);
+        cx.run_until_parked();
+        let (entry, status) = entry_and_other_status(&model, cx);
+        let id = entry.user_book_id;
+        let window = cx.add_empty_window();
+        let mut foreseen = entry.clone();
+        foreseen.status = status;
+        let failed = window.update(|window, cx| {
+            model.update(cx, |m, cx| {
+                let write = LibraryWrite::entry(id, WriteKind::Status, "Couldn't", |_| {
+                    Err::<LibraryEntry, _>(Error::Api("refused".into()))
+                })
+                .reported_by_caller()
+                .shows(foreseen);
+                m.write(write, window, cx)
+            })
+        });
+        model.read_with(window, |m, _| {
+            assert_eq!(m.entry(id).map(|e| e.status), Some(status))
+        });
+        let failed = window.foreground_executor().spawn(failed);
+        window.run_until_parked();
+        assert!(matches!(
+            gpui_kit::block_on(failed),
+            WriteOutcome::Failed { .. }
+        ));
+        model.read_with(window, |m, _| {
+            assert_eq!(m.entry(id), Some(&entry), "put back")
+        });
+    }
+
+    /// A sync that lands while a status is still saving keeps showing the
+    /// new status: it would otherwise flick back until the write's answer.
+    #[gpui_kit::test]
+    fn a_sync_landing_meanwhile_keeps_the_status_shown(cx: &mut gpui_kit::TestAppContext) {
+        let (model, session, _) = demo_model(cx);
+        model.update(cx, LibraryModel::start);
+        cx.run_until_parked();
+        let (entry, status) = entry_and_other_status(&model, cx);
+        let id = entry.user_book_id;
+        let window = cx.add_empty_window();
+        let mut foreseen = entry.clone();
+        foreseen.status = status;
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let failed = window.update(|window, cx| {
+            model.update(cx, |m, cx| {
+                // Fails, so the entry put back shows what the sync found.
+                let write = LibraryWrite::entry(id, WriteKind::Status, "Couldn't", move |_| {
+                    drop(tx);
+                    Err::<LibraryEntry, _>(Error::Api("refused".into()))
+                })
+                .reported_by_caller()
+                .shows(foreseen);
+                m.write(write, window, cx)
+            })
+        });
+        assert!(rx.recv().is_err(), "the call ran");
+        // The sync's update lands first: the write's task hasn't run yet.
+        let user = model.read_with(window, |m, _| m.verified_user_id().unwrap());
+        let synced = gpui_kit::block_on(session.background(move |c| c.library(user))).unwrap();
+        model.update(window, |m, cx| m.finish_sync(synced, cx));
+        model.read_with(window, |m, _| {
+            assert_eq!(m.entry(id).map(|e| e.status), Some(status), "still shown");
+        });
+        let failed = window.foreground_executor().spawn(failed);
+        window.run_until_parked();
+        assert!(matches!(
+            gpui_kit::block_on(failed),
+            WriteOutcome::Failed { .. }
+        ));
+        model.read_with(window, |m, _| {
+            assert_eq!(m.entry(id).map(|e| e.status), Some(entry.status));
         });
     }
 

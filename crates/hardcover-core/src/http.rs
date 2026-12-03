@@ -94,6 +94,10 @@ pub(crate) trait HttpTransport: Send + Sync + 'static {
     /// Sends the request. Non-2xx statuses are returned as `Ok`; only transport
     /// failures are `Err`.
     fn send(&self, req: HttpRequest) -> Result<HttpResponse>;
+
+    /// Opens a connection to `url`'s host for the requests that follow, if
+    /// none is likely to be open. Blocks until it is; never fails.
+    fn warm_up(&self, _url: &str) {}
 }
 
 /// How long an idle connection is kept for its next request.
@@ -104,6 +108,9 @@ pub(crate) trait HttpTransport: Send + Sync + 'static {
 /// idle connection after between 2 and 3 minutes (probed 2026-12-03), and
 /// closes it cleanly, which ureq checks for before reusing one.
 pub(crate) const MAX_IDLE: Duration = Duration::from_secs(90);
+
+/// A connection used this recently is taken to be open still: no warm-up.
+const WARM_FOR: Duration = Duration::from_secs(60);
 
 /// Idle connections kept per host: one for each of the app's I/O threads.
 const IDLE_PER_HOST: usize = 4;
@@ -178,6 +185,35 @@ impl UreqTransport {
 }
 
 impl HttpTransport for UreqTransport {
+    /// A `HEAD` request: Hardcover's endpoint answers it with an empty 400,
+    /// keeping the connection, and without a token it runs nothing and
+    /// costs the account no rate limit.
+    fn warm_up(&self, url: &str) {
+        let agent = {
+            let mut pool = self
+                .pool
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = (Instant::now(), SystemTime::now());
+            if pool.used.is_some_and(|used| {
+                !outlived(used, now) && now.0.saturating_duration_since(used.0) < WARM_FOR
+            }) {
+                return;
+            }
+            pool.agent(now)
+        };
+        let response = agent
+            .head(url)
+            .config()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .call();
+        if let Ok(mut response) = response {
+            // Read to the end, so the connection goes back to the pool.
+            let _ = response.body_mut().read_to_vec();
+        }
+    }
+
     fn send(&self, req: HttpRequest) -> Result<HttpResponse> {
         let agent = self
             .pool

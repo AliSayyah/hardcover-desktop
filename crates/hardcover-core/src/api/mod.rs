@@ -233,6 +233,15 @@ impl Client {
         }
     }
 
+    /// Opens a connection to Hardcover for the requests that follow, unless
+    /// one was used in the last minute. A new connection costs over a second
+    /// from some networks, so the app calls this when a write is likely soon
+    /// (the window gained focus, a write dialog opened). Unauthenticated: it
+    /// runs nothing and costs no rate limit. Blocks; never fails.
+    pub fn warm_up(&self) {
+        self.inner.http.warm_up(&self.inner.endpoint);
+    }
+
     /// The priority this client's reads wait at.
     #[must_use]
     pub fn priority(&self) -> Priority {
