@@ -113,16 +113,26 @@ pub struct Page<V> {
     pub next_cursor: Option<String>,
 }
 
+/// How many more pages one call fetches at most, beyond the first: a
+/// cursor from this run's answers needs one at most, but one from before a
+/// restart (or a made-up one) could otherwise fetch page after page until
+/// the deadline.
+pub const MORE_PAGES_PER_CALL: usize = 3;
+
 impl<K, V, T> PagedStore<K, V, T>
 where
     K: Clone + Eq + Hash + 'static,
     V: PartialEq + Send + 'static,
 {
     /// `size` rows from `offset`: from what the store holds when it reaches
-    /// that far, else after loading its first page and as many more as it
-    /// takes, until `deadline`. A page the window already loaded answers at
-    /// once. The first page asks for a stale copy to be fetched again
-    /// meanwhile, as the window does when it becomes active.
+    /// that far, else after loading its first page and up to
+    /// [`MORE_PAGES_PER_CALL`] more, until `deadline`. A page the window
+    /// already loaded answers at once. The first page asks for a stale copy
+    /// to be fetched again meanwhile, as the window does when it becomes
+    /// active. Past the pages a call may fetch, it answers with the rows
+    /// loaded from `offset` and a cursor after them, or, with none loaded
+    /// there yet, an error saying to pass the cursor again: the pages
+    /// fetched stay, so the next call goes on from them.
     pub async fn page(
         self,
         offset: usize,
@@ -133,7 +143,8 @@ where
     ) -> Result<Page<V>, CallError> {
         let watch = cx.update(|cx| Watch::new().shared(&self.store, cx));
         let mut asked_first = false;
-        let mut asked_more = false;
+        // Pages asked for by this call, beyond the first.
+        let mut asked_more = 0;
         let failed = |why: Option<&gpui_kit::SharedString>| {
             CallError::failed(why.map_or_else(
                 || format!("Couldn't load {what} from Hardcover. Try again."),
@@ -175,15 +186,21 @@ where
                         }
                         // A failure counts only once this call asked: an
                         // older one is tried again.
-                        if asked_more && let Some(why) = resource.more_error(&self.key) {
+                        if asked_more > 0
+                            && let Some(why) = resource.more_error(&self.key)
+                        {
                             return Some(Err(CallError::failed(why.to_string())));
                         }
-                        asked_more = true;
-                        (self.more)(cx);
-                        if self.store.read(cx).resource().is_loading(&self.key) {
-                            return None;
+                        if asked_more < MORE_PAGES_PER_CALL {
+                            asked_more += 1;
+                            (self.more)(cx);
+                            if self.store.read(cx).resource().is_loading(&self.key) {
+                                return None;
+                            }
+                            // Nothing went out: what is loaded is the answer.
+                        } else if offset >= len {
+                            return Some(Err(too_far(what, len)));
                         }
-                        // Nothing went out: what is loaded is the answer.
                     }
                     let start = offset.min(len);
                     let end = wanted.min(len);
@@ -199,6 +216,14 @@ where
             )
             .await
     }
+}
+
+/// A cursor further than one call fetches: `loaded` rows are so far.
+fn too_far(what: &str, loaded: usize) -> CallError {
+    CallError::failed(format!(
+        "That cursor is further into {what} than one call fetches: {loaded} are loaded so \
+         far. Pass the same cursor again to load further, or start from the first page."
+    ))
 }
 
 /// What a model has once loaded (`known`), at once when it holds a copy

@@ -1,7 +1,7 @@
 //! The read tools against the demo, set up as the workspace sets up its
 //! models, each answer checked against its tool's output schema.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -13,7 +13,7 @@ use hardcover_core::mcp::catalogue::{self, decode_cursor};
 use hardcover_core::mcp::link::{CallReply, ClientInfo, ErrorKind};
 use hardcover_core::mcp::server::ToolOutput;
 use hardcover_core::store::LibraryCache;
-use hardcover_core::{ListDraft, SeriesId};
+use hardcover_core::{BookId, EditionId, EditionSummary, ListDraft, SeriesId};
 use serde_json::{Value, json};
 
 use super::{CallContext, HANDLERS};
@@ -22,6 +22,7 @@ use crate::library::model::LibraryModel;
 use crate::library::shelf_tags::ShelfTagsModel;
 use crate::lists::model::ListsModel;
 use crate::resource::Catalog;
+use crate::resource::catalog::Paged;
 use crate::series::follows::FollowsModel;
 use crate::series::model::SeriesModel;
 use crate::session::SessionScope;
@@ -637,6 +638,115 @@ fn a_cursor_past_any_end_answers_with_nothing(cx: &mut TestAppContext) {
         assert!(rows.is_empty(), "{tool}: {:#}", output.structured);
         assert!(output.structured.get("next_cursor").is_none(), "{tool}");
     }
+}
+
+/// A book of editions ten pages long, made up, in the catalogue's editions
+/// store: its first page loaded, `more` fetching the next (counted).
+fn ten_pages(
+    book: i64,
+    cx: &mut TestAppContext,
+) -> (
+    super::reads::PagedStore<BookId, Paged<EditionSummary>, EditionSummary>,
+    Rc<Cell<usize>>,
+) {
+    fn page_after(paged: &Paged<EditionSummary>, (): ()) -> Paged<EditionSummary> {
+        let mut items = paged.items.clone();
+        let from = items.len() as i64;
+        items.extend((from..from + 25).map(|id| EditionSummary::new(EditionId::new(id + 1))));
+        let next_offset = items.len() as u32;
+        Paged {
+            has_more: items.len() < 250,
+            items,
+            next_offset,
+        }
+    }
+    let key = BookId::new(book);
+    let store = cx.update(|cx| Catalog::global(cx).unwrap().editions);
+    store.update(cx, |s, cx| {
+        let first = page_after(
+            &Paged {
+                items: Vec::new(),
+                next_offset: 0,
+                has_more: true,
+            },
+            (),
+        );
+        s.set(key, first, cx);
+    });
+    let asked = Rc::new(Cell::new(0));
+    let more = {
+        let (store, asked) = (store.clone(), asked.clone());
+        move |cx: &mut gpui_kit::App| {
+            asked.set(asked.get() + 1);
+            store.update(cx, |s, cx| {
+                s.extend(key, |_| Ok(()), page_after, cx);
+            });
+        }
+    };
+    let paged = super::reads::PagedStore {
+        store,
+        key,
+        rows: |p: &Paged<EditionSummary>| (p.items.as_slice(), p.has_more),
+        request: Box::new(|_, _| {}),
+        more: Box::new(more),
+    };
+    (paged, asked)
+}
+
+/// The rows `PagedStore::page` answers with (from, to, cursor), or its error.
+fn page_of(
+    paged: super::reads::PagedStore<BookId, Paged<EditionSummary>, EditionSummary>,
+    offset: usize,
+    cx: &mut TestAppContext,
+) -> Result<(usize, usize, Option<usize>), String> {
+    let slot: Rc<RefCell<Option<Result<_, String>>>> = Rc::default();
+    let filled = slot.clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    cx.update(|cx| {
+        cx.spawn(async move |cx| {
+            let page = paged.page(offset, 25, deadline, "the editions", cx).await;
+            *filled.borrow_mut() = Some(
+                page.map(|p| {
+                    let next = p.next_cursor.map(|c| decode_cursor(&c).unwrap());
+                    (p.offset, p.end, next)
+                })
+                .map_err(|e| e.message),
+            );
+        })
+        .detach();
+    });
+    cx.run_until_parked();
+    slot.take().expect("answered without a timer")
+}
+
+/// One call fetches at most three pages past the first: a cursor far ahead
+/// says to pass it again, and the pages fetched stay for the next call.
+#[gpui_kit::test]
+fn a_far_cursor_fetches_three_pages_at_most(cx: &mut TestAppContext) {
+    workspace(cx);
+    let (paged, asked) = ten_pages(9_000_001, cx);
+    let store = paged.store.clone();
+    let message = page_of(paged, 1_000_000, cx).unwrap_err();
+    assert_eq!(asked.get(), 3);
+    assert!(message.contains("Pass the same cursor again"), "{message}");
+    assert!(message.contains("100 are loaded"), "{message}");
+    let loaded = store.read_with(cx, |s, _| {
+        s.resource()
+            .value(&BookId::new(9_000_001))
+            .unwrap()
+            .items
+            .len()
+    });
+    assert_eq!(loaded, 100);
+
+    // Within three pages: the page asked for.
+    let (paged, asked) = ten_pages(9_000_002, cx);
+    assert_eq!(page_of(paged, 60, cx), Ok((60, 85, Some(85))));
+    assert_eq!(asked.get(), 3);
+    // Partly past them: the rows loaded, and a cursor after them.
+    let (paged, asked) = ten_pages(9_000_003, cx);
+    assert_eq!(page_of(paged, 90, cx), Ok((90, 100, Some(100))));
+    assert_eq!(asked.get(), 3);
 }
 
 #[gpui_kit::test]
