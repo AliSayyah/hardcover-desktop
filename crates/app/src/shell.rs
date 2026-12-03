@@ -378,6 +378,11 @@ impl Workspace {
         });
         let add_series_page =
             cx.new(|cx| AddSeriesView::new(model.clone(), follows.clone(), window, cx));
+        // For the assistants' calls, which have no view to hand them over.
+        GoalsModel::install(&goals, cx);
+        UpcomingModel::install(&upcoming, cx);
+        SeriesModel::install(&series, cx);
+        ShelfTagsModel::install(&shelf_tags, cx);
         model.update(cx, LibraryModel::start);
         lists.update(cx, ListsModel::load);
         vibes.update(cx, VibesModel::load);

@@ -18,6 +18,7 @@ mod discover;
 mod library;
 mod lists;
 mod pages;
+mod reading;
 mod reads;
 mod shape;
 mod wait;
@@ -72,6 +73,11 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("search", catalog::search),
     ("book", catalog::book),
     ("open_in_app", app::open_in_app),
+    ("reading_digest", reading::reading_digest),
+    ("goals", reading::goals),
+    ("stats", reading::stats),
+    ("followed_series", reading::followed_series),
+    ("coming_soon", reading::coming_soon),
     ("lists", lists::lists),
     ("list_books", lists::list_books),
     ("series", pages::series),

@@ -15,11 +15,15 @@ use hardcover_core::mcp::server::ToolOutput;
 use serde_json::{Value, json};
 
 use super::{CallContext, HANDLERS};
+use crate::goals::model::GoalsModel;
 use crate::library::model::LibraryModel;
+use crate::library::shelf_tags::ShelfTagsModel;
 use crate::lists::model::ListsModel;
 use crate::resource::Catalog;
 use crate::series::follows::FollowsModel;
+use crate::series::model::SeriesModel;
 use crate::session::SessionScope;
+use crate::upcoming::model::UpcomingModel;
 use crate::vibes::model::VibesModel;
 
 /// Dune, read and reviewed in the demo.
@@ -49,13 +53,34 @@ fn workspace_with(client: Client, scopes: Option<GrantedScopes>, cx: &mut TestAp
             FollowsModel::init(session.clone(), &model, cx),
         )
     });
+    let shelf_tags = cx.new(|cx| ShelfTagsModel::new(session.clone(), model.clone(), cx));
+    let goals = cx.new(|cx| GoalsModel::new(session.clone(), &model, cx));
+    let upcoming =
+        cx.new(|cx| UpcomingModel::new(session.clone(), model.clone(), follows.clone(), cx));
+    let series = cx.new(|cx| {
+        SeriesModel::new(
+            session.clone(),
+            model.clone(),
+            upcoming.clone(),
+            follows.clone(),
+            cx,
+        )
+    });
+    cx.update(|cx| {
+        GoalsModel::install(&goals, cx);
+        UpcomingModel::install(&upcoming, cx);
+        SeriesModel::install(&series, cx);
+        ShelfTagsModel::install(&shelf_tags, cx);
+    });
     model.update(cx, LibraryModel::start);
     lists.update(cx, ListsModel::load);
     vibes.update(cx, VibesModel::load);
     follows.update(cx, FollowsModel::load);
     cx.run_until_parked();
     // Kept alive by the test: the globals are weak.
-    std::mem::forget((model, lists, vibes, follows));
+    std::mem::forget((
+        model, lists, vibes, follows, shelf_tags, goals, upcoming, series,
+    ));
 }
 
 fn workspace(cx: &mut TestAppContext) {
@@ -130,6 +155,113 @@ fn ids(rows: &[Value], key: &str) -> Vec<i64> {
 }
 
 #[gpui_kit::test]
+fn reading_digest_is_homes(cx: &mut TestAppContext) {
+    workspace(cx);
+    let digest = answer("reading_digest", json!({}), cx);
+    let s = &digest.structured;
+    let reading = array(s, "continue_reading");
+    assert!(ids(reading, "book_id").contains(&HAIL_MARY));
+    let hail_mary = reading.iter().find(|r| r["book_id"] == HAIL_MARY).unwrap();
+    assert_eq!(hail_mary["progress"]["unit"], "pages");
+    // The demo's two books finished lately with no rating.
+    assert_eq!(s["unrated_count"], 2);
+    assert!(!array(s, "want_to_read").is_empty());
+    assert!(s.get("up_next_unavailable").is_none(), "{s:#}");
+    assert!(digest.text.contains("Continue reading:"), "{}", digest.text);
+}
+
+#[gpui_kit::test]
+fn goals_say_how_they_stand(cx: &mut TestAppContext) {
+    workspace(cx);
+    let goals = answer("goals", json!({}), cx);
+    let rows = array(&goals.structured, "goals");
+    assert_eq!(rows.len(), 1);
+    let goal = &rows[0];
+    assert_eq!(goal["metric"], "books");
+    assert_eq!(goal["target"], 12);
+    assert_eq!(goal["current"], true);
+    assert!(goal["standing"].is_string());
+    assert!(goal["summary"].is_string());
+    assert!(goals.text.contains("goal 901"), "{}", goals.text);
+}
+
+#[gpui_kit::test]
+fn stats_cover_all_time_and_a_year(cx: &mut TestAppContext) {
+    workspace(cx);
+    let all = answer("stats", json!({}), cx);
+    let s = &all.structured;
+    assert_eq!(s["period"], "all");
+    assert!(s["books"].as_u64().unwrap() > 0);
+    assert_eq!(s["over_time"]["unit"], "year");
+    assert!(
+        s.get("genres").is_some(),
+        "the demo's tags load: {}",
+        s["genres_unavailable"]
+    );
+    let years = array(s, "years");
+    let year = years[0].as_i64().unwrap();
+    let one = answer("stats", json!({ "period": year }), cx);
+    assert_eq!(one.structured["period"], year.to_string());
+    assert_eq!(one.structured["over_time"]["unit"], "month");
+    assert_eq!(
+        array(&one.structured["over_time"], "rows").len(),
+        12,
+        "a year by month"
+    );
+    answer("stats", json!({ "period": year.to_string() }), cx);
+    let (kind, _) = error("stats", json!({ "period": "last year" }), cx);
+    assert_eq!(kind, ErrorKind::InvalidArguments);
+}
+
+#[gpui_kit::test]
+fn followed_series_follows_the_trackers_filter_and_sort(cx: &mut TestAppContext) {
+    workspace(cx);
+    let all = answer("followed_series", json!({ "filter": "all" }), cx);
+    let rows = array(&all.structured, "series");
+    // The demo follows seven series.
+    assert_eq!(rows.len(), 7, "{:#}", all.structured);
+    let counts = &all.structured["counts"];
+    assert_eq!(
+        counts["not_finished"].as_u64().unwrap() + counts["finished"].as_u64().unwrap(),
+        7
+    );
+    assert!(rows.iter().any(|r| r["group"] == "finished"));
+    assert!(rows.iter().any(|r| r["next"]["step"].is_string()));
+
+    let not_finished = answer("followed_series", json!({}), cx);
+    assert!(
+        array(&not_finished.structured, "series")
+            .iter()
+            .all(|r| r["group"] != "finished")
+    );
+    let by_name = answer(
+        "followed_series",
+        json!({ "filter": "all", "sort": "name" }),
+        cx,
+    );
+    let names: Vec<String> = array(&by_name.structured, "series")
+        .iter()
+        .map(|r| crate::library::collection::sort_title(r["name"].as_str().unwrap()))
+        .collect();
+    assert!(names.windows(2).all(|w| w[0] <= w[1]), "{names:?}");
+    let dune = answer(
+        "followed_series",
+        json!({ "filter": "all", "query": "dune" }),
+        cx,
+    );
+    assert_eq!(array(&dune.structured, "series").len(), 1);
+    let (kind, _) = error("followed_series", json!({ "sort": "random" }), cx);
+    assert_eq!(kind, ErrorKind::InvalidArguments);
+
+    // Its ids chain to `series`.
+    for id in ids(rows, "series_id") {
+        let series = answer("series", json!({ "series_id": id }), cx);
+        assert_eq!(series.structured["followed"], true);
+        assert!(!array(&series.structured, "books").is_empty());
+    }
+}
+
+#[gpui_kit::test]
 fn series_and_authors_chain_from_other_tools(cx: &mut TestAppContext) {
     workspace(cx);
     let dune = answer("book", json!({ "book_id": DUNE }), cx);
@@ -156,6 +288,28 @@ fn series_and_authors_chain_from_other_tools(cx: &mut TestAppContext) {
 
     let (_, message) = error("series", json!({ "series_id": 999_999 }), cx);
     assert!(!message.is_empty());
+}
+
+#[gpui_kit::test]
+fn coming_soon_lists_whats_still_to_come(cx: &mut TestAppContext) {
+    workspace(cx);
+    let soon = answer("coming_soon", json!({}), cx);
+    let books = array(&soon.structured, "books");
+    assert!(!books.is_empty());
+    let today = soon.structured["today"].as_str().unwrap().to_owned();
+    assert!(
+        books
+            .iter()
+            .all(|b| b["release_date"].as_str().unwrap() > today.as_str())
+    );
+    // One within two weeks says how soon.
+    assert!(
+        books.iter().any(|b| {
+            let when = b["when"].as_str().unwrap();
+            when.starts_with("In ") || when.starts_with("Tomorrow")
+        }),
+        "{books:#?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -296,10 +450,13 @@ fn trending_and_tags(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_missing_scope_says_which_permission(cx: &mut TestAppContext) {
-    workspace_faulty("scope=read:vibes,scope=read:social", cx);
+    workspace_faulty("scope=read:goals,scope=read:vibes,scope=read:social", cx);
     for (tool, args) in [
+        ("goals", json!({})),
         ("recommendations", json!({})),
         ("vibe_books", json!({ "vibe_id": 501 })),
+        ("followed_series", json!({})),
+        ("coming_soon", json!({})),
         ("book_reviews", json!({ "book_id": DUNE })),
     ] {
         let (kind, message) = error(tool, args, cx);
@@ -314,11 +471,18 @@ fn a_missing_scope_says_which_permission(cx: &mut TestAppContext) {
             .unwrap()
             .contains("permission")
     );
+    let digest = answer("reading_digest", json!({}), cx);
+    assert!(digest.structured["up_next_unavailable"].is_string());
 }
 
 #[gpui_kit::test]
 fn signed_out_every_read_tool_says_to_sign_in(cx: &mut TestAppContext) {
     for (tool, args) in [
+        ("reading_digest", json!({})),
+        ("goals", json!({})),
+        ("stats", json!({})),
+        ("followed_series", json!({})),
+        ("coming_soon", json!({})),
         ("lists", json!({})),
         ("list_books", json!({ "list_id": 601 })),
         ("series", json!({ "series_id": 1 })),
@@ -342,6 +506,29 @@ fn signed_out_every_read_tool_says_to_sign_in(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn every_demo_answer_keeps_to_its_schema(cx: &mut TestAppContext) {
     workspace(cx);
+    answer("reading_digest", json!({}), cx);
+    answer("goals", json!({}), cx);
+    answer("coming_soon", json!({}), cx);
+    let all = answer("stats", json!({}), cx);
+    for year in array(&all.structured, "years") {
+        answer("stats", json!({ "period": year }), cx);
+    }
+    for filter in ["not_finished", "finished", "all"] {
+        for sort in [
+            "status",
+            "recently_active",
+            "name",
+            "author",
+            "most_read",
+            "fewest_left",
+        ] {
+            answer(
+                "followed_series",
+                json!({ "filter": filter, "sort": sort }),
+                cx,
+            );
+        }
+    }
     let lists = answer("lists", json!({}), cx);
     for list in ids(array(&lists.structured, "lists"), "list_id") {
         answer("list_books", json!({ "list_id": list }), cx);

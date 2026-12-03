@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use gpui_kit::{Context, Entity, SharedString, Subscription, Task};
+use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Task, WeakEntity};
 use hardcover_core::auth::scopes::{READ_GOALS, WRITE_GOALS};
 use hardcover_core::{Date, Error, Goal, GoalId, LibraryEntry, NewGoal};
 
@@ -42,7 +42,23 @@ pub struct GoalsModel {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Weak, so the model goes with the workspace that owns it.
+struct GoalsGlobal(WeakEntity<GoalsModel>);
+
+impl Global for GoalsGlobal {}
+
 impl GoalsModel {
+    /// Makes `model` the one [`Self::global`] finds, for what has no view to
+    /// hand it over (the assistants' calls, `crate::mcp`).
+    pub fn install(model: &Entity<Self>, cx: &mut App) {
+        cx.set_global(GoalsGlobal(model.downgrade()));
+    }
+
+    /// The workspace's model, once signed in.
+    pub fn global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GoalsGlobal>()?.0.upgrade()
+    }
+
     /// The goals, loaded at once.
     pub fn new(
         session: SessionScope,

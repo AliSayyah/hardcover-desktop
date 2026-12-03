@@ -17,6 +17,7 @@ mod discover;
 mod library;
 mod lists;
 mod pages;
+mod reading;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -37,6 +38,7 @@ pub use library::{
 };
 pub use lists::{LIST_BOOKS_PAGE, ListBooksQuery};
 pub use pages::{BookPageQuery, EDITIONS_PAGE, REVIEWS_PAGE, author_id, series_id};
+pub use reading::{StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort};
 
 /// How long a read may take, from the call to the app's answer.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -118,6 +120,7 @@ pub fn tools() -> &'static [Tool] {
         let mut tools = library::tools();
         tools.extend(catalog::tools());
         tools.extend(app::tools());
+        tools.extend(reading::tools());
         tools.extend(lists::tools());
         tools.extend(pages::tools());
         tools.extend(discover::tools());
