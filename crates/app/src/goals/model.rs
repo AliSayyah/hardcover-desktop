@@ -145,6 +145,20 @@ impl GoalsModel {
         self.goals.has_settled(&())
     }
 
+    /// The goals were fetched this run, not only the last launch's saved
+    /// copy shown: a goal made on the website since is among them.
+    pub fn known_this_run(&self) -> bool {
+        self.goals.value(&()).is_some() && !self.goals.is_from_disk(&())
+    }
+
+    /// Shows `goals` as the last launch's saved copy, as if nothing had been
+    /// fetched this run, for the tests.
+    #[cfg(test)]
+    pub fn hydrate_for_tests(&mut self, goals: Vec<Goal>) {
+        self.goals.remove(&());
+        self.goals.hydrate((), goals);
+    }
+
     pub fn is_writing(&self) -> bool {
         self.writing
     }

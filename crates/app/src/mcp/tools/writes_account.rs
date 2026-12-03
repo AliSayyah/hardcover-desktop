@@ -98,38 +98,81 @@ fn follows_model(cx: &App) -> Result<Entity<FollowsModel>, CallError> {
     FollowsModel::global(cx).ok_or_else(not_signed_in)
 }
 
-/// Waits until the followed series are known this run, asking for them
-/// when nobody has (the last launch's saved copy may be out of date); why
-/// they can't be, if they can't.
+/// Where a model's copy stands for a call that must decide from this run's
+/// (never only the last launch's saved copy, which may miss what was done
+/// on the website since).
+enum ThisRun<T> {
+    /// Fetched this run: what the call decides from.
+    Known(T),
+    /// Something that can tell is on its way.
+    Loading,
+    /// Nothing more is coming; why, if the last fetch said.
+    Failed(Option<String>),
+}
+
+/// Waits until `check` finds the copy `what` names ("the series you
+/// follow", "your lists") fetched this run, after `request` asked for it
+/// when nobody had; why it can't be, if it can't.
+async fn this_run<T>(
+    what: &str,
+    context: &CallContext,
+    cx: &mut AsyncApp,
+    request: impl FnOnce(&mut App),
+    check: impl Fn(&App) -> ThisRun<T>,
+) -> Result<T, CallError> {
+    cx.update(request);
+    let mut capitalised = what.chars();
+    let what_ = capitalised.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(capitalised).collect()
+    });
+    until(
+        context.deadline,
+        &format!("{what_} are still loading. Try again in a moment."),
+        cx,
+        |cx| match check(cx) {
+            ThisRun::Known(value) => Some(Ok(value)),
+            ThisRun::Loading => None,
+            ThisRun::Failed(why) => Some(Err(CallError::failed(match why {
+                Some(why) => format!("Couldn't load {what}. {why}"),
+                None => format!("Couldn't load {what}. Try again."),
+            }))),
+        },
+    )
+    .await
+}
+
+/// [`ThisRun`] from a model's load status, once its copy isn't known.
+fn by_status<T>(status: LoadStatus) -> ThisRun<T> {
+    match status {
+        LoadStatus::Loading => ThisRun::Loading,
+        LoadStatus::Failed(why) => ThisRun::Failed(Some(why.to_string())),
+        LoadStatus::Idle | LoadStatus::Loaded => ThisRun::Failed(None),
+    }
+}
+
+/// Waits until the followed series are known this run.
 async fn follows_known(
     model: &Entity<FollowsModel>,
     context: &CallContext,
     cx: &mut AsyncApp,
 ) -> Result<(), CallError> {
-    cx.update(|cx| {
-        model.update(cx, |m, cx| {
-            if !m.known_this_run() {
-                m.request(Demand::Shown, cx);
-            }
-        });
-    });
-    until(
-        context.deadline,
-        "The series you follow are still loading. Try again in a moment.",
+    this_run(
+        "the series you follow",
+        context,
         cx,
+        |cx| {
+            model.update(cx, |m, cx| {
+                if !m.known_this_run() {
+                    m.request(Demand::Shown, cx);
+                }
+            });
+        },
         |cx| {
             let model = model.read(cx);
             if model.known_this_run() {
-                return Some(Ok(()));
-            }
-            match model.status() {
-                LoadStatus::Loading => None,
-                LoadStatus::Failed(why) => Some(Err(CallError::failed(format!(
-                    "Couldn't load the series you follow. {why}"
-                )))),
-                LoadStatus::Idle | LoadStatus::Loaded => Some(Err(CallError::failed(
-                    "Couldn't load the series you follow. Try again.",
-                ))),
+                ThisRun::Known(())
+            } else {
+                by_status(model.status())
             }
         },
     )
@@ -270,63 +313,69 @@ fn list_json(list: &UserList) -> Value {
     Value::Object(map)
 }
 
-/// Waits for the lists to have loaded; the list `id` then, or why not.
+/// Waits until the lists are known this run; the list `id` then, or why
+/// not.
 async fn list_of(
     lists: &Entity<ListsModel>,
     id: ListId,
-    deadline: Instant,
+    context: &CallContext,
     cx: &mut AsyncApp,
 ) -> Result<UserList, CallError> {
-    until(
-        deadline,
-        "Your lists are still loading. Try again in a moment.",
+    let list = this_run(
+        "your lists",
+        context,
         cx,
         |cx| {
+            lists.update(cx, |m, cx| {
+                if !m.lists_known_this_run() {
+                    m.load(cx);
+                }
+            });
+        },
+        |cx| {
             let model = lists.read(cx);
-            if let Some(list) = model.list(id) {
-                return Some(Ok(list.clone()));
+            if model.lists_known_this_run() {
+                ThisRun::Known(model.list(id).cloned())
+            } else {
+                by_status(model.status())
             }
-            model.has_loaded().then(|| {
-                Err(CallError::failed(format!(
-                    "List {id} isn't one of your lists."
-                )))
-            })
+        },
+    )
+    .await?;
+    list.ok_or_else(|| CallError::failed(format!("List {id} isn't one of your lists.")))
+}
+
+/// The lists `book` is on, once known this run
+/// (`ListsModel::rows_this_run`).
+async fn rows_of(
+    lists: &Entity<ListsModel>,
+    book: BookId,
+    context: &CallContext,
+    cx: &mut AsyncApp,
+) -> Result<Vec<hardcover_core::ListMembership>, CallError> {
+    this_run(
+        "your lists",
+        context,
+        cx,
+        |cx| lists.update(cx, |m, cx| m.ensure_book(book, cx)),
+        |cx| {
+            let model = lists.read(cx);
+            match model.rows_this_run(book) {
+                Some(rows) => ThisRun::Known(rows),
+                None => book_rows_pending(model, book),
+            }
         },
     )
     .await
 }
 
-/// The lists `book` is on, once known (`ListsModel::rows_for`).
-async fn rows_of(
-    lists: &Entity<ListsModel>,
-    book: BookId,
-    deadline: Instant,
-    cx: &mut AsyncApp,
-) -> Result<Vec<hardcover_core::ListMembership>, CallError> {
-    cx.update(|cx| lists.update(cx, |m, cx| m.ensure_book(book, cx)));
-    until(
-        deadline,
-        "Your lists are still loading. Try again in a moment.",
-        cx,
-        |cx| {
-            let model = lists.read(cx);
-            if let Some(rows) = model.rows_for(book) {
-                return Some(Ok(rows));
-            }
-            if model.is_busy(book) {
-                return None;
-            }
-            model
-                .book_failure(book)
-                .filter(|_| !matches!(model.status(), LoadStatus::Loading))
-                .map(|why| {
-                    Err(CallError::failed(format!(
-                        "Couldn't load your lists. {why}"
-                    )))
-                })
-        },
-    )
-    .await
+/// Where `book`'s rows stand while this run's aren't known.
+fn book_rows_pending<T>(model: &ListsModel, book: BookId) -> ThisRun<T> {
+    if model.is_loading_for(book) || model.is_busy(book) {
+        ThisRun::Loading
+    } else {
+        ThisRun::Failed(model.failure_for(book).map(|why| why.to_string()))
+    }
 }
 
 fn list_answer(
@@ -395,10 +444,10 @@ fn list_book_write(
     let who = assistant_name(&context.client);
     let ListBookArgs { list: id, book } = args;
     finishing(cx, async move |cx| {
-        let list = list_of(&lists, id, context.deadline, cx).await?;
+        let list = list_of(&lists, id, &context, cx).await?;
         not_owned_list(&list)?;
         let title = quoted(&book_title(book, context.deadline, cx).await?);
-        let rows: Vec<_> = rows_of(&lists, book, context.deadline, cx)
+        let rows: Vec<_> = rows_of(&lists, book, &context, cx)
             .await?
             .into_iter()
             .filter(|r| r.list_id == id)
@@ -489,7 +538,7 @@ pub fn create_list(
             |cx| Ok(lists.update(cx, |m, cx| m.create(draft, None, cx))),
         )
         .await?;
-        let list = list_of(&lists, id, context.deadline, cx).await?;
+        let list = list_of(&lists, id, &context, cx).await?;
         let said = format!("created the list {name}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(list_answer(
@@ -510,7 +559,7 @@ pub fn update_list(
     let lists = started!(lists_model(cx));
     let who = assistant_name(&context.client);
     finishing(cx, async move |cx| {
-        let list = list_of(&lists, args.list, context.deadline, cx).await?;
+        let list = list_of(&lists, args.list, &context, cx).await?;
         not_owned_list(&list)?;
         let draft = ListDraft {
             name: args.name.unwrap_or_else(|| list.name.clone()),
@@ -562,7 +611,7 @@ pub fn delete_list(
     let lists = started!(lists_model(cx));
     let who = assistant_name(&context.client);
     finishing(cx, async move |cx| {
-        let list = list_of(&lists, id, context.deadline, cx).await?;
+        let list = list_of(&lists, id, &context, cx).await?;
         if list.is_owned() {
             return Err(CallError::failed("The Owned list can't be deleted."));
         }
@@ -634,26 +683,25 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         text: said,
     };
     finishing(cx, async move |cx| {
-        cx.update(|cx| lists.update(cx, |m, cx| m.ensure_book(book, cx)));
-        until(
-            context.deadline,
-            "Your Owned list is still loading. Try again in a moment.",
+        this_run(
+            "your lists",
+            &context,
             cx,
+            |cx| {
+                lists.update(cx, |m, cx| {
+                    if !m.lists_known_this_run() {
+                        m.load(cx);
+                    }
+                    m.ensure_book(book, cx);
+                });
+            },
             |cx| {
                 let model = lists.read(cx);
                 if owned_rows(model, book).is_some() {
-                    return Some(Ok(()));
+                    ThisRun::Known(())
+                } else {
+                    book_rows_pending(model, book)
                 }
-                model
-                    .book_failure(book)
-                    .filter(|_| {
-                        !matches!(model.status(), LoadStatus::Loading) && !model.is_busy(book)
-                    })
-                    .map(|why| {
-                        Err(CallError::failed(format!(
-                            "Couldn't load your lists. {why}"
-                        )))
-                    })
             },
         )
         .await?;
@@ -717,12 +765,12 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
     })
 }
 
-/// The book's rows on the Owned list, once known: none when there is no
-/// Owned list yet.
+/// The book's rows on the Owned list, once known this run: none when there
+/// is no Owned list yet.
 fn owned_rows(model: &ListsModel, book: BookId) -> Option<Vec<hardcover_core::ListMembership>> {
-    match model.owned_rows(book) {
+    match model.owned_rows_this_run(book) {
         Some(rows) => Some(rows),
-        None if model.has_loaded() && model.owned_list().is_none() => Some(Vec::new()),
+        None if model.lists_known_this_run() && model.owned_list().is_none() => Some(Vec::new()),
         None => None,
     }
 }
@@ -823,30 +871,36 @@ fn goal_answer(goal: &Goal, changed: bool, said: String) -> ToolOutput {
     }
 }
 
-/// Waits for the goals to have loaded; the goal `id` then, or why not.
+/// Waits until the goals are known this run; the goal `id` then, or why
+/// not.
 async fn goal_of(
     goals: &Entity<GoalsModel>,
     id: GoalId,
-    deadline: Instant,
+    context: &CallContext,
     cx: &mut AsyncApp,
 ) -> Result<Goal, CallError> {
-    until(
-        deadline,
-        "Your reading goals are still loading. Try again in a moment.",
+    let goal = this_run(
+        "your reading goals",
+        context,
         cx,
         |cx| {
+            goals.update(cx, |m, cx| {
+                if !m.known_this_run() {
+                    m.load(cx);
+                }
+            });
+        },
+        |cx| {
             let model = goals.read(cx);
-            if let Some(goal) = model.goal(id) {
-                return Some(Ok(goal.clone()));
+            if model.known_this_run() {
+                ThisRun::Known(model.goal(id).cloned())
+            } else {
+                by_status(model.status())
             }
-            model.has_loaded().then(|| {
-                Err(CallError::failed(format!(
-                    "Goal {id} isn't one of your reading goals."
-                )))
-            })
         },
     )
-    .await
+    .await?;
+    goal.ok_or_else(|| CallError::failed(format!("Goal {id} isn't one of your reading goals.")))
 }
 
 pub fn create_goal(
@@ -887,7 +941,7 @@ pub fn create_goal(
             |cx| Ok(goals.update(cx, |m, cx| m.create(goal, cx))),
         )
         .await?;
-        let goal = goal_of(&goals, id, context.deadline, cx).await?;
+        let goal = goal_of(&goals, id, &context, cx).await?;
         let said = format!("created a reading goal: {description}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(goal_answer(
@@ -908,7 +962,7 @@ pub fn update_goal(
     let who = assistant_name(&context.client);
     let target = args.target;
     finishing(cx, async move |cx| {
-        let goal = goal_of(&goals, args.goal, context.deadline, cx).await?;
+        let goal = goal_of(&goals, args.goal, &context, cx).await?;
         let period = goal_period(goal.start, goal.end);
         if goal.target == target {
             let said = format!("The {period} reading goal's target is already {target}.");
@@ -934,7 +988,7 @@ pub fn update_goal(
             },
         );
         task.await?;
-        let goal = goal_of(&goals, goal.id, context.deadline, cx).await?;
+        let goal = goal_of(&goals, goal.id, &context, cx).await?;
         let said = format!("changed the {period} reading goal's target to {target}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(goal_answer(&goal, true, format!("Done: {said}.")))
@@ -950,7 +1004,7 @@ pub fn delete_goal(
     let goals = started!(goals_model(cx));
     let who = assistant_name(&context.client);
     finishing(cx, async move |cx| {
-        let goal = goal_of(&goals, id, context.deadline, cx).await?;
+        let goal = goal_of(&goals, id, &context, cx).await?;
         let ask = {
             let goals = goals.clone();
             cx.update(|cx| {

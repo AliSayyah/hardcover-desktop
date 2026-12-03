@@ -295,6 +295,60 @@ impl ListsModel {
         })
     }
 
+    /// The lists were fetched this run, not only the last launch's saved
+    /// copy shown: a list made on the website since is among them.
+    pub fn lists_known_this_run(&self) -> bool {
+        self.lists.value(&()).is_some() && !self.lists.is_from_disk(&())
+    }
+
+    /// [`Self::rows_for`] from what was fetched this run only: never the
+    /// last launch's saved index, which may miss a book put on a list since.
+    pub fn rows_this_run(&self, book: BookId) -> Option<Vec<ListMembership>> {
+        if self.book_rows.value(&book).is_none() && self.index.is_from_disk(&()) {
+            return None;
+        }
+        self.rows_for(book)
+    }
+
+    /// [`Self::owned_rows`] from what was fetched this run only.
+    pub fn owned_rows_this_run(&self, book: BookId) -> Option<Vec<ListMembership>> {
+        if !self.lists_known_this_run() {
+            return None;
+        }
+        self.rows_this_run(book)?;
+        self.owned_rows(book)
+    }
+
+    /// Something that could tell the lists, or `book`'s rows on them, is on
+    /// its way.
+    pub fn is_loading_for(&self, book: BookId) -> bool {
+        self.lists.is_loading(&())
+            || self.index.is_loading(&())
+            || self.book_rows.is_loading(&book)
+            || self.pending_books.contains(&book)
+    }
+
+    /// Why the last fetch of the lists, the index or `book`'s rows failed,
+    /// whether or not a saved copy is shown.
+    pub fn failure_for(&self, book: BookId) -> Option<SharedString> {
+        self.lists
+            .failure(&())
+            .or_else(|| self.index.failure(&()))
+            .or_else(|| self.book_rows.failure(&book))
+            .cloned()
+    }
+
+    /// Shows `lists` and `index` as the last launch's saved copies, as if
+    /// nothing had been fetched this run, for the tests.
+    #[cfg(test)]
+    pub fn hydrate_for_tests(&mut self, lists: Vec<UserList>, index: ListMemberships) {
+        self.lists.remove(&());
+        self.index.remove(&());
+        self.book_rows.retain(|_| false);
+        self.lists.hydrate((), lists);
+        self.index.hydrate((), index);
+    }
+
     /// Why `book`'s lists can't be told, when nothing on its way could tell
     /// them: the lists, the index or the book's own lookup failed. The book
     /// page says so beside its list controls, with "Try again"

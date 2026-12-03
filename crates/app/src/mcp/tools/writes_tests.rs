@@ -1191,6 +1191,48 @@ fn a_follow_doesnt_trust_the_saved_follows(cx: &mut TestAppContext) {
     assert!(shown::take().is_empty(), "nothing to announce or undo");
 }
 
+/// The last launch's saved lists and goals aren't trusted either: a list or
+/// goal made since, or a book put on the Owned list since, is found in this
+/// run's.
+#[gpui_kit::test]
+fn lists_and_goals_dont_trust_the_saved_copies(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    // Saved before the reader made any list or goal.
+    let nothing = || hardcover_core::ListMemberships {
+        rows: Vec::new(),
+        complete: true,
+    };
+    ws.lists
+        .update(cx, |m, _| m.hydrate_for_tests(Vec::new(), nothing()));
+    ws.goals.update(cx, |m, _| m.hydrate_for_tests(Vec::new()));
+
+    let out = answer(
+        "add_to_list",
+        json!({ "list_id": BOOK_CLUB, "book_id": HAIL_MARY }),
+        cx,
+    );
+    assert_eq!(out.structured["list"]["list_id"], BOOK_CLUB, "{}", out.text);
+    shown::take();
+
+    ws.goals.update(cx, |m, _| m.hydrate_for_tests(Vec::new()));
+    let out = answer("update_goal", json!({ "goal_id": 901, "target": 31 }), cx);
+    assert_eq!(out.structured["goal"]["target"], 31, "{}", out.text);
+    shown::take();
+
+    // Dune is on the Owned list, which the saved copy doesn't have.
+    ws.lists
+        .update(cx, |m, _| m.hydrate_for_tests(Vec::new(), nothing()));
+    let slot = start(
+        "set_owned",
+        json!({ "book_id": DUNE, "owned": false }),
+        None,
+        cx,
+    );
+    accept(cx);
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["changed"], true, "{}", out.text);
+}
+
 /// Follows that can't be loaded make the call fail, saying why.
 #[gpui_kit::test]
 fn a_follow_fails_when_the_follows_dont_load(cx: &mut TestAppContext) {
