@@ -154,9 +154,6 @@ impl Shown {
     }
 }
 
-/// Whether focus is on `on` (if any) or nowhere: after an in-place change
-/// took away the control focus was on, it may be moved somewhere sensible
-/// without taking it from wherever the reader went meanwhile.
 /// Removing a book from the library, asked: its title and sentence.
 pub(crate) fn remove_question(title: &str) -> (String, &'static str) {
     (
@@ -176,6 +173,9 @@ pub(crate) fn delete_read_question(title: &str, read: &ReadSession) -> (String, 
     )
 }
 
+/// Whether focus is on `on` (if any) or nowhere: after an in-place change
+/// took away the control focus was on, it may be moved somewhere sensible
+/// without taking it from wherever the reader went meanwhile.
 fn focus_gone(on: Option<&FocusHandle>, window: &Window, cx: &App) -> bool {
     window.focused(cx).is_none() || on.is_some_and(|handle| handle.is_focused(window))
 }
