@@ -335,3 +335,51 @@ fn every_demo_answer_keeps_to_its_schema(cx: &mut TestAppContext) {
         answer("search", json!({ "query": "the", "kind": kind }), cx);
     }
 }
+
+/// A finished read on an audiobook keeps its time and length, beside an
+/// open read on paper counted in pages.
+#[test]
+fn each_read_counts_in_its_own_edition() {
+    use hardcover_core::{
+        AUDIOBOOK_FORMAT_ID, BookId, BookSummary, EditionId, EditionSummary, LibraryEntry, ReadId,
+        ReadSession, ReadingStatus, UserBookId, UserId,
+    };
+    let mut audiobook = EditionSummary::new(EditionId::new(10));
+    audiobook.reading_format_id = Some(AUDIOBOOK_FORMAT_ID);
+    audiobook.audio_seconds = Some(36_000);
+    let mut paperback = EditionSummary::new(EditionId::new(11));
+    paperback.reading_format_id = Some(1);
+    paperback.pages = Some(400);
+    let mut entry = LibraryEntry::new(
+        UserBookId::new(1),
+        UserId::new(1),
+        BookSummary::new(BookId::new(1), "Synthetic"),
+        ReadingStatus::Read,
+    );
+    entry.edition = Some(paperback.clone());
+    let mut listened = ReadSession::new(ReadId::new(1));
+    listened.finished_at = "2025-02-01".parse().ok();
+    listened.progress_seconds = Some(36_000);
+    listened.edition = Some(audiobook);
+    let mut reading = ReadSession::new(ReadId::new(2));
+    reading.progress_pages = Some(100);
+    reading.edition = Some(paperback);
+    entry.reads = vec![reading.clone(), listened.clone()];
+
+    let past = super::shape::progress(&entry, &listened).unwrap();
+    assert_eq!(past["unit"], "seconds");
+    assert_eq!(past["value"], 36_000);
+    assert_eq!(past["total"], 36_000);
+    assert_eq!(past["percent"], 100.0);
+    let now = super::shape::progress(&entry, &reading).unwrap();
+    assert_eq!(now["unit"], "pages");
+    assert_eq!(
+        (now["value"].as_u64(), now["total"].as_u64()),
+        (Some(100), Some(400))
+    );
+
+    let output = super::library::entry_output(&entry, Ok(None));
+    let schema = &catalogue::tool("library_entry").unwrap().output_schema;
+    catalogue::conforms(schema, &output.structured).unwrap();
+    assert_eq!(output.structured["reads"][1]["progress"]["unit"], "seconds");
+}

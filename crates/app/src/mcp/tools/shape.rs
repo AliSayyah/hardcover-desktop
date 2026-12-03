@@ -39,9 +39,10 @@ pub fn series(series: &SeriesRef) -> Value {
     Value::Object(map)
 }
 
-/// A read's progress in the entry's unit, when it has any.
+/// A read's progress in its own edition's unit (`LibraryEntry::read_measure`),
+/// when it has any.
 pub fn progress(entry: &LibraryEntry, read: &ReadSession) -> Option<Value> {
-    let measure = entry.measure();
+    let measure = entry.read_measure(read);
     let unit = measure.map_or(ProgressUnit::Pages, |m| m.unit);
     let value = match unit {
         ProgressUnit::Pages => read.progress_pages,

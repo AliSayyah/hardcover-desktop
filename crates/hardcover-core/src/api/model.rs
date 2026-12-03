@@ -811,6 +811,21 @@ impl LibraryEntry {
         )
     }
 
+    /// What `read`'s progress is counted in, and its length in that unit:
+    /// the read's own edition, else the entry's, as [`Self::measure`] does
+    /// for the open read. A finished read on an audiobook counts time even
+    /// when the book is read on paper now.
+    #[must_use]
+    pub fn read_measure(&self, read: &ReadSession) -> Option<Measure> {
+        measure_of(
+            [read.edition.as_ref(), self.edition.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(EditionSummary::parts),
+            self.book.pages,
+        )
+    }
+
     /// Length of what is being read, in the unit of [`Self::measure`].
     #[must_use]
     pub fn length(&self) -> Option<Length> {
@@ -1700,6 +1715,41 @@ mod tests {
             BookSummary::new(BookId::new(id), "Synthetic"),
             status,
         )
+    }
+
+    /// Each read counts in its own edition's unit: a finished audiobook
+    /// read in time, beside an open read on paper in pages.
+    #[test]
+    fn a_reads_measure_is_its_own_editions() {
+        let mut audiobook = EditionSummary::new(EditionId::new(10));
+        audiobook.reading_format_id = Some(AUDIOBOOK_FORMAT_ID);
+        audiobook.audio_seconds = Some(36_000);
+        let mut paperback = EditionSummary::new(EditionId::new(11));
+        paperback.reading_format_id = Some(1);
+        paperback.pages = Some(400);
+
+        let mut e = entry(1, ReadingStatus::CurrentlyReading);
+        e.edition = Some(paperback.clone());
+        let mut listened = read(1, Some((2025, 1, 1)), Some((2025, 2, 1)));
+        listened.edition = Some(audiobook);
+        let mut reading = read(2, Some((2026, 1, 1)), None);
+        reading.edition = Some(paperback);
+        let undated = read(3, None, None);
+        e.reads = vec![reading.clone(), listened.clone(), undated.clone()];
+
+        let time = Measure {
+            unit: ProgressUnit::Time,
+            total: Some(36_000),
+        };
+        let pages = Measure {
+            unit: ProgressUnit::Pages,
+            total: Some(400),
+        };
+        assert_eq!(e.read_measure(&listened), Some(time));
+        assert_eq!(e.read_measure(&reading), Some(pages));
+        assert_eq!(e.read_measure(&reading), e.measure());
+        // A read with no edition counts in the entry's.
+        assert_eq!(e.read_measure(&undated), Some(pages));
     }
 
     /// D9: a sync keeps the old copy of every entry it can't vouch for.
