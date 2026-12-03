@@ -1134,6 +1134,26 @@ fn an_ended_question_closes_from_the_keyboard(cx: &mut TestAppContext) {
     assert!(shown::take().is_empty(), "nothing to announce");
 }
 
+/// A window closed on a question is no answer from the reader: the call
+/// fails saying so, not that they declined.
+#[gpui_kit::test]
+fn a_closed_window_isnt_a_decline(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let slot = start("remove_from_library", json!({ "book_id": DUNE }), None, cx);
+    assert!(dialog_open(cx), "the reader is asked");
+    cx.update(|window, _| window.remove_window());
+    let e = loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if let Some(reply) = slot.borrow_mut().take() {
+            break reply.expect_err("no answer");
+        }
+    };
+    assert_eq!(e.kind, ErrorKind::Failed);
+    assert_eq!(e.message, super::confirm::WINDOW_CLOSED);
+    assert!(entry(DUNE, &ws, cx).is_some(), "nothing changed");
+}
+
 /// Cancel, which has the focus, declines as Escape does.
 #[gpui_kit::test]
 fn cancel_declines(cx: &mut TestAppContext) {

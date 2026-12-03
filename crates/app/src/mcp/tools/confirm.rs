@@ -66,6 +66,10 @@ pub const DECLINED: &str = "The reader declined in Hardcover Desktop. Nothing ch
 pub const UNANSWERED: &str =
     "The reader didn't answer in Hardcover Desktop in time. Nothing changed.";
 
+/// What the assistant is told when the window closes on a question.
+pub const WINDOW_CLOSED: &str =
+    "Hardcover Desktop's window closed before the reader answered. Nothing changed.";
+
 /// How often a shown or waiting question looks at its dialog and its call.
 pub const POLL: Duration = Duration::from_millis(100);
 
@@ -225,9 +229,7 @@ async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
         })
     });
     let Ok(shell) = opened else {
-        return send(Err(CallError::failed(
-            "Hardcover Desktop's window closed before the reader could answer.",
-        )));
+        return send(Err(CallError::failed(WINDOW_CLOSED)));
     };
     #[cfg(test)]
     shown::SHELL.with_borrow_mut(|last| last.clone_from(&shell));
@@ -254,12 +256,12 @@ async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
         }
         // The question is the oldest dialog open (it opens only when none
         // is, and a dialog under another can't be closed), so with none
-        // open it went: Cancel, Escape, or the window went.
-        let open = cx
-            .update(|cx| window.update(cx, |_, window, cx| window.has_active_dialog(cx)))
-            .unwrap_or(false);
-        if !open {
-            return send(Err(CallError::new(ErrorKind::Declined, DECLINED)));
+        // open it went: Cancel or Escape. A window that went is no answer.
+        let open = cx.update(|cx| window.update(cx, |_, window, cx| window.has_active_dialog(cx)));
+        match open {
+            Err(_) => return send(Err(CallError::failed(WINDOW_CLOSED))),
+            Ok(false) => return send(Err(CallError::new(ErrorKind::Declined, DECLINED))),
+            Ok(true) => {}
         }
         if cancelled.load(Ordering::Acquire) || answer.is_closed() {
             return close(cx);
