@@ -14,8 +14,13 @@
 
 mod app;
 mod catalog;
+mod discover;
 mod library;
+mod lists;
+mod pages;
+mod reads;
 mod shape;
+mod wait;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +72,16 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("search", catalog::search),
     ("book", catalog::book),
     ("open_in_app", app::open_in_app),
+    ("lists", lists::lists),
+    ("list_books", lists::list_books),
+    ("series", pages::series),
+    ("author", pages::author),
+    ("book_reviews", pages::book_reviews),
+    ("editions", pages::editions),
+    ("recommendations", discover::recommendations),
+    ("vibe_books", discover::vibe_books),
+    ("trending", discover::trending),
+    ("books_by_tag", discover::books_by_tag),
 ];
 
 /// How often a call's waiter looks for a cancel.
@@ -161,5 +176,7 @@ fn ready(reply: CallReply) -> Task<CallReply> {
     Task::ready(reply)
 }
 
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 mod tests;
