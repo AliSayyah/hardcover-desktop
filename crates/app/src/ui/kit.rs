@@ -27,6 +27,9 @@
 //! - [`close_own_dialog`]: a dialog that closes itself after an awaited
 //!   save (the list form) closes only while it is the one in front; the
 //!   kit's `close_dialog` closes the newest, whichever that is.
+//! - [`open_alert_dialog_closable`] and [`close_alert_in_front`]: a
+//!   confirmation closed from outside (an assistant's question whose call
+//!   ended) closes only while focus is inside it.
 //! - [`OnTextSpine`]: a quiet button (ghost, or a danger label) that starts a
 //!   line puts its label, not its padding, on the content's leading edge.
 //! - [`danger_menu_item`]: a destructive menu command ("Delete read…") in
@@ -67,6 +70,10 @@
 //!   reach, so it stays paper.
 //! - **A dialog's shadow** is set after its style is applied, so it keeps
 //!   the kit's.
+//! - **Only the newest dialog can be closed**: the kit's `close_dialog`
+//!   takes no dialog, so one under another (an assistant's question under
+//!   the reader's own dialog) can't be closed from outside. It closes when
+//!   it is in front again, or is left to the reader.
 //! - **A notification's action** ("Undo") is built with the kit's own
 //!   `Size::Small` after the app's style, so its label is 14 px, not 12.
 //! - **The kit's focus ring** is 3 px, not the system's 2: its width is a
@@ -451,40 +458,30 @@ pub fn open_alert_dialog_on_result(
     open_alert(window, cx, build, AlertFocus::Result);
 }
 
-/// The focus handles of an alert's two buttons, for an opener that must
-/// tell later whether its alert is the dialog in front ([`alert_in_front`]):
-/// one that closes it from outside, when what it asks about is gone.
-#[derive(Clone)]
-pub struct AlertHandles {
-    pub cancel: FocusHandle,
-    pub ok: FocusHandle,
-}
-
-impl AlertHandles {
-    pub fn new(cx: &mut App) -> Self {
-        Self {
-            cancel: cx.focus_handle(),
-            ok: cx.focus_handle(),
-        }
-    }
-}
-
-/// [`open_alert_dialog`], its buttons focused through `handles`.
-pub fn open_alert_dialog_with(
-    handles: AlertHandles,
+/// [`open_alert_dialog`] for an opener that may have to close it from
+/// outside (an assistant's question whose call ended): returns the dialog's
+/// own focus handle, for [`close_alert_in_front`]. The kit focuses a new
+/// dialog's shell as it opens it, and every element in the dialog is inside
+/// that shell.
+pub fn open_alert_dialog_closable(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
-) {
-    open_alert_with(handles, window, cx, build, AlertFocus::Cancel);
+) -> Option<FocusHandle> {
+    open_alert(window, cx, build, AlertFocus::Cancel);
+    window.focused(cx)
 }
 
-/// Whether the alert focused through `handles` is the dialog in front:
-/// focus is on one of its buttons, or nowhere.
-pub fn alert_in_front(handles: &AlertHandles, window: &Window, cx: &App) -> bool {
-    window.focused(cx).is_none()
-        || handles.cancel.is_focused(window)
-        || handles.ok.is_focused(window)
+/// Closes the alert whose shell is `shell` ([`open_alert_dialog_closable`])
+/// if focus is inside it, so it is the dialog in front, and returns `true`.
+/// Otherwise it closes nothing: the kit closes only the newest dialog, which
+/// may then be the reader's own, opened over it.
+pub fn close_alert_in_front(shell: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
+    let in_front = shell.contains_focused(window, cx);
+    if in_front {
+        window.close_dialog(cx);
+    }
+    in_front
 }
 
 fn open_alert(
@@ -493,21 +490,8 @@ fn open_alert(
     build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
     focus: AlertFocus,
 ) {
-    let handles = AlertHandles::new(cx);
-    open_alert_with(handles, window, cx, build, focus);
-}
-
-fn open_alert_with(
-    handles: AlertHandles,
-    window: &mut Window,
-    cx: &mut App,
-    build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
-    focus: AlertFocus,
-) {
-    let AlertHandles {
-        cancel: cancel_focus,
-        ok: ok_focus,
-    } = handles;
+    let cancel_focus = cx.focus_handle();
+    let ok_focus = cx.focus_handle();
     // The kit focuses the dialog's shell as it opens; initial focus is set
     // on the first build of this opening only, so a later rebuild never
     // takes it from where the reader moved it.

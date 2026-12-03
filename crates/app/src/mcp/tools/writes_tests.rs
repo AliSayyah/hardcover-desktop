@@ -1009,3 +1009,89 @@ fn a_rating_after_progress_keeps_the_status_progress_set(cx: &mut TestAppContext
     assert_eq!(entry.rating, Rating::new(4.0));
     assert_eq!(entry.open_read().and_then(|r| r.progress_pages), Some(10));
 }
+
+/// A question whose call ends while focus is on the dialog itself (its
+/// shell, not a button) still closes: it is the dialog in front.
+#[gpui_kit::test]
+fn a_question_closes_with_focus_on_the_dialog_itself(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let soon = Instant::now() + Duration::from_secs(1);
+    let slot = start(
+        "remove_from_library",
+        json!({ "book_id": DUNE }),
+        Some(soon),
+        cx,
+    );
+    assert!(dialog_open(cx), "the reader is asked");
+    let shell = super::confirm::shown::shell();
+    // The handle kept is the dialog's own: Cancel, which has the focus, is
+    // inside it.
+    cx.update(|window, cx| {
+        assert!(!shell.is_focused(window));
+        assert!(shell.contains_focused(window, cx));
+        shell.focus(window, cx);
+    });
+    redraw(cx);
+    std::thread::sleep(Duration::from_millis(1100));
+    let e = reply(&slot, cx).expect_err("unanswered");
+    assert_eq!(e.kind, ErrorKind::Timeout);
+    assert!(!dialog_open(cx), "the question closed");
+    assert!(entry(DUNE, &ws, cx).is_some());
+}
+
+/// A question whose call ends under the reader's own dialog never closes
+/// the reader's: it stays, saying the request ended, and changes nothing.
+#[gpui_kit::test]
+fn an_ended_question_leaves_the_readers_dialog_open(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let soon = Instant::now() + Duration::from_secs(1);
+    let slot = start(
+        "remove_from_library",
+        json!({ "book_id": DUNE }),
+        Some(soon),
+        cx,
+    );
+    assert!(dialog_open(cx), "the reader is asked");
+    let drawn = Rc::new(std::cell::Cell::new(0));
+    cx.update(|window, cx| {
+        let drawn = drawn.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            drawn.set(drawn.get() + 1);
+            dialog.title("The reader's own")
+        });
+    });
+    redraw(cx);
+    std::thread::sleep(Duration::from_millis(1100));
+    let e = reply(&slot, cx).expect_err("unanswered");
+    assert_eq!(e.kind, ErrorKind::Timeout);
+    let before = drawn.get();
+    redraw(cx);
+    assert!(drawn.get() > before, "the reader's dialog is still open");
+
+    // The reader closes theirs; the question is still there, ended.
+    cx.update(|window, cx| window.close_dialog(cx));
+    settle(cx);
+    let before = drawn.get();
+    redraw(cx);
+    assert_eq!(drawn.get(), before, "the reader's dialog closed");
+    assert!(dialog_open(cx), "the ended question stays for the reader");
+    cx.update(|window, cx| window.close_dialog(cx));
+    settle(cx);
+    assert!(!dialog_open(cx));
+    assert!(entry(DUNE, &ws, cx).is_some(), "nothing changed");
+    assert!(shown::take().is_empty(), "nothing to announce");
+}
+
+/// Cancel, which has the focus, declines as Escape does.
+#[gpui_kit::test]
+fn cancel_declines(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let slot = start("remove_from_library", json!({ "book_id": DUNE }), None, cx);
+    assert!(dialog_open(cx), "the reader is asked");
+    press(cx, "enter");
+    settle(cx);
+    let e = reply(&slot, cx).expect_err("declined");
+    assert_eq!(e.kind, ErrorKind::Declined);
+    assert!(!dialog_open(cx));
+    assert!(entry(DUNE, &ws, cx).is_some());
+}
