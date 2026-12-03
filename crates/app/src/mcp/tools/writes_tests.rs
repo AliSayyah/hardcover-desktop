@@ -64,6 +64,15 @@ struct Workspace {
 
 /// Signed in to the demo on `client`, every model loaded, in a window.
 fn workspace_with(client: Client, cx: &mut TestAppContext) -> (Workspace, &mut VisualTestContext) {
+    workspace_loading(client, true, cx)
+}
+
+/// [`workspace_with`], the follows loaded only when `follows` says so.
+fn workspace_loading(
+    client: Client,
+    follows_loaded: bool,
+    cx: &mut TestAppContext,
+) -> (Workspace, &mut VisualTestContext) {
     shown::take();
     let session = SessionScope::for_tests(client, None);
     cx.update(|cx| {
@@ -87,7 +96,9 @@ fn workspace_with(client: Client, cx: &mut TestAppContext) -> (Workspace, &mut V
     cx.update(|cx| GoalsModel::install(&goals, cx));
     library.update(cx, LibraryModel::start);
     lists.update(cx, ListsModel::load);
-    follows.update(cx, FollowsModel::load);
+    if follows_loaded {
+        follows.update(cx, FollowsModel::load);
+    }
     vibes.update(cx, VibesModel::load);
     cx.run_until_parked();
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -1149,4 +1160,35 @@ fn progress_at_the_end_asks_before_finishing_the_read(cx: &mut TestAppContext) {
     assert!(finished.open_read().is_none(), "the read finished");
     let text = announced();
     assert!(text.ends_with(", and marked it as Read"), "{text}");
+}
+
+/// A follow written before the follows are known would report a change and
+/// offer an Undo that takes back a follow the reader had long before: it
+/// waits for them instead.
+#[gpui_kit::test]
+fn a_follow_waits_until_the_follows_are_known(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace_loading(hardcover_core::demo::client(), false, cx);
+    assert!(ws.follows.read_with(cx, |m, _| m.followed().is_none()));
+    let followed = hardcover_core::demo::client().followed_series().unwrap()[0].id;
+    let out = answer("follow_series", json!({ "series_id": followed.get() }), cx);
+    assert_eq!(out.structured["changed"], false);
+    assert!(out.text.starts_with("You already follow"), "{}", out.text);
+    assert!(shown::take().is_empty(), "nothing to announce or undo");
+    assert!(ws.follows.read_with(cx, |m, _| m.is_followed(followed)));
+}
+
+/// Follows that can't be loaded make the call fail, saying why.
+#[gpui_kit::test]
+fn a_follow_fails_when_the_follows_dont_load(cx: &mut TestAppContext) {
+    let faults = hardcover_core::demo::Faults::parse("500").unwrap();
+    let (ws, cx) = workspace_loading(hardcover_core::demo::client_with(&faults), false, cx);
+    for tool in ["follow_series", "unfollow_series"] {
+        let (_, message) = error(tool, json!({ "series_id": 1 }), cx);
+        assert!(
+            message.starts_with("Couldn't load the series you follow."),
+            "{tool}: {message}"
+        );
+    }
+    assert!(shown::take().is_empty());
+    assert!(ws.follows.read_with(cx, |m, _| m.followed().is_none()));
 }

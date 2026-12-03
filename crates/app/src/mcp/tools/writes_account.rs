@@ -96,6 +96,43 @@ fn follows_model(cx: &App) -> Result<Entity<FollowsModel>, CallError> {
     FollowsModel::global(cx).ok_or_else(not_signed_in)
 }
 
+/// Waits until the followed series are known, asking for them when nobody
+/// has; why they can't be, if they can't.
+async fn follows_known(
+    model: &Entity<FollowsModel>,
+    context: &CallContext,
+    cx: &mut AsyncApp,
+) -> Result<(), CallError> {
+    cx.update(|cx| {
+        model.update(cx, |m, cx| {
+            if m.followed().is_none() {
+                m.request(Demand::Shown, cx);
+            }
+        });
+    });
+    until(
+        context.deadline,
+        "The series you follow are still loading. Try again in a moment.",
+        cx,
+        |cx| {
+            let model = model.read(cx);
+            if model.followed().is_some() {
+                return Some(Ok(()));
+            }
+            match model.status() {
+                LoadStatus::Loading => None,
+                LoadStatus::Failed(why) => Some(Err(CallError::failed(format!(
+                    "Couldn't load the series you follow. {why}"
+                )))),
+                LoadStatus::Idle | LoadStatus::Loaded => Some(Err(CallError::failed(
+                    "Couldn't load the series you follow. Try again.",
+                ))),
+            }
+        },
+    )
+    .await
+}
+
 fn follow_answer(
     id: SeriesId,
     name: Option<&str>,
@@ -143,18 +180,16 @@ fn follow_write(
     let (id, _) = started!(start(name, || series_only(&args), cx));
     let model = started!(follows_model(cx));
     let who = assistant_name(&context.client);
-    // Known: the follows have loaded.
-    let already = model
-        .read(cx)
-        .followed()
-        .map(|_| model.read(cx).is_followed(id) == follow)
-        .unwrap_or(false);
     finishing(cx, async move |cx| {
+        // Whether the series is followed must be known: otherwise a follow
+        // the reader made long ago would read as this one, and its Undo
+        // would take it back.
+        follows_known(&model, &context, cx).await?;
         let series = series_name(id, context.deadline, cx).await;
         let called = series
             .as_deref()
             .map_or_else(|| format!("series {id}"), quoted);
-        if already {
+        if cx.update(|cx| model.read(cx).is_followed(id) == follow) {
             let said = if follow {
                 format!("You already follow {called}.")
             } else {
