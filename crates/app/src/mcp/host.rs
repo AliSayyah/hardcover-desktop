@@ -32,17 +32,16 @@ pub enum Listening {
     /// Binding the socket.
     Starting,
     On,
-    /// The socket couldn't be bound; why.
+    /// The socket couldn't be bound, or this copy may not bind it (the
+    /// check for another running copy failed); the message, with its cause.
     Failed(SharedString),
-    /// Another copy of the app holds the instance, so this one doesn't
-    /// listen (its check failed at startup, and it runs anyway).
-    NotThisCopy,
 }
 
 /// The listener's state, as a global entity Settings observes.
 pub struct McpHost {
-    /// False when this copy runs without holding the instance.
-    may_listen: bool,
+    /// Why this copy may not listen: the instance claim failed with this
+    /// error, so another copy may be answering on the socket.
+    claim: Result<(), String>,
     /// What the switch says.
     wanted: bool,
     listening: Listening,
@@ -61,11 +60,12 @@ struct HostGlobal(Entity<McpHost>);
 
 impl Global for HostGlobal {}
 
-/// Starts following the switch. `may_listen` is false when this copy runs
-/// without the instance claim: another copy may be answering on the socket,
-/// which must then be neither bound nor deleted. `exe` is the running
+/// Starts following the switch. `claim` is the instance claim's outcome
+/// (always `Ok` in the demo): when it failed, another copy may be answering
+/// on the socket, which must then be neither bound nor deleted, and
+/// Settings says why with the claim's error. `exe` is the running
 /// executable, resolved at startup.
-pub fn init(may_listen: bool, exe: Option<PathBuf>, cx: &mut App) {
+pub fn init(claim: Result<(), String>, exe: Option<PathBuf>, cx: &mut App) {
     let preferences = AppPreferences::global(cx).clone();
     let host = cx.new(|cx| {
         let (calls, incoming) = async_channel::unbounded::<(CallRequest, Responder)>();
@@ -75,7 +75,7 @@ pub fn init(may_listen: bool, exe: Option<PathBuf>, cx: &mut App) {
             }
         });
         let wanted = preferences.read(cx).ai_assistants();
-        let mut host = McpHost::new(may_listen, calls, dispatch, &preferences, cx);
+        let mut host = McpHost::new(claim, calls, dispatch, &preferences, cx);
         host.set_wanted(wanted, cx);
         host.find_command(exe, cx);
         host
@@ -85,14 +85,14 @@ pub fn init(may_listen: bool, exe: Option<PathBuf>, cx: &mut App) {
 
 impl McpHost {
     fn new(
-        may_listen: bool,
+        claim: Result<(), String>,
         calls: async_channel::Sender<(CallRequest, Responder)>,
         dispatch: Task<()>,
         preferences: &Entity<crate::preferences::PreferencesModel>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            may_listen,
+            claim,
             wanted: false,
             listening: Listening::Off,
             serving: None,
@@ -152,8 +152,15 @@ impl McpHost {
             cx.notify();
             return;
         }
-        if !self.may_listen {
-            self.listening = Listening::NotThisCopy;
+        if let Err(why) = &self.claim {
+            self.listening = Listening::Failed(
+                format!(
+                    "Couldn't start listening for assistants: the check for another \
+                     running copy of Hardcover Desktop failed ({why}). Restart the app \
+                     to try again."
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -220,5 +227,36 @@ impl McpHost {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use hardcover_core::prefs::Preferences;
+
+    use super::{Listening, McpHost};
+
+    #[gpui_kit::test]
+    fn a_failed_instance_claim_is_an_error_with_its_cause(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let preferences = Preferences {
+                ai_assistants: true,
+                ..Preferences::default()
+            };
+            crate::preferences::init(preferences, None, cx);
+            super::init(
+                Err("instance.lock: No space left on device".into()),
+                None,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let listening = cx.update(|cx| McpHost::global(cx).unwrap().read(cx).listening().clone());
+        let Listening::Failed(why) = listening else {
+            panic!("{listening:?}");
+        };
+        assert!(why.starts_with("Couldn't start listening"), "{why}");
+        assert!(why.contains("No space left on device"), "{why}");
     }
 }

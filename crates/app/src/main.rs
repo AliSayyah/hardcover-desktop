@@ -115,16 +115,16 @@ fn bind_keys(cx: &mut App) {
 }
 
 /// `None` if another copy is running: it was asked to show its window, and
-/// this one should exit. `Some(None)` if the check itself failed: the app
-/// runs anyway, as it did before there was one.
+/// this one should exit. `Some(Err(why))` if the check itself failed: the
+/// app runs anyway, as it did before there was one.
 ///
 /// The demo build shares nothing with a real one (no keyring, no cache, no
 /// settings), so it never claims the instance and runs beside it.
 #[cfg(not(feature = "demo"))]
-fn claim_instance() -> Option<Option<hardcover_core::instance::Primary>> {
+fn claim_instance() -> Option<Result<hardcover_core::instance::Primary, String>> {
     use hardcover_core::instance::{self, Claim};
     match instance::claim() {
-        Ok(Claim::Primary(primary)) => Some(Some(primary)),
+        Ok(Claim::Primary(primary)) => Some(Ok(primary)),
         Ok(Claim::Running { shown }) => {
             if shown {
                 eprintln!("hardcover: already running; showing that window");
@@ -135,7 +135,7 @@ fn claim_instance() -> Option<Option<hardcover_core::instance::Primary>> {
         }
         Err(e) => {
             eprintln!("hardcover: {e}; starting anyway");
-            Some(None)
+            Some(Err(e.to_string()))
         }
     }
 }
@@ -211,12 +211,12 @@ fn main() {
             // whose check failed may run beside another copy listening. The
             // demo has a socket of its own.
             #[cfg(not(feature = "demo"))]
-            let claimed = instance.is_some();
+            let claim = instance.as_ref().map(|_| ()).map_err(Clone::clone);
             #[cfg(feature = "demo")]
-            let claimed = true;
-            mcp::init(claimed, exe.clone(), cx);
+            let claim = Ok(());
+            mcp::init(claim, exe.clone(), cx);
             #[cfg(not(feature = "demo"))]
-            if let Some(primary) = instance {
+            if let Ok(primary) = instance {
                 show_on_later_launch(primary, cx);
             }
 

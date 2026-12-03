@@ -260,9 +260,6 @@ impl SettingsView {
         // Said next to the switch, as a muted sentence: why it isn't on.
         let problem: Option<SharedString> = match listening {
             Some(Listening::Failed(why)) => Some(why),
-            Some(Listening::NotThisCopy) => {
-                Some("Another copy of Hardcover Desktop answers assistants.".into())
-            }
             _ => None,
         };
         let command = self.launch_command(cx).filter(|_| on);
