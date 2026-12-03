@@ -174,6 +174,10 @@ impl VibesModel {
         self.featured.value(&()).map(|v| v.as_slice())
     }
 
+    pub fn featured_status(&self) -> LoadStatus {
+        self.featured.status(&())
+    }
+
     /// Vibe `id`, wherever it was loaded.
     pub fn vibe(&self, id: VibeId) -> Option<&Vibe> {
         let in_list = |list: Option<&std::sync::Arc<Vec<Vibe>>>| -> Option<usize> {

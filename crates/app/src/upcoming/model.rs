@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::{Context, Entity, Subscription, Task};
+use gpui_kit::{App, Context, Entity, Global, Subscription, Task, WeakEntity};
 use hardcover_core::auth::scopes::READ_CATALOG;
 use hardcover_core::{BookId, Date, SeriesId, UpcomingBook};
 
@@ -32,7 +32,23 @@ pub struct UpcomingModel {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Weak, so the model goes with the workspace that owns it.
+struct UpcomingGlobal(WeakEntity<UpcomingModel>);
+
+impl Global for UpcomingGlobal {}
+
 impl UpcomingModel {
+    /// Makes `model` the one [`Self::global`] finds, for what has no view to
+    /// hand it over (the assistants' calls, `crate::mcp`).
+    pub fn install(model: &Entity<Self>, cx: &mut App) {
+        cx.set_global(UpcomingGlobal(model.downgrade()));
+    }
+
+    /// The workspace's model, once signed in.
+    pub fn global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<UpcomingGlobal>()?.0.upgrade()
+    }
+
     pub fn new(
         session: SessionScope,
         library: Entity<LibraryModel>,
@@ -91,6 +107,12 @@ impl UpcomingModel {
 
     pub fn status(&self) -> LoadStatus {
         self.books.status(&())
+    }
+
+    /// The books have loaded (or failed) at least once, or the last
+    /// launch's are shown, so an empty list means nothing is coming.
+    pub fn has_loaded(&self) -> bool {
+        self.books.has_settled(&())
     }
 
     pub fn revision(&self) -> u64 {

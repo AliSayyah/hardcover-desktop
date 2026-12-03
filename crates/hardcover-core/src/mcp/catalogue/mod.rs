@@ -13,7 +13,11 @@
 
 mod app;
 mod catalog;
+mod discover;
 mod library;
+mod lists;
+mod pages;
+mod reading;
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -24,10 +28,17 @@ use serde_json::{Map, Value, json};
 
 pub use app::OpenTarget;
 pub use catalog::{SearchKind, SearchQuery, book_id};
+pub use discover::{
+    RECOMMENDATIONS_SHOWN, TAG_BOOKS_PAGE, TRENDING_LIMIT, TagName, TagQuery, TrendingQuery,
+    VIBE_BOOKS_PAGE, VibeBooksQuery, period_name,
+};
 pub use library::{
     LIBRARY_LIMIT, LIBRARY_MAX_LIMIT, LibraryQuery, LibrarySort, entry_book_id, status_from_name,
     status_name,
 };
+pub use lists::{LIST_BOOKS_PAGE, ListBooksQuery};
+pub use pages::{BookPageQuery, EDITIONS_PAGE, REVIEWS_PAGE, author_id, series_id};
+pub use reading::{StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort};
 
 /// How long a read may take, from the call to the app's answer.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -109,6 +120,10 @@ pub fn tools() -> &'static [Tool] {
         let mut tools = library::tools();
         tools.extend(catalog::tools());
         tools.extend(app::tools());
+        tools.extend(reading::tools());
+        tools.extend(lists::tools());
+        tools.extend(pages::tools());
+        tools.extend(discover::tools());
         tools
     })
 }
@@ -204,6 +219,11 @@ pub fn decode_cursor(cursor: &str) -> Result<usize, String> {
              answer, or leave it out to start from the first page."
                 .to_owned()
         })
+}
+
+/// The rows to skip, from the call's optional `cursor`.
+pub(crate) fn cursor(args: &Map<String, Value>) -> Result<usize, String> {
+    text(args, "cursor")?.map_or(Ok(0), |c| decode_cursor(&c))
 }
 
 // ----- schemas -----

@@ -139,7 +139,7 @@ impl Tab {
 }
 
 /// How many books of each series the reader has read, from their library.
-fn read_per_series(entries: &[LibraryEntry]) -> HashMap<SeriesId, u32> {
+pub(crate) fn read_per_series(entries: &[LibraryEntry]) -> HashMap<SeriesId, u32> {
     let mut read: HashMap<SeriesId, u32> = HashMap::new();
     for entry in entries.iter().filter(|e| e.status == ReadingStatus::Read) {
         let mut seen: Vec<SeriesId> = Vec::new();

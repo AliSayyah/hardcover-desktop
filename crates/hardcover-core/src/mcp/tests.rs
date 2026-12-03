@@ -156,9 +156,10 @@ fn a_legacy_session_initializes_lists_and_calls() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert_eq!(
-        names,
+        names[..5],
         ["library", "library_entry", "search", "book", "open_in_app"]
     );
+    assert_eq!(names.len(), catalogue::tools().len());
     assert!(
         list.get("resultType").is_none(),
         "a legacy result has no resultType"

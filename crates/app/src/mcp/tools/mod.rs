@@ -14,8 +14,14 @@
 
 mod app;
 mod catalog;
+mod discover;
 mod library;
+mod lists;
+mod pages;
+mod reading;
+mod reads;
 mod shape;
+mod wait;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +73,21 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("search", catalog::search),
     ("book", catalog::book),
     ("open_in_app", app::open_in_app),
+    ("reading_digest", reading::reading_digest),
+    ("goals", reading::goals),
+    ("stats", reading::stats),
+    ("followed_series", reading::followed_series),
+    ("coming_soon", reading::coming_soon),
+    ("lists", lists::lists),
+    ("list_books", lists::list_books),
+    ("series", pages::series),
+    ("author", pages::author),
+    ("book_reviews", pages::book_reviews),
+    ("editions", pages::editions),
+    ("recommendations", discover::recommendations),
+    ("vibe_books", discover::vibe_books),
+    ("trending", discover::trending),
+    ("books_by_tag", discover::books_by_tag),
 ];
 
 /// How often a call's waiter looks for a cancel.
@@ -143,9 +164,12 @@ fn library_model(cx: &App) -> Result<Entity<LibraryModel>, CallError> {
     LibraryModel::global(cx).ok_or_else(not_signed_in)
 }
 
-/// The library, once it has loaded: from the cache or a sync.
-fn loaded_library(cx: &App) -> Result<Entity<LibraryModel>, CallError> {
+/// The library, once it has loaded: from the cache or a sync. It syncs
+/// again meanwhile if its last sync is old, as coming back to the window
+/// does, for the next call (`reads::refresh_library`).
+fn loaded_library(cx: &mut App) -> Result<Entity<LibraryModel>, CallError> {
     let model = library_model(cx)?;
+    model.update(cx, reads::refresh_library);
     let library = model.read(cx);
     if !library.is_loaded() {
         return Err(CallError::failed(match library.load_failure() {
@@ -161,5 +185,7 @@ fn ready(reply: CallReply) -> Task<CallReply> {
     Task::ready(reply)
 }
 
+#[cfg(test)]
+mod read_tests;
 #[cfg(test)]
 mod tests;
