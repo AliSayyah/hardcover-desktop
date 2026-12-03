@@ -903,6 +903,21 @@ async fn goal_of(
     goal.ok_or_else(|| CallError::failed(format!("Goal {id} isn't one of your reading goals.")))
 }
 
+/// A new goal's dates, as the new-goal form's: a calendar year, this one
+/// unless one date is given, then that date's year.
+fn goal_dates(
+    start: Option<hardcover_core::Date>,
+    end: Option<hardcover_core::Date>,
+    today: hardcover_core::Date,
+) -> (Option<hardcover_core::Date>, Option<hardcover_core::Date>) {
+    use chrono::Datelike as _;
+    let year = |date: Option<hardcover_core::Date>| date.unwrap_or(today).year();
+    (
+        start.or_else(|| hardcover_core::Date::from_ymd_opt(year(end), 1, 1)),
+        end.or_else(|| hardcover_core::Date::from_ymd_opt(year(start), 12, 31)),
+    )
+}
+
 pub fn create_goal(
     args: Map<String, Value>,
     context: CallContext,
@@ -911,15 +926,7 @@ pub fn create_goal(
     let (args, _) = started!(start("create_goal", || NewGoalArgs::parse(&args), cx));
     let goals = started!(goals_model(cx));
     let who = assistant_name(&context.client);
-    // As the new-goal form: this calendar year unless given.
-    let year = chrono::Datelike::year(&today());
-    let start = args
-        .start
-        .or_else(|| hardcover_core::Date::from_ymd_opt(year, 1, 1));
-    let end = args
-        .end
-        .or_else(|| hardcover_core::Date::from_ymd_opt(year, 12, 31));
-    let (Some(start), Some(end)) = (start, end) else {
+    let (Some(start), Some(end)) = goal_dates(args.start, args.end, today()) else {
         return ready(Err(invalid("Give `start` and `end`.".into())));
     };
     if end < start {
@@ -1169,4 +1176,34 @@ pub fn never_recommend(
         output.text = format!("Done: {said}.");
         Ok(output)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use hardcover_core::Date;
+
+    use super::goal_dates;
+
+    fn day(y: i32, m: u32, d: u32) -> Date {
+        Date::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    #[test]
+    fn a_goal_without_dates_takes_the_year_of_the_one_given() {
+        let today = day(2026, 12, 4);
+        assert_eq!(
+            goal_dates(None, None, today),
+            (Some(day(2026, 1, 1)), Some(day(2026, 12, 31)))
+        );
+        assert_eq!(
+            goal_dates(Some(day(2027, 3, 1)), None, today),
+            (Some(day(2027, 3, 1)), Some(day(2027, 12, 31)))
+        );
+        assert_eq!(
+            goal_dates(None, Some(day(2025, 6, 30)), today),
+            (Some(day(2025, 1, 1)), Some(day(2025, 6, 30)))
+        );
+        let both = (Some(day(2027, 2, 1)), Some(day(2027, 5, 1)));
+        assert_eq!(goal_dates(both.0, both.1, today), both);
+    }
 }

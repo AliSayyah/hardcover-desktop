@@ -518,8 +518,8 @@ pub(super) fn tools() -> Vec<Tool> {
             name: "create_goal",
             title: "Create a reading goal",
             description: "Creates a reading goal: `target` books (or pages, or hours, by \
-                `metric`) between `start` and `end`, which default to this calendar year. \
-                Hardcover counts progress itself as the reader reads.",
+                `metric`) between `start` and `end`, which default to this calendar year, or \
+                to the calendar year of the one given. Hardcover counts progress itself as the reader reads.",
             input_schema: input(
                 json!({
                     "metric": json!({ "type": "string", "enum": METRIC_NAMES, "default": "books" }),
