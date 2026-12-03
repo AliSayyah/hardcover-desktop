@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::reads::{self, PagedStore, privacy_name};
 use super::shape::put;
+use super::wait::{Watch, slow};
 use super::{CallContext, invalid, library_model, not_signed_in, ready, session_for, tool};
 use crate::lists::model::ListsModel;
 use crate::resource::{Catalog, LoadStatus};
@@ -36,6 +37,40 @@ async fn known_lists(
         ListsModel::load,
     )
     .await
+}
+
+/// The lists fetched again now, however fresh the copy (as "Try again"
+/// does), and waited for until `deadline`.
+async fn lists_again(
+    deadline: std::time::Instant,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<Vec<UserList>, CallError> {
+    let model = cx
+        .update(|cx| ListsModel::global(cx))
+        .ok_or_else(not_signed_in)?;
+    let watch = cx.update(|cx| Watch::new().model(&model, cx));
+    let mut asked = false;
+    watch
+        .until(
+            deadline,
+            cx,
+            |cx| {
+                if !asked {
+                    asked = true;
+                    model.update(cx, ListsModel::retry);
+                }
+                let m = model.read(cx);
+                match m.status() {
+                    LoadStatus::Loading => None,
+                    LoadStatus::Failed(why) => Some(Err(CallError::failed(format!(
+                        "Couldn't check your lists on Hardcover. {why}"
+                    )))),
+                    _ => Some(Ok(m.lists().to_vec())),
+                }
+            },
+            &slow("your lists"),
+        )
+        .await
 }
 
 /// `lists`: the reader's lists.
@@ -119,7 +154,11 @@ pub fn list_books(args: Map<String, Value>, context: CallContext, cx: &mut App) 
     };
     let id = query.list;
     cx.spawn(async move |cx| {
-        let lists = known_lists(context.deadline, cx).await?;
+        let mut lists = known_lists(context.deadline, cx).await?;
+        if !lists.iter().any(|l| l.id == id) {
+            // Perhaps made on the website since the lists loaded.
+            lists = lists_again(context.deadline, cx).await?;
+        }
         let list = lists.iter().find(|l| l.id == id).cloned().ok_or_else(|| {
             CallError::failed(format!(
                 "List {id} isn't one of your lists. `lists` gives their ids."

@@ -164,9 +164,12 @@ fn library_model(cx: &App) -> Result<Entity<LibraryModel>, CallError> {
     LibraryModel::global(cx).ok_or_else(not_signed_in)
 }
 
-/// The library, once it has loaded: from the cache or a sync.
-fn loaded_library(cx: &App) -> Result<Entity<LibraryModel>, CallError> {
+/// The library, once it has loaded: from the cache or a sync. It syncs
+/// again meanwhile if its last sync is old, as coming back to the window
+/// does, for the next call (`reads::refresh_library`).
+fn loaded_library(cx: &mut App) -> Result<Entity<LibraryModel>, CallError> {
     let model = library_model(cx)?;
+    model.update(cx, reads::refresh_library);
     let library = model.read(cx);
     if !library.is_loaded() {
         return Err(CallError::failed(match library.load_failure() {

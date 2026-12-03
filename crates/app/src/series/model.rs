@@ -79,6 +79,11 @@ impl SeriesModel {
     ) -> Self {
         let subscriptions = vec![
             cx.observe(&follows, |this, follows, cx| {
+                // `status` and `is_loaded` read the follows, so any change
+                // there is one here: a load of the follows that failed, or
+                // that found none, asks for no series and lands nothing
+                // else that would tell whoever waits on this model.
+                cx.notify();
                 let Some(ids) = follows.read(cx).ids() else {
                     return;
                 };

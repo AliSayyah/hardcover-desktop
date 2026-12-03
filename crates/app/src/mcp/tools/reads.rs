@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use super::library_model;
 use super::shape::{put, rounded};
 use super::wait::{Watch, slow};
+use crate::library::model::LibraryModel;
 use crate::resource::catalog::Shared;
 use crate::resource::{Demand, LoadStatus};
 use crate::series::follows::FollowsModel;
@@ -201,8 +202,12 @@ where
 }
 
 /// What a model has once loaded (`known`), at once when it holds a copy
-/// (this run's or the last launch's), else after asking it to `load` and
-/// waiting until `deadline`. A model that fails to load says why.
+/// (this run's or the last launch's), else waited for until `deadline`.
+/// Either way the first check asks the model to `load` as showing its page
+/// does (`Demand::Shown`: only what is stale or failed goes out), so a copy
+/// that has gone stale while the window sat in the background is fetched
+/// again for the next call, and a failure from before this call is tried
+/// again. A model that fails to load says why.
 pub async fn loaded<M: 'static, T>(
     model: &Entity<M>,
     deadline: Instant,
@@ -219,25 +224,18 @@ pub async fn loaded<M: 'static, T>(
             deadline,
             cx,
             |cx| {
-                let m = model.read(cx);
-                if let Some(value) = known(m, cx) {
-                    return Some(Ok(value));
-                }
-                if status(m, cx) == LoadStatus::Loading {
-                    return None;
-                }
-                // A failure from before this call is tried again first, as
-                // showing the page does: `load` asks with `Demand::Shown`.
+                // The copy is read before asking: a fetch the ask starts
+                // mustn't hold up an answer that is already here.
+                let held = known(model.read(cx), cx);
                 if !asked {
                     asked = true;
                     model.update(cx, |m, cx| load(m, cx));
-                    let m = model.read(cx);
-                    if let Some(value) = known(m, cx) {
-                        return Some(Ok(value));
-                    }
-                    if status(m, cx) == LoadStatus::Loading {
-                        return None;
-                    }
+                }
+                if let Some(value) = held.or_else(|| known(model.read(cx), cx)) {
+                    return Some(Ok(value));
+                }
+                if status(model.read(cx), cx) == LoadStatus::Loading {
+                    return None;
                 }
                 Some(Err(match status(model.read(cx), cx) {
                     LoadStatus::Failed(why) => CallError::failed(why.to_string()),
@@ -342,12 +340,13 @@ pub const FOLLOWS_WAIT: std::time::Duration = std::time::Duration::from_secs(10)
 
 /// The library, once it has loaded: at once from the cache or a sync, else
 /// waited for (a first sync still running), until `deadline`. One that
-/// never loaded is synced again first, as "Try again" does.
+/// never loaded is synced again first, as "Try again" does; one that has
+/// syncs again if its last sync is old, as coming back to the window does.
 pub async fn library(
     deadline: Instant,
     cx: &mut AsyncApp,
-) -> Result<Entity<crate::library::model::LibraryModel>, CallError> {
-    use crate::library::model::{LibraryModel, SyncStatus};
+) -> Result<Entity<LibraryModel>, CallError> {
+    use crate::library::model::SyncStatus;
     let model = cx.update(|cx| library_model(cx))?;
     loaded(
         &model,
@@ -360,8 +359,18 @@ pub async fn library(
             (None, SyncStatus::Syncing) => LoadStatus::Loading,
             _ => LoadStatus::Idle,
         },
-        LibraryModel::sync,
+        refresh_library,
     )
     .await?;
     Ok(model)
+}
+
+/// What a call asks of the library before reading it: a sync if its last
+/// one is old (`sync_if_stale`), or, never loaded, a sync now.
+pub fn refresh_library(library: &mut LibraryModel, cx: &mut Context<LibraryModel>) {
+    if library.is_loaded() {
+        library.sync_if_stale(cx);
+    } else {
+        library.sync(cx);
+    }
 }

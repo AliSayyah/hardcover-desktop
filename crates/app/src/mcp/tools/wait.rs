@@ -1,10 +1,11 @@
 //! Waiting for what the app is loading, until the call's deadline.
 //!
 //! A tool whose data is held by a model answers at once when the model
-//! holds a copy (from this run or the last launch's). Only when there is
-//! none does it ask the model to load, then wait: woken by the model (its
-//! `notify`) or the catalogue store (`SharedChanged`), it checks again,
-//! and gives up at the deadline with a message that says why.
+//! holds a copy (from this run or the last launch's), asking it meanwhile
+//! to fetch a stale one again, for the next call. When there is none it
+//! asks the model to load, then waits: woken by the model (its `notify`)
+//! or the catalogue store (`SharedChanged`), it checks again, and gives up
+//! at the deadline with a message that says why.
 //!
 //! A check must settle on its own once nothing is on its way: a request
 //! that never went out (no scope, a session that ended, no more pages)

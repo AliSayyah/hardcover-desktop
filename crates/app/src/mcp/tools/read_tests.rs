@@ -12,6 +12,8 @@ use hardcover_core::auth::GrantedScopes;
 use hardcover_core::mcp::catalogue::{self, decode_cursor};
 use hardcover_core::mcp::link::{CallReply, ClientInfo, ErrorKind};
 use hardcover_core::mcp::server::ToolOutput;
+use hardcover_core::store::LibraryCache;
+use hardcover_core::{ListDraft, SeriesId};
 use serde_json::{Value, json};
 
 use super::{CallContext, HANDLERS};
@@ -34,7 +36,18 @@ const HAIL_MARY: i64 = 427_578;
 /// Signed in to the demo on `client`, every model the tools read made and
 /// installed as `Workspace::new` makes them, the library loaded.
 fn workspace_with(client: Client, scopes: Option<GrantedScopes>, cx: &mut TestAppContext) {
-    let session = SessionScope::for_tests(client, None);
+    set_up(client, scopes, None, true, cx);
+}
+
+/// [`workspace_with`], over `cache`, the follows loaded only if `follows`.
+fn set_up(
+    client: Client,
+    scopes: Option<GrantedScopes>,
+    cache: Option<Arc<LibraryCache>>,
+    follows_loaded: bool,
+    cx: &mut TestAppContext,
+) {
+    let session = SessionScope::for_tests(client, cache);
     cx.update(|cx| {
         if let Some(scopes) = scopes {
             session.set_scopes(scopes, cx);
@@ -75,7 +88,9 @@ fn workspace_with(client: Client, scopes: Option<GrantedScopes>, cx: &mut TestAp
     model.update(cx, LibraryModel::start);
     lists.update(cx, ListsModel::load);
     vibes.update(cx, VibesModel::load);
-    follows.update(cx, FollowsModel::load);
+    if follows_loaded {
+        follows.update(cx, FollowsModel::load);
+    }
     cx.run_until_parked();
     // Kept alive by the test: the globals are weak.
     std::mem::forget((
@@ -288,6 +303,96 @@ fn series_and_authors_chain_from_other_tools(cx: &mut TestAppContext) {
 
     let (_, message) = error("series", json!({ "series_id": 999_999 }), cx);
     assert!(!message.is_empty());
+}
+
+/// Follows that fail to load, with no copy from the last launch, answer
+/// with the failure at once (`call` panics on an answer only a timer
+/// would bring): the series model tells its waiters of every change of the
+/// follows, not just one that asks for series.
+#[gpui_kit::test]
+fn followed_series_says_when_the_follows_fail(cx: &mut TestAppContext) {
+    // The library from the last launch, but no follows.
+    let cache = Arc::new(LibraryCache::open_in_memory().unwrap());
+    let session = SessionScope::for_tests(hardcover_core::demo::client(), Some(cache.clone()));
+    let library = cx.new(|_| LibraryModel::new(session));
+    library.update(cx, LibraryModel::start);
+    cx.run_until_parked();
+    drop(library);
+
+    let offline = hardcover_core::demo::Faults::parse("offline").unwrap();
+    set_up(
+        hardcover_core::demo::client_with(&offline),
+        None,
+        Some(cache),
+        true,
+        cx,
+    );
+    let (kind, message) = error("followed_series", json!({}), cx);
+    assert_eq!(kind, ErrorKind::Failed);
+    assert!(!message.contains("slow"), "{message}");
+}
+
+/// Follows that land empty while the call waits answer at once that the
+/// reader follows none, though no series is asked for.
+#[gpui_kit::test]
+fn followed_series_answers_when_the_follows_land_empty(cx: &mut TestAppContext) {
+    let client = hardcover_core::demo::client();
+    let followed: Vec<SeriesId> = client
+        .followed_series()
+        .unwrap()
+        .into_iter()
+        .flat_map(|f| f.followed_as)
+        .collect();
+    client.unfollow_series(&followed).unwrap();
+    // The follows are first asked for by the call itself.
+    set_up(client, None, None, false, cx);
+    let none = answer("followed_series", json!({ "filter": "all" }), cx);
+    assert_eq!(none.structured["series"], json!([]));
+    assert!(none.text.contains("follow no series"), "{}", none.text);
+}
+
+/// A copy gone stale answers at once and is fetched again for the next
+/// call, as showing its page would.
+#[gpui_kit::test]
+fn a_stale_copy_is_fetched_again(cx: &mut TestAppContext) {
+    let client = hardcover_core::demo::client();
+    workspace_with(client.clone(), None, cx);
+    let before = array(&answer("lists", json!({}), cx).structured, "lists").len();
+    // Changed on the website (the demo's clients share its state)...
+    client
+        .create_list(&ListDraft {
+            name: "Made elsewhere".into(),
+            description: String::new(),
+            privacy: None,
+            ranked: false,
+        })
+        .unwrap();
+    // ... and the copy shown has gone stale since.
+    cx.update(crate::resource::refresh_all);
+    let stale = answer("lists", json!({}), cx);
+    assert_eq!(array(&stale.structured, "lists").len(), before, "at once");
+    let fresh = answer("lists", json!({}), cx);
+    assert_eq!(array(&fresh.structured, "lists").len(), before + 1);
+}
+
+/// A list made on the website since the lists loaded is found: the lists
+/// are fetched again before the id is called unknown.
+#[gpui_kit::test]
+fn a_list_made_since_the_lists_loaded_is_found(cx: &mut TestAppContext) {
+    let client = hardcover_core::demo::client();
+    workspace_with(client.clone(), None, cx);
+    answer("lists", json!({}), cx);
+    let made = client
+        .create_list(&ListDraft {
+            name: "Made elsewhere".into(),
+            description: String::new(),
+            privacy: None,
+            ranked: false,
+        })
+        .unwrap();
+    let books = answer("list_books", json!({ "list_id": made.id.get() }), cx);
+    assert_eq!(books.structured["name"], "Made elsewhere");
+    assert_eq!(books.structured["books"], json!([]));
 }
 
 #[gpui_kit::test]
