@@ -119,6 +119,31 @@ pub fn announce(text: String, undo: Option<Undo>, cx: &mut App) {
     });
 }
 
+/// "Claude Code couldn't save the rating", from the app's own failure title
+/// "Couldn't save the rating".
+pub fn failed_for(who: &str, title: &str) -> String {
+    let mut chars = title.chars();
+    let title: String = match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    };
+    format!("{who} {title}")
+}
+
+/// Shows a failure of an assistant's change in the app's window, titled
+/// `title`, saying `message`: for a change whose call had ended, so the
+/// assistant can't be told.
+pub fn announce_failure(title: String, message: String, cx: &mut App) {
+    #[cfg(test)]
+    shown::FAILURES.with_borrow_mut(|failures| failures.push((title.clone(), message.clone())));
+    let Some(window) = cx.windows().into_iter().next() else {
+        return;
+    };
+    let _ = window.update(cx, |_, window, cx| {
+        window.push_notification(Notification::error(message).title(title), cx);
+    });
+}
+
 /// What was announced, for the tests: the text, and its Undo.
 #[cfg(test)]
 pub mod shown {
@@ -136,6 +161,15 @@ pub mod shown {
     /// Every announcement since the last call, taken.
     pub fn take() -> Vec<Note> {
         NOTES.with_borrow_mut(std::mem::take)
+    }
+
+    thread_local! {
+        pub static FAILURES: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Every failure shown since the last call, taken: its title and message.
+    pub fn failures() -> Vec<(String, String)> {
+        FAILURES.with_borrow_mut(std::mem::take)
     }
 }
 

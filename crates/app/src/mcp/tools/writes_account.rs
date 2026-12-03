@@ -245,6 +245,11 @@ fn follow_write(
         }
         let task = when_free(
             &context,
+            if follow {
+                "Couldn't follow the series"
+            } else {
+                "Couldn't unfollow the series"
+            },
             cx,
             |cx| !model.read(cx).is_writing(id),
             |cx| {
@@ -463,6 +468,11 @@ fn list_book_write(
         }
         let task = when_free(
             &context,
+            if add {
+                "Couldn't add the book"
+            } else {
+                "Couldn't remove the book"
+            },
             cx,
             |cx| !lists.read(cx).is_busy(book),
             |cx| {
@@ -533,6 +543,7 @@ pub fn create_list(
     finishing(cx, async move |cx| {
         let (id, _) = when_free(
             &context,
+            "Couldn't create the list",
             cx,
             |cx| !lists.read(cx).is_writing(),
             |cx| Ok(lists.update(cx, |m, cx| m.create(draft, None, cx))),
@@ -584,6 +595,7 @@ pub fn update_list(
         }
         let task = when_free(
             &context,
+            "Couldn't save the list",
             cx,
             |cx| !lists.read(cx).is_writing(),
             |cx| Ok(lists.update(cx, |m, cx| m.update(list.id, draft, cx))),
@@ -640,6 +652,7 @@ pub fn delete_list(
         ask.await?;
         let task = when_free(
             &context,
+            "Couldn't delete the list",
             cx,
             |cx| !lists.read(cx).is_writing(),
             |cx| Ok(lists.update(cx, |m, cx| m.delete(id, cx))),
@@ -745,6 +758,7 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         };
         let task = when_free(
             &context,
+            "Couldn't change your Owned list",
             cx,
             |cx| !lists.read(cx).is_busy(book),
             |cx| {
@@ -943,6 +957,7 @@ pub fn create_goal(
     finishing(cx, async move |cx| {
         let id = when_free(
             &context,
+            "Couldn't create the goal",
             cx,
             |cx| !goals.read(cx).is_writing(),
             |cx| Ok(goals.update(cx, |m, cx| m.create(goal, cx))),
@@ -977,6 +992,7 @@ pub fn update_goal(
         }
         let task = when_free(
             &context,
+            "Couldn't save the goal",
             cx,
             |cx| !goals.read(cx).is_writing(),
             |cx| {
@@ -1037,6 +1053,7 @@ pub fn delete_goal(
         ask.await?;
         let task = when_free(
             &context,
+            "Couldn't delete the goal",
             cx,
             |cx| !goals.read(cx).is_writing(),
             |cx| Ok(goals.update(cx, |m, cx| m.delete(id, cx))),
@@ -1162,6 +1179,7 @@ pub fn never_recommend(
         ask.await?;
         let task = when_free(
             &context,
+            "Couldn't update your recommendations",
             cx,
             |cx| !vibes.read(cx).is_excluding(vibe_id, book),
             |cx| {

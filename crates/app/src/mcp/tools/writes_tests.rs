@@ -74,6 +74,7 @@ fn workspace_loading(
     cx: &mut TestAppContext,
 ) -> (Workspace, &mut VisualTestContext) {
     shown::take();
+    shown::failures();
     let session = SessionScope::for_tests(client, None);
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -141,6 +142,17 @@ fn start(tool: &str, args: Value, deadline: Option<Instant>, cx: &mut VisualTest
 
 /// Starts `tool` as Claude Code, without letting it run yet.
 fn begin(tool: &str, args: Value, deadline: Option<Instant>, cx: &mut VisualTestContext) -> Slot {
+    begin_ending(tool, args, deadline, Arc::default(), cx)
+}
+
+/// [`begin`], the call ending when `cancelled` is set.
+fn begin_ending(
+    tool: &str,
+    args: Value,
+    deadline: Option<Instant>,
+    cancelled: Arc<AtomicBool>,
+    cx: &mut VisualTestContext,
+) -> Slot {
     let handler = HANDLERS
         .iter()
         .find(|(name, _)| *name == tool)
@@ -151,7 +163,7 @@ fn begin(tool: &str, args: Value, deadline: Option<Instant>, cx: &mut VisualTest
             name: "claude-code".into(),
             version: None,
         },
-        Arc::new(AtomicBool::new(false)),
+        cancelled,
         catalogue::tool(tool).unwrap(),
     );
     if let Some(deadline) = deadline {
@@ -1432,4 +1444,52 @@ fn nothing_is_sent_once_the_call_ended(cx: &mut TestAppContext) {
     settle(cx);
     assert!(entry(DUNE, &ws, cx).is_some(), "nothing was sent");
     assert!(shown::take().is_empty(), "nothing to announce");
+    // The reader said yes: they are told nothing changed.
+    assert_eq!(
+        shown::failures(),
+        [(
+            "Claude Code wants to remove “Dune” from your library".to_owned(),
+            super::ENDED_AFTER_YES.to_owned()
+        )]
+    );
+}
+
+/// A write sent before its call ended that then fails is said in the
+/// window, naming the assistant: nobody can tell the assistant any more.
+#[gpui_kit::test]
+fn a_write_that_fails_after_its_call_ended_says_so(cx: &mut TestAppContext) {
+    // Every request takes a while; writes fail.
+    let faults = hardcover_core::demo::Faults::parse("latency=150ms,500,writes").unwrap();
+    let (ws, cx) = workspace_with(hardcover_core::demo::client_with(&faults), cx);
+    let before = entry(HAIL_MARY, &ws, cx).unwrap().rating;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let slot = begin_ending(
+        "set_rating",
+        json!({ "book_id": HAIL_MARY, "rating": 2 }),
+        None,
+        cancelled.clone(),
+        cx,
+    );
+    // The call ends while the write is on its way.
+    let ending = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        cancelled.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let e = reply(&slot, cx).expect_err("the write failed");
+    ending.join().unwrap();
+    assert_eq!(entry(HAIL_MARY, &ws, cx).unwrap().rating, before);
+    let failures = shown::failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].0, "Claude Code couldn't save the rating");
+    assert_eq!(failures[0].1, e.message);
+    assert!(shown::take().is_empty(), "nothing to announce");
+
+    // A failure within the call is the call's error only.
+    let (_, message) = error(
+        "set_rating",
+        json!({ "book_id": HAIL_MARY, "rating": 2 }),
+        cx,
+    );
+    assert!(!message.is_empty());
+    assert!(shown::failures().is_empty(), "the assistant is told");
 }

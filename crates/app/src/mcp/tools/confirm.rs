@@ -82,7 +82,8 @@ struct Waiting {
     prepare: Prepare,
     cancelled: Arc<AtomicBool>,
     deadline: Instant,
-    answer: async_channel::Sender<Result<(), CallError>>,
+    /// The title the reader said yes to, or why there is no yes.
+    answer: async_channel::Sender<Result<String, CallError>>,
 }
 
 impl Waiting {
@@ -91,7 +92,7 @@ impl Waiting {
         self.cancelled.load(Ordering::Acquire) || self.answer.is_closed()
     }
 
-    fn send(&self, answer: Result<(), CallError>) {
+    fn send(&self, answer: Result<String, CallError>) {
         let _ = self.answer.try_send(answer);
     }
 }
@@ -105,8 +106,8 @@ struct Questions {
 impl Global for Questions {}
 
 /// Asks the reader `prepare`'s question for `who`, when its turn comes:
-/// `Ok` once they confirm; [`DECLINED`] or [`UNANSWERED`] otherwise, or
-/// `prepare`'s own error.
+/// `Ok` once they confirm, noting the question in the call's `agreed`;
+/// [`DECLINED`] or [`UNANSWERED`] otherwise, or `prepare`'s own error.
 pub fn ask<F>(
     who: String,
     context: &CallContext,
@@ -129,10 +130,14 @@ where
         questions.serving = true;
         cx.spawn(async move |cx| serve(cx).await).detach();
     }
+    let agreed = context.agreed.clone();
     async move {
-        rx.recv()
+        let title = rx
+            .recv()
             .await
-            .unwrap_or_else(|_| Err(CallError::new(ErrorKind::Timeout, UNANSWERED)))
+            .unwrap_or_else(|_| Err(CallError::new(ErrorKind::Timeout, UNANSWERED)))?;
+        *agreed.borrow_mut() = Some(title);
+        Ok(())
     }
 }
 
@@ -201,10 +206,11 @@ async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
     // Set once the call no longer waits: the question then says so, and its
     // one button only closes it.
     let ended = Rc::new(Cell::new(false));
+    let title = question.asked_by(&who);
     let opened = cx.update(|cx| {
         raise_window(cx);
         window.update(cx, |_, window, cx| {
-            let title = question.asked_by(&who);
+            let title = title.clone();
             let (confirmed, ended, question) = (confirmed.clone(), ended.clone(), question.clone());
             open_alert_dialog_closable(window, cx, move |alert, _, _| {
                 let alert = alert.title(title.clone());
@@ -251,8 +257,10 @@ async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
     };
     loop {
         executor.timer(POLL).await;
+        // A yes counts even as the call ends: the write after it finds
+        // the call ended, and says so in the window (`CallContext::ended`).
         if confirmed.load(Ordering::Acquire) {
-            return send(Ok(()));
+            return send(Ok(title));
         }
         // The question is the oldest dialog open (it opens only when none
         // is, and a dialog under another can't be closed), so with none
