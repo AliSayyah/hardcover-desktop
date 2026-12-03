@@ -440,10 +440,14 @@ pub(super) fn tools() -> Vec<Tool> {
             name: "remove_from_list",
             title: "Take a book off a list",
             description: "Takes a book off one of the reader's lists (every edition of it \
-                there). For the Owned list, use set_owned.",
+                there). The reader can undo it from the app's notification; when that couldn't \
+                put it back as it was (several editions there, or its place on a ranked list \
+                not known), they are asked in Hardcover Desktop's window first, and if they \
+                decline, nothing changes and the call fails saying so. For the Owned list, use \
+                set_owned.",
             input_schema: list_book_input,
             output_schema: list_output(true),
-            annotations: write(false, true),
+            annotations: write(true, true),
             scopes: &[READ_LISTS, WRITE_LISTS, READ_CATALOG],
             timeout: WRITE_TIMEOUT,
             validate: |a| ListBookArgs::parse(a).map(|_| ()),
@@ -495,10 +499,10 @@ pub(super) fn tools() -> Vec<Tool> {
             title: "Mark a book owned",
             description: "Puts a book in the library on the reader's Owned list (`owned`: true, \
                 as the entry's edition, which needs one) or takes every edition of it off \
-                (false). Hardcover shows adding one in the reader's activity, so the reader is \
-                asked in Hardcover Desktop's window first, as they are when taking off more \
-                than the entry's own edition; if they decline, nothing changes and the call \
-                fails saying so.",
+                (false). Hardcover shows adding one in the reader's activity, and taking one off \
+                can't be undone without showing it again, so the reader is asked in Hardcover \
+                Desktop's window first either way; if they decline, nothing changes and the \
+                call fails saying so.",
             input_schema: input(
                 json!({ "book_id": id_schema(), "owned": boolean() }),
                 &["book_id", "owned"],
@@ -507,7 +511,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 json!({ "book_id": integer(), "owned": boolean(), "changed": changed() }),
                 &["book_id", "owned", "changed"],
             ),
-            annotations: write(false, true),
+            annotations: write(true, true),
             // Adding needs write:library, taking off write:lists: checked by
             // direction.
             scopes: &[READ_LIBRARY, READ_LISTS],

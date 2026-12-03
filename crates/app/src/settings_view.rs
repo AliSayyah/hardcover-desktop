@@ -61,7 +61,8 @@ const LABEL: &str = "Let AI assistants use your library";
 
 /// What turning AI assistants on allows and shares.
 const PRIVACY: &str = "Assistants can read and change your library, notes and reviews, and ask \
-    here before removing or deleting anything. What they read goes to their model provider.";
+    here before removing or deleting anything you couldn't undo. What they read goes to their \
+    model provider.";
 
 /// Puts `text` on the clipboard and says so.
 fn copy(text: &str, said: &'static str, window: &mut Window, cx: &mut gpui_kit::App) {

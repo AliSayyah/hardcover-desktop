@@ -494,6 +494,7 @@ fn list_book(list: i64, row: &ListRow) -> Value {
         "list_id": list,
         "book_id": row.book,
         "edition_id": row.edition,
+        "position": row.position,
     })
 }
 

@@ -1849,6 +1849,7 @@ impl Client {
                 list_id: list,
                 book_id: book,
                 edition_id: edition,
+                position,
             }),
             (None, None) => Err(Error::Api(format!(
                 "could not add book {book} to list {list}"

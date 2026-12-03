@@ -499,6 +499,7 @@ fn memberships(state: &State) -> Vec<(i64, Value)> {
                         "list_id": l.id,
                         "book_id": r.book,
                         "edition_id": r.edition,
+                        "position": r.position,
                     }),
                 )
             })

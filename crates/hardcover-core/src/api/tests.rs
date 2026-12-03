@@ -2392,6 +2392,7 @@ fn memberships_stop_after_six_requests_and_say_so() {
             list_id: ListId::new(40),
             book_id: BookId::new(1003),
             edition_id: Some(EditionId::new(5003)),
+            position: None,
         }]
     );
 }

@@ -18,7 +18,8 @@ use hardcover_core::mcp::catalogue::{
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
 use hardcover_core::{
-    BookId, EditionId, Goal, GoalId, ListDraft, ListId, NewGoal, SeriesId, UserList, VibeKind,
+    BookId, EditionId, Goal, GoalId, ListDraft, ListId, ListMembership, NewGoal, SeriesId,
+    UserList, VibeKind,
 };
 use serde_json::{Map, Value, json};
 
@@ -436,7 +437,8 @@ pub fn remove_from_list(
 }
 
 /// Puts a book on a list (`add`) or takes it off; Undo does the other, as
-/// the Lists menu does, while it is still so.
+/// the Lists menu does, while it is still so. Taking it off asks first
+/// when Undo couldn't put it back as it was ([`list_removal`]).
 fn list_book_write(
     add: bool,
     name: &str,
@@ -451,12 +453,9 @@ fn list_book_write(
     finishing(cx, async move |cx| {
         let list = list_of(&lists, id, &context, cx).await?;
         not_owned_list(&list)?;
-        let title = quoted(&book_title(book, context.deadline, cx).await?);
-        let rows: Vec<_> = rows_of(&lists, book, &context, cx)
-            .await?
-            .into_iter()
-            .filter(|r| r.list_id == id)
-            .collect();
+        let book_title = book_title(book, context.deadline, cx).await?;
+        let title = quoted(&book_title);
+        let rows = rows_on(&rows_of(&lists, book, &context, cx).await?, id);
         let name = quoted(&list.name);
         if rows.is_empty() != add {
             let said = if add {
@@ -466,6 +465,41 @@ fn list_book_write(
             };
             return Ok(list_answer(&list, Some((book, !add)), false, said));
         }
+        // Taking off: worked out again when the question shows and as the
+        // change goes out, so exactly the rows the reader agreed to go.
+        let removal_now = {
+            let (lists, book_title) = (lists.clone(), book_title.clone());
+            Rc::new(move |cx: &App| list_removal(&lists, id, book, &book_title, cx))
+        };
+        let agreed = if add {
+            None
+        } else {
+            let removal = cx.update(|cx| removal_now(cx))?;
+            if removal.question.is_some() {
+                let shown: Rc<RefCell<Option<ListRemoval>>> = Rc::default();
+                let ask = {
+                    let (shown, removal_now) = (shown.clone(), removal_now.clone());
+                    cx.update(|cx| {
+                        confirm::ask(
+                            who.clone(),
+                            &context,
+                            move |cx| {
+                                let now = removal_now(cx)?;
+                                let question =
+                                    now.question.clone().ok_or_else(changed_meanwhile)?;
+                                *shown.borrow_mut() = Some(now);
+                                Ok(question)
+                            },
+                            cx,
+                        )
+                    })
+                };
+                ask.await?;
+                Some(shown.take().ok_or_else(changed_meanwhile)?)
+            } else {
+                Some(removal)
+            }
+        };
         let task = when_free(
             &context,
             if add {
@@ -475,39 +509,40 @@ fn list_book_write(
             },
             cx,
             |cx| !lists.read(cx).is_busy(book),
-            |cx| {
-                Ok({
-                    lists.update(cx, |m, cx| {
-                        if add {
-                            m.add(id, book, None, None, cx)
-                        } else {
-                            m.remove(id, book, cx)
-                        }
-                    })
-                })
+            |cx| match &agreed {
+                None => Ok(lists.update(cx, |m, cx| m.add(id, book, None, None, cx))),
+                Some(agreed) => {
+                    if removal_now(cx)?.rows != agreed.rows {
+                        return Err(changed_meanwhile());
+                    }
+                    let ids = agreed.rows.iter().map(|r| r.id).collect();
+                    Ok(lists.update(cx, |m, cx| m.remove_rows(id, book, ids, cx)))
+                }
             },
         );
         task.await?;
-        // Back as it was: the same edition; on a ranked list its place is
-        // unknown here, so only an unranked one gets Undo.
-        let edition = rows.first().and_then(|r| r.edition_id);
-        let exact = add || (!list.ranked && rows.len() == 1);
-        let undo = exact.then(|| {
-            let lists = lists.clone();
-            Box::new(move |window: &mut gpui_kit::Window, cx: &mut App| {
-                if lists.read(cx).is_on(id, book) != Some(add) {
-                    return;
-                }
-                let task = lists.update(cx, |m, cx| {
-                    if add {
-                        m.remove(id, book, cx)
-                    } else {
-                        m.add(id, book, edition, None, cx)
-                    }
-                });
-                notify_failure(task, "Couldn't change the list", window, cx);
-            }) as Undo
-        });
+        // Back as it was: a book put on, taken off; a book taken off with no
+        // question, put back as the same edition, at its place on a ranked
+        // list.
+        let undo = match &agreed {
+            Some(removal) if removal.question.is_some() => None,
+            _ => {
+                let lists = lists.clone();
+                let row = agreed.as_ref().and_then(|r| r.rows.first().copied());
+                Some(
+                    Box::new(move |window: &mut gpui_kit::Window, cx: &mut App| {
+                        if lists.read(cx).is_on(id, book) != Some(add) {
+                            return;
+                        }
+                        let task = lists.update(cx, |m, cx| match row {
+                            None => m.remove(id, book, cx),
+                            Some(row) => m.add(id, book, row.edition_id, row.position, cx),
+                        });
+                        notify_failure(task, "Couldn't change the list", window, cx);
+                    }) as Undo,
+                )
+            }
+        };
         let said = if add {
             format!("added {title} to {name}")
         } else {
@@ -523,6 +558,71 @@ fn list_book_write(
             )
         }))
     })
+}
+
+/// `rows`' rows on list `list`.
+fn rows_on(rows: &[ListMembership], list: ListId) -> Vec<ListMembership> {
+    rows.iter().filter(|r| r.list_id == list).copied().collect()
+}
+
+/// What taking a book off a list does, as things are now.
+#[derive(Debug, Clone, PartialEq)]
+struct ListRemoval {
+    /// The book's rows on the list: every one comes off.
+    rows: Vec<ListMembership>,
+    /// What the reader is asked first, when Undo couldn't put it back as it
+    /// was: several editions, or a ranked list's place not known.
+    question: Option<Question>,
+}
+
+/// What taking `book` off list `list` would do now, or why it can't be told
+/// (the book left the list meanwhile, or this run's rows aren't known).
+fn list_removal(
+    lists: &Entity<ListsModel>,
+    list: ListId,
+    book: BookId,
+    title: &str,
+    cx: &App,
+) -> Result<ListRemoval, CallError> {
+    let model = lists.read(cx);
+    let on = model.list(list).ok_or_else(changed_meanwhile)?;
+    let rows = rows_on(
+        &model.rows_this_run(book).ok_or_else(changed_meanwhile)?,
+        list,
+    );
+    let question = match rows.as_slice() {
+        [] => return Err(changed_meanwhile()),
+        [row] if !on.ranked || row.position.is_some() => None,
+        rows => {
+            let (title, description) = remove_from_list_question(title, &on.name, rows.len());
+            Some(Question {
+                title,
+                description: description.to_owned(),
+                ok: "Remove",
+                danger: true,
+            })
+        }
+    };
+    Ok(ListRemoval { rows, question })
+}
+
+/// The question before taking `count` rows of `title` off list `list` that
+/// Undo couldn't put back as they were.
+fn remove_from_list_question(title: &str, list: &str, count: usize) -> (String, &'static str) {
+    if count == 1 {
+        (
+            format!("Remove “{title}” from “{list}”?"),
+            "Putting it back wouldn't keep its place on the ranked list.",
+        )
+    } else {
+        (
+            format!(
+                "Remove {} editions of “{title}” from “{list}”?",
+                crate::format::count_text(count)
+            ),
+            "Every edition of the book on the list comes off.",
+        )
+    }
 }
 
 pub fn create_list(
@@ -833,14 +933,23 @@ fn owned_plan(
             danger: false,
         })
     } else {
-        editions_beyond_own(&rows, edition.map(|e| e.id)).map(|count| {
-            let (heading, description) = remove_owned_copy(title, count);
-            Question {
-                title: heading.to_string(),
-                description: description.to_owned(),
-                ok: "Remove",
-                danger: true,
+        // Taking off the entry's own edition asks too, unlike the switch:
+        // there is no Undo, since putting it back is announced again.
+        let (heading, description) = match editions_beyond_own(&rows, edition.map(|e| e.id)) {
+            Some(count) => {
+                let (heading, description) = remove_owned_copy(title, count);
+                (heading.to_string(), description)
             }
+            None => (
+                format!("Remove {} from your Owned list?", quoted(title)),
+                "Putting it back adds it to your activity again, which others may see.",
+            ),
+        };
+        Some(Question {
+            title: heading,
+            description: description.to_owned(),
+            ok: "Remove",
+            danger: true,
         })
     };
     Ok(Some(OwnedChange {

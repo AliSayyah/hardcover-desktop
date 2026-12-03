@@ -802,6 +802,22 @@ fn marking_a_book_owned_asks_first(cx: &mut TestAppContext) {
         .read_with(cx, |m, _| m.owned_rows(BookId::new(book)));
     assert!(rows.is_some_and(|r| !r.is_empty()));
 
+    // Taking the entry's own edition off asks too: putting it back would be
+    // announced again, so there is no Undo.
+    let slot = start(
+        "set_owned",
+        json!({ "book_id": book, "owned": false }),
+        None,
+        cx,
+    );
+    decline(cx);
+    let e = reply(&slot, cx).expect_err("declined");
+    assert_eq!(e.kind, ErrorKind::Declined);
+    let rows = ws
+        .lists
+        .read_with(cx, |m, _| m.owned_rows(BookId::new(book)));
+    assert!(rows.is_some_and(|r| !r.is_empty()), "still owned");
+
     // Dune's owned edition isn't its entry's (it has none): taking it off
     // asks, as the Owned switch does.
     let slot = start(
@@ -995,16 +1011,90 @@ fn a_follow_and_a_ranked_list_change(cx: &mut TestAppContext) {
     assert!(ws.follows.read_with(cx, |m, _| m.is_followed(followed)));
     shown::take();
 
-    // Hail Mary off the ranked list: its place can't be put back, so no
-    // Undo.
+    // Hail Mary off the ranked list: Undo puts it back at its place.
+    let ranked = ListId::new(602);
+    let row = |cx: &mut VisualTestContext| {
+        ws.lists.read_with(cx, |m, _| {
+            m.rows_for(BookId::new(HAIL_MARY))
+                .unwrap()
+                .into_iter()
+                .find(|r| r.list_id == ranked)
+        })
+    };
+    ws.lists
+        .update(cx, |m, cx| m.ensure_book(BookId::new(HAIL_MARY), cx));
+    settle(cx);
+    let before = row(cx).expect("on the ranked list");
+    assert!(before.position.is_some(), "a ranked list's place is known");
     let out = answer(
         "remove_from_list",
         json!({ "list_id": 602, "book_id": HAIL_MARY }),
         cx,
     );
+    assert!(!dialog_open(cx), "Undo can put it back: no question");
     assert_eq!(out.structured["on_list"], false);
     assert_eq!(out.structured["changed"], true);
-    assert!(shown::take().pop().unwrap().1.is_none());
+    assert!(row(cx).is_none());
+    let (text, undo) = shown::take().pop().unwrap();
+    assert!(text.starts_with("Claude Code took"), "{text}");
+    let undo = undo.expect("Undo").borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    let after = row(cx).expect("back on the ranked list");
+    assert_eq!(after.position, before.position, "at its place");
+    assert_eq!(after.edition_id, before.edition_id, "as the same edition");
+}
+
+/// A book on a list as several editions can't be put back as it was: taking
+/// it off asks first, and has no Undo.
+#[gpui_kit::test]
+fn several_editions_off_a_list_ask_first(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let list = ListId::new(BOOK_CLUB);
+    let on_list = |cx: &mut VisualTestContext| {
+        ws.lists.read_with(cx, |m, _| {
+            m.rows_for(BookId::new(DUNE))
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.list_id == list)
+                .count()
+        })
+    };
+    shown::take();
+    ws.lists
+        .update(cx, |m, cx| m.ensure_book(BookId::new(DUNE), cx));
+    settle(cx);
+    for edition in [1, 2] {
+        ws.lists.update(cx, |m, cx| {
+            m.add(
+                list,
+                BookId::new(DUNE),
+                Some(hardcover_core::EditionId::new(edition)),
+                None,
+                cx,
+            )
+            .detach();
+        });
+        settle(cx);
+    }
+    let editions = on_list(cx);
+    assert!(editions >= 2, "{editions}");
+    let args = json!({ "list_id": BOOK_CLUB, "book_id": DUNE });
+
+    let slot = start("remove_from_list", args.clone(), None, cx);
+    decline(cx);
+    let e = reply(&slot, cx).expect_err("declined");
+    assert_eq!(e.kind, ErrorKind::Declined);
+    assert_eq!(on_list(cx), editions, "nothing changed");
+
+    let slot = start("remove_from_list", args, None, cx);
+    accept(cx);
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["changed"], true);
+    assert_eq!(on_list(cx), 0, "every edition came off");
+    let (text, undo) = shown::take().pop().unwrap();
+    assert_eq!(text, "Claude Code took “Dune” off “Book club picks”");
+    assert!(undo.is_none(), "asked instead");
 }
 
 /// A rating resends the status the book has when the rating goes out, not

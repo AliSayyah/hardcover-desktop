@@ -1208,6 +1208,8 @@ pub(crate) struct RawListMembership {
     pub list_id: i64,
     pub book_id: i64,
     pub edition_id: Option<i64>,
+    #[serde(default)]
+    pub position: Option<i32>,
 }
 
 impl RawListMembership {
@@ -1217,6 +1219,7 @@ impl RawListMembership {
             list_id: ListId::new(self.list_id),
             book_id: BookId::new(self.book_id),
             edition_id: self.edition_id.map(EditionId::new),
+            position: self.position,
         }
     }
 }

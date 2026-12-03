@@ -351,6 +351,7 @@ mod tests {
             list_id: hardcover_core::ListId::new(1),
             book_id: BookId::new(7),
             edition_id: edition.map(EditionId::new),
+            position: None,
         }
     }
 

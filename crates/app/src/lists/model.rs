@@ -997,6 +997,7 @@ mod tests {
             list_id: ListId::new(list),
             book_id: BookId::new(book),
             edition_id: None,
+            position: None,
         }
     }
 

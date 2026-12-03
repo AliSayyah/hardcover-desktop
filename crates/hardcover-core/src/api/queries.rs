@@ -504,7 +504,7 @@ pub(crate) const LIST_MEMBERSHIPS: &str =
     where: {list: {user_id: {_eq: $userId}}, id: {_gt: $afterId}}
     order_by: {id: asc}
     limit: $limit
-  ) { id list_id book_id edition_id }
+  ) { id list_id book_id edition_id position }
 }
 ";
 
@@ -515,7 +515,7 @@ pub(crate) const BOOK_LIST_MEMBERSHIPS: &str =
     where: {book_id: {_eq: $bookId}, list: {user_id: {_eq: $userId}}}
     order_by: {id: asc}
     limit: $limit
-  ) { id list_id book_id edition_id }
+  ) { id list_id book_id edition_id position }
 }
 ";
 
@@ -560,7 +560,7 @@ pub(crate) const DELETE_LIST: &str = "mutation DeleteList($id: Int!) {
 ";
 
 pub(crate) const INSERT_LIST_BOOK: &str = "mutation InsertListBook($object: ListBookInput!) {
-  insert_list_book(object: $object) { id list_book { id list_id book_id edition_id } }
+  insert_list_book(object: $object) { id list_book { id list_id book_id edition_id position } }
 }
 ";
 
