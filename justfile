@@ -30,6 +30,16 @@ demo theme="":
 demo-faults faults theme="":
     if [[ -n "$2" ]]; then export HARDCOVER_THEME="$2"; fi; HARDCOVER_DEMO_FAULTS="$1" cargo run -p {{ app }} --features demo
 
+# Demo build answering AI assistants (its switch is on); in another terminal, `just mcp-demo-server` is the server an assistant starts
+[group('run')]
+mcp-demo theme="":
+    if [[ -n "$1" ]]; then export HARDCOVER_THEME="$1"; fi; echo "Assistants: cargo run -p {{ app }} --features demo -- mcp" >&2; cargo run -p {{ app }} --features demo
+
+# The demo build's MCP server on stdin and stdout, which talks to a running `just mcp-demo`, e.g. `{ cat session.jsonl; sleep 5; } | just mcp-demo-server`
+[group('run')]
+mcp-demo-server:
+    cargo run -q -p {{ app }} --features demo -- mcp
+
 # The shared components' gallery (demo build). Theme: light, dark, paper, graphite, hardcover or e.g. hardcover-light (default: Settings)
 [group('run')]
 gallery theme="":

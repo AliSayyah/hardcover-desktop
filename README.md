@@ -126,9 +126,21 @@ Every download, the installer included, has a `.minisig` signature next to it on
 minisign -Vm <file> -P RWQmH1HvOAVP+8piXBk3ZC+nqzBVFZFcynEg8NUsgQDCSYYAkrSkPRXW
 ```
 
+## Use with AI assistants
+
+AI assistants that speak [MCP](https://modelcontextprotocol.io) (Claude Code, Claude Desktop, Cursor and others) can read your library through the app. Turn on **Settings → AI assistants**; it is off until you do. The section shows the command for your install and copies it for Claude Code, which looks like this:
+
+```sh
+claude mcp add hardcover -- ~/.local/bin/hardcover-desktop mcp
+```
+
+For other assistants, **Copy JSON** gives the `mcpServers` block their settings take.
+
+The assistant starts `hardcover-desktop mcp`, which asks the running app, so the app must be open; it never signs in on its own. It can list and search your library, read one book in full (your reads, private notes and review), search Hardcover, read a book's details, and open a book, series, author or list in the app's window. It can't change anything yet. What it reads goes to the assistant's model provider, so turn this on only for assistants you trust with your notes and reviews.
+
 ## Your data
 
-The app talks to Hardcover's API, and to GitHub to check for updates. It stores the following on your computer:
+The app talks to Hardcover's API, and to GitHub to check for updates. With AI assistants turned on, it also answers them on a socket in `~/.local/share/hardcover-desktop/`, open to your user only. It stores the following on your computer:
 
 | What | Where |
 | --- | --- |
