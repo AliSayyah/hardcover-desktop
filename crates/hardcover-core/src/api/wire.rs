@@ -843,6 +843,9 @@ pub(crate) struct RawUserBook {
     pub updated_at: Option<String>,
     pub privacy_setting_id: Option<i64>,
     pub private_notes: Option<String>,
+    /// Whether the entry has a review; its text isn't part of the sync.
+    #[serde(default)]
+    pub has_review: Option<bool>,
     /// Null when the book doesn't resolve (removed or hidden from the
     /// catalogue): the row is dropped, not the page.
     pub book: Option<RawUserBookBook>,
@@ -894,6 +897,7 @@ impl RawUserBook {
         e.updated_at = self.updated_at.as_deref().and_then(parse_timestamp);
         e.private_notes = self.private_notes.filter(|n| !n.trim().is_empty());
         e.privacy = self.privacy_setting_id.and_then(Privacy::from_id);
+        e.has_review = self.has_review;
         Some(e)
     }
 }

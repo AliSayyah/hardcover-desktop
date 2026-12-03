@@ -740,6 +740,7 @@ fn user_book(entry: &Entry) -> Option<Value> {
         "updated_at": entry.updated_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         "privacy_setting_id": entry.privacy,
         "private_notes": entry.private_notes,
+        "has_review": entry.review.exists(),
         "book": book,
         "edition": entry.edition.and_then(edition_by_id),
         "user_book_reads": reads,

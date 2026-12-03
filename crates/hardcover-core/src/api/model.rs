@@ -726,6 +726,11 @@ pub struct LibraryEntry {
     /// until the next sync.
     #[serde(default)]
     pub book_audio_edition: Option<EditionId>,
+    /// `user_books.has_review`: whether the entry has a review, readable
+    /// here or not. The text isn't synced ([`Review`]). `None` in caches
+    /// written before it was stored, until the next sync.
+    #[serde(default)]
+    pub has_review: Option<bool>,
 }
 
 impl LibraryEntry {
@@ -750,6 +755,7 @@ impl LibraryEntry {
             privacy: None,
             series: Vec::new(),
             book_audio_edition: None,
+            has_review: None,
         }
     }
 

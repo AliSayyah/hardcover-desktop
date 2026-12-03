@@ -381,6 +381,16 @@ fn the_reader_has_reviewed_a_few_books() {
     let reviewed = CATALOGUE.library.iter().filter(|e| e.review.is_some());
     assert_eq!(reviewed.count(), 2);
     assert!(!client.review(UserBookId::new(501)).unwrap().exists());
+    // The sync says which entries have one, without their text.
+    let library = client.library(client.me().unwrap().id).unwrap().entries;
+    let has_review = |id: i64| {
+        library
+            .iter()
+            .find(|e| e.user_book_id == UserBookId::new(id))
+            .and_then(|e| e.has_review)
+    };
+    assert_eq!(has_review(521), Some(true));
+    assert_eq!(has_review(501), Some(false));
 }
 
 // ----- writes -----
