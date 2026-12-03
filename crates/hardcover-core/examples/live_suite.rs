@@ -664,14 +664,16 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                         "the status stays",
                     )?;
                 }
-                let read = c.review(id)?;
-                ensure(read.has_review, "it reads back")?;
-                ensure(
-                    read.plain
+                settle(|| {
+                    let r = c.review(id)?;
+                    let plain = r
+                        .plain
                         .as_deref()
-                        .is_some_and(|t| t.contains("weekly API check")),
-                    "with its plain text (review_raw)",
-                )?;
+                        .is_some_and(|t| t.contains("weekly API check"));
+                    Ok((r.has_review && plain).then_some(()).ok_or_else(|| {
+                        format!("it reads back, with its plain text (review_raw): {r:?}")
+                    }))
+                })?;
                 c.delete_review(id, ReadingStatus::CurrentlyReading)?;
                 settle(|| {
                     let r = c.review(id)?;
