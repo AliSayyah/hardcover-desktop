@@ -384,6 +384,10 @@ fn entry_output() -> Value {
                 "description": "False when the book already was as asked: nothing was sent.",
             }),
             "entry": entry_schema(),
+            "warning": json!({
+                "type": "string",
+                "description": "Present when the change was made only in part: what didn't happen, and why.",
+            }),
         }),
         &["book_id", "changed", "entry"],
     )
@@ -568,7 +572,8 @@ pub(super) fn tools() -> Vec<Tool> {
             description: "Sets which edition of a book in the library the reader has (an \
                 `edition_id` of that book, from book's editions). The open read moves to it at \
                 the same percentage, so progress is counted in its unit: pages, or time for an \
-                audiobook.",
+                audiobook. If the read can't be moved, the edition still changes and the answer \
+                has a `warning` saying so.",
             input_schema: input(
                 json!({
                     "book_id": id_schema(),

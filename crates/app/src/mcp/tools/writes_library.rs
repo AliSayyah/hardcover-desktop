@@ -999,16 +999,35 @@ pub fn set_edition(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
             Some(format) => format!("changed the edition of {title} to {format}"),
             None => format!("changed the edition of {title}"),
         };
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
-        if let Some(error) = change.read_left_behind {
-            let why = cx.update(|cx| session.error_message(&error, Some(WRITE_LIBRARY), cx));
-            return Err(CallError::failed(format!(
-                "The edition changed, but the current read still counts progress against the \
-                 old edition. {why}"
-            )));
-        }
-        Ok(entry_answer(&written, true, format!("Done: {said}.")))
+        let why = change
+            .read_left_behind
+            .map(|error| cx.update(|cx| session.error_message(&error, Some(WRITE_LIBRARY), cx)));
+        let (announced, output) = edition_answer(&written, &said, why);
+        cx.update(|cx| announce(format!("{who} {announced}"), None, cx));
+        Ok(output)
     })
+}
+
+/// The read left on the old edition, as the book page says it.
+const READ_LEFT_BEHIND: &str = "Your current read still counts progress against the old edition.";
+
+/// What `set_edition` announces and answers once the edition changed (`said`):
+/// when the open read couldn't move with it (`left_behind`, why), the
+/// announcement says so and the answer carries it as a `warning`.
+fn edition_answer(
+    written: &LibraryEntry,
+    said: &str,
+    left_behind: Option<String>,
+) -> (String, ToolOutput) {
+    let Some(why) = left_behind else {
+        let output = entry_answer(written, true, format!("Done: {said}."));
+        return (said.to_owned(), output);
+    };
+    let warning = format!("{READ_LEFT_BEHIND} {why}");
+    let mut output = entry_answer(written, true, format!("Done in part: {said}. {warning}"));
+    output.structured["warning"] = json!(warning);
+    let announced = format!("{said}, but your current read stayed on the old edition");
+    (announced, output)
 }
 
 // ----- remove_from_library -----
@@ -1057,6 +1076,41 @@ type Map = serde_json::Map<String, Value>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hardcover_core::{BookSummary, UserId};
+
+    /// The edition changed but the read didn't follow: announced as done in
+    /// part, and answered with the warning rather than as a failure.
+    #[test]
+    fn an_edition_change_that_leaves_the_read_behind_is_done_in_part() {
+        let book = BookSummary::new(BookId::new(1), "Dune");
+        let entry = LibraryEntry::new(
+            UserBookId::new(1),
+            UserId::new(1),
+            book,
+            ReadingStatus::CurrentlyReading,
+        );
+        let said = "changed the edition of “Dune” to Audiobook";
+        let (announced, output) = edition_answer(&entry, said, None);
+        assert_eq!(announced, said);
+        assert!(output.structured.get("warning").is_none());
+        assert!(output.text.starts_with("Done: changed the edition"));
+
+        let why = "Check your connection, then try again.".to_owned();
+        let (announced, output) = edition_answer(&entry, said, Some(why));
+        assert_eq!(
+            announced,
+            "changed the edition of “Dune” to Audiobook, but your current read stayed on the \
+             old edition"
+        );
+        let warning = output.structured["warning"].as_str().unwrap();
+        assert!(warning.starts_with(READ_LEFT_BEHIND), "{warning}");
+        assert!(output.text.starts_with("Done in part:"), "{}", output.text);
+        assert_eq!(output.structured["changed"], true);
+        let schema = &hardcover_core::mcp::catalogue::tool("set_edition")
+            .unwrap()
+            .output_schema;
+        hardcover_core::mcp::catalogue::conforms(schema, &output.structured).unwrap();
+    }
 
     #[test]
     fn undo_is_offered_only_when_no_read_starts_or_ends() {
