@@ -56,9 +56,12 @@ pub fn series(args: Map<String, Value>, context: CallContext, cx: &mut App) -> T
             cx,
         )
         .await?;
-        let followed = reads::follows(context.deadline, cx)
-            .await
-            .map(|ids| ids.contains(&id));
+        // Whether it is followed only adds to the answer: not worth the
+        // whole call's wait.
+        let by = context
+            .deadline
+            .min(std::time::Instant::now() + reads::FOLLOWS_WAIT);
+        let followed = reads::follows(by, cx).await.map(|ids| ids.contains(&id));
         let shelf = cx.update(|cx| reads::shelves(cx));
         Ok(series_output(&details, followed, shelf))
     })

@@ -164,26 +164,28 @@ where
                     }
                     let (rows, has_more) = (self.rows)(&value);
                     let len = rows.len();
-                    let resource = self.store.read(cx).resource();
-                    // A stale first page being fetched again still answers.
-                    let fetching_more = asked_more && resource.is_loading(&self.key);
-                    if len < offset + size && has_more {
-                        if fetching_more {
+                    let wanted = offset.saturating_add(size);
+                    if len < wanted && has_more {
+                        let resource = self.store.read(cx).resource();
+                        // A page on its way, or a stale first page fetched
+                        // again: wait for it.
+                        if resource.is_loading(&self.key) {
                             return None;
                         }
-                        if let Some(why) = resource.more_error(&self.key) {
+                        // A failure counts only once this call asked: an
+                        // older one is tried again.
+                        if asked_more && let Some(why) = resource.more_error(&self.key) {
                             return Some(Err(CallError::failed(why.to_string())));
                         }
-                        if !asked_more || !resource.is_loading(&self.key) {
-                            asked_more = true;
-                            (self.more)(cx);
-                            if self.store.read(cx).resource().is_loading(&self.key) {
-                                return None;
-                            }
+                        asked_more = true;
+                        (self.more)(cx);
+                        if self.store.read(cx).resource().is_loading(&self.key) {
+                            return None;
                         }
+                        // Nothing went out: what is loaded is the answer.
                     }
                     let start = offset.min(len);
-                    let end = (offset + size).min(len);
+                    let end = wanted.min(len);
                     let next_cursor = (end < len || has_more).then(|| encode_cursor(end));
                     Some(Ok(Page {
                         value,
@@ -221,23 +223,26 @@ pub async fn loaded<M: 'static, T>(
                 if let Some(value) = known(m, cx) {
                     return Some(Ok(value));
                 }
-                match status(m, cx) {
-                    LoadStatus::Loading => return None,
-                    LoadStatus::Failed(why) => {
-                        return Some(Err(CallError::failed(why.to_string())));
+                if status(m, cx) == LoadStatus::Loading {
+                    return None;
+                }
+                // A failure from before this call is tried again first, as
+                // showing the page does: `load` asks with `Demand::Shown`.
+                if !asked {
+                    asked = true;
+                    model.update(cx, |m, cx| load(m, cx));
+                    let m = model.read(cx);
+                    if let Some(value) = known(m, cx) {
+                        return Some(Ok(value));
                     }
-                    LoadStatus::Idle | LoadStatus::Loaded => {}
+                    if status(m, cx) == LoadStatus::Loading {
+                        return None;
+                    }
                 }
-                if asked {
-                    return Some(Err(couldnt_load(what)));
-                }
-                asked = true;
-                model.update(cx, |m, cx| load(m, cx));
-                let m = model.read(cx);
-                match status(m, cx) {
-                    LoadStatus::Loading => None,
-                    _ => Some(known(m, cx).ok_or_else(|| couldnt_load(what))),
-                }
+                Some(Err(match status(model.read(cx), cx) {
+                    LoadStatus::Failed(why) => CallError::failed(why.to_string()),
+                    _ => couldnt_load(what),
+                }))
             },
             &slow(what),
         )
@@ -329,4 +334,34 @@ pub async fn follows(
     )
     .await
     .map_err(|e| e.message)
+}
+
+/// How long a tool waits, at most, for the series the reader follows when
+/// they only add to its answer (Up next, whether a series is followed).
+pub const FOLLOWS_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The library, once it has loaded: at once from the cache or a sync, else
+/// waited for (a first sync still running), until `deadline`. One that
+/// never loaded is synced again first, as "Try again" does.
+pub async fn library(
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Result<Entity<crate::library::model::LibraryModel>, CallError> {
+    use crate::library::model::{LibraryModel, SyncStatus};
+    let model = cx.update(|cx| library_model(cx))?;
+    loaded(
+        &model,
+        deadline,
+        "your library",
+        cx,
+        |m, _| m.is_loaded().then_some(()),
+        |m, _| match (m.load_failure(), m.sync_status()) {
+            (Some(why), _) => LoadStatus::Failed(why.clone()),
+            (None, SyncStatus::Syncing) => LoadStatus::Loading,
+            _ => LoadStatus::Idle,
+        },
+        LibraryModel::sync,
+    )
+    .await?;
+    Ok(model)
 }

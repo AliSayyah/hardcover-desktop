@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use super::reads::{self, loaded};
 use super::shape::{self, put};
-use super::{CallContext, invalid, loaded_library, not_signed_in, ready, session_for, tool};
+use super::{CallContext, invalid, not_signed_in, ready, session_for, tool};
 use crate::dates::today;
 use crate::format::{goal_pace, status_label};
 use crate::goals::model::GoalsModel;
@@ -41,9 +41,6 @@ use crate::upcoming::schedule;
 /// How long `stats` waits for the genres and moods of the books finished,
 /// at most: they are a part of the answer, not worth holding it up for.
 const TAGS_WAIT: Duration = Duration::from_secs(8);
-/// How long `reading_digest` waits for the series the reader follows, at
-/// most, before leaving Up next out.
-const FOLLOWS_WAIT: Duration = Duration::from_secs(10);
 
 /// What `entry`'s row in the digest starts with.
 fn brief(entry: &LibraryEntry) -> Map<String, Value> {
@@ -78,19 +75,18 @@ pub fn reading_digest(
 ) -> Task<CallReply> {
     let started = (|| {
         (tool("reading_digest").validate)(&args).map_err(invalid)?;
-        let session = session_for(tool("reading_digest"), cx)?;
-        let library = loaded_library(cx)?;
-        Ok((session, library))
+        session_for(tool("reading_digest"), cx)
     })();
-    let (session, library) = match started {
-        Ok(started) => started,
+    let session = match started {
+        Ok(session) => session,
         Err(e) => return ready(Err(e)),
     };
     cx.spawn(async move |cx| {
+        let library = reads::library(context.deadline, cx).await?;
         // Up next looks only at the series followed: unknown, it says why
         // rather than suggest nothing.
         let followed = if session.allows(READ_SOCIAL) {
-            let by = context.deadline.min(Instant::now() + FOLLOWS_WAIT);
+            let by = context.deadline.min(Instant::now() + reads::FOLLOWS_WAIT);
             reads::follows(by, cx).await
         } else {
             Err(crate::format::needs_permission(READ_SOCIAL))
@@ -426,24 +422,15 @@ pub fn stats(args: Map<String, Value>, context: CallContext, cx: &mut App) -> Ta
     let started = (|| {
         let period = StatsPeriod::parse(&args).map_err(invalid)?;
         let session = session_for(tool("stats"), cx)?;
-        let library = loaded_library(cx)?;
-        Ok((period, session, library))
+        Ok((period, session))
     })();
-    let (period, session, library) = match started {
+    let (period, session) = match started {
         Ok(started) => started,
         Err(e) => return ready(Err(e)),
     };
-    let today = today();
     let period = match period {
         StatsPeriod::All => Period::All,
         StatsPeriod::Year(year) => Period::Year(year),
-    };
-    let (stats, years) = {
-        let entries = library.read(cx).entries();
-        (
-            reading_stats::compute(entries, today, period),
-            reading_stats::finish_years(entries, today),
-        )
     };
     let tags = if session.allows(READ_CATALOG) {
         ShelfTagsModel::global(cx).ok_or_else(|| "Sign in to Hardcover Desktop first.".to_owned())
@@ -451,6 +438,15 @@ pub fn stats(args: Map<String, Value>, context: CallContext, cx: &mut App) -> Ta
         Err(crate::format::needs_permission(READ_CATALOG))
     };
     cx.spawn(async move |cx| {
+        let library = reads::library(context.deadline, cx).await?;
+        let today = today();
+        let (stats, years) = cx.update(|cx| {
+            let entries = library.read(cx).entries();
+            (
+                reading_stats::compute(entries, today, period),
+                reading_stats::finish_years(entries, today),
+            )
+        });
         let genres = match tags {
             Err(why) => Err(why),
             Ok(model) => {
@@ -884,7 +880,6 @@ pub fn followed_series(
     let started = (|| {
         let query = TrackerQuery::parse(&args).map_err(invalid)?;
         session_for(tool("followed_series"), cx)?;
-        loaded_library(cx)?;
         let model = SeriesModel::global(cx).ok_or_else(not_signed_in)?;
         Ok((query, model))
     })();
@@ -893,6 +888,7 @@ pub fn followed_series(
         Err(e) => return ready(Err(e)),
     };
     cx.spawn(async move |cx| {
+        reads::library(context.deadline, cx).await?;
         loaded(
             &model,
             context.deadline,

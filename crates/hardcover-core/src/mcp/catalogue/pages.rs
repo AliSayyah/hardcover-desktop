@@ -209,7 +209,7 @@ pub(super) fn tools() -> Vec<Tool> {
             &["book_id", "reviews", "note"],
         ),
         annotations: Annotations::read(true),
-        scopes: &[READ_CATALOG, READ_SOCIAL],
+        scopes: &[READ_SOCIAL],
         timeout: READ_TIMEOUT,
         validate: validate_book_page,
     };

@@ -476,6 +476,65 @@ fn a_missing_scope_says_which_permission(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn without_the_catalogue_or_lists_the_tools_say_so(cx: &mut TestAppContext) {
+    workspace_faulty("scope=read:lists,scope=read:catalog", cx);
+    for (tool, args) in [
+        ("lists", json!({})),
+        ("list_books", json!({ "list_id": 601 })),
+        ("series", json!({ "series_id": 80_001 })),
+        ("author", json!({ "author_id": 70_001 })),
+        ("editions", json!({ "book_id": DUNE })),
+        ("trending", json!({})),
+        ("books_by_tag", json!({ "tag": "Dark" })),
+        ("recommendations", json!({})),
+        ("followed_series", json!({})),
+        ("coming_soon", json!({})),
+    ] {
+        let (kind, message) = error(tool, args, cx);
+        assert_eq!(kind, ErrorKind::Failed, "{tool}");
+        assert!(message.contains("permission"), "{tool}: {message}");
+    }
+    // The stats leave out only the genres and moods, and say why.
+    let stats = answer("stats", json!({}), cx);
+    assert!(stats.structured.get("genres").is_none());
+    assert!(
+        stats.structured["genres_unavailable"]
+            .as_str()
+            .unwrap()
+            .contains("permission")
+    );
+}
+
+/// A cursor far past the end, as a confused model might send, answers
+/// with nothing more rather than overflowing.
+#[gpui_kit::test]
+fn a_cursor_past_any_end_answers_with_nothing(cx: &mut TestAppContext) {
+    workspace(cx);
+    let far = catalogue::encode_cursor(usize::MAX);
+    for (tool, args) in [
+        ("list_books", json!({ "list_id": 602, "cursor": far })),
+        (
+            "book_reviews",
+            json!({ "book_id": HAIL_MARY, "cursor": far }),
+        ),
+        ("editions", json!({ "book_id": HAIL_MARY, "cursor": far })),
+        ("vibe_books", json!({ "vibe_id": 501, "cursor": far })),
+        ("books_by_tag", json!({ "tag": "Dark", "cursor": far })),
+    ] {
+        let output = answer(tool, args, cx);
+        let rows = output
+            .structured
+            .as_object()
+            .unwrap()
+            .values()
+            .find_map(Value::as_array)
+            .unwrap();
+        assert!(rows.is_empty(), "{tool}: {:#}", output.structured);
+        assert!(output.structured.get("next_cursor").is_none(), "{tool}");
+    }
+}
+
+#[gpui_kit::test]
 fn signed_out_every_read_tool_says_to_sign_in(cx: &mut TestAppContext) {
     for (tool, args) in [
         ("reading_digest", json!({})),
