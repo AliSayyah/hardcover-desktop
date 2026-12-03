@@ -346,6 +346,22 @@ fn ping_is_gone_from_the_modern_protocol() {
     assert_eq!(reply(&messages, 1)["error"]["code"], -32601);
 }
 
+#[test]
+fn ping_answers_a_request_that_names_an_older_version() {
+    let mut requests = Vec::new();
+    for (id, version) in (1_i64..).zip(LEGACY_VERSIONS) {
+        let mut meta = modern_meta();
+        meta["io.modelcontextprotocol/protocolVersion"] = json!(version);
+        requests.push(json!({
+            "jsonrpc": "2.0", "id": id, "method": "ping", "params": { "_meta": meta },
+        }));
+    }
+    let messages = session(Arc::new(Echo::default()), &requests);
+    for (id, version) in (1_i64..).zip(LEGACY_VERSIONS) {
+        assert_eq!(reply(&messages, id)["result"], json!({}), "{version}");
+    }
+}
+
 // ----- errors -----
 
 #[test]

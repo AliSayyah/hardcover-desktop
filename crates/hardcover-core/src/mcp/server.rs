@@ -352,8 +352,11 @@ fn request(
             call(shared, backend, id, params, era, client)?;
             return Ok(None);
         }
-        // Removed from the modern protocol.
-        "ping" => return Err(RpcError::new(METHOD_NOT_FOUND, "Method not found: ping")),
+        // Removed from the modern protocol; still part of the older ones.
+        "ping" if matches!(era, Era::Stateless(MODERN_VERSION)) => {
+            return Err(RpcError::new(METHOD_NOT_FOUND, "Method not found: ping"));
+        }
+        "ping" => return Ok(Some(json!({}))),
         other => {
             return Err(RpcError::new(
                 METHOD_NOT_FOUND,
