@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::{App, AsyncApp, Entity, Task};
-use hardcover_core::auth::scopes::{READ_LIBRARY, WRITE_LIBRARY};
+use hardcover_core::auth::scopes::{READ_CATALOG, READ_LIBRARY, WRITE_LIBRARY};
 use hardcover_core::mcp::catalogue::{
     EditionArgs, Field, NotesArgs, PastReadArgs, ProgressArgs, ProgressInput, RatingArgs, ReadArgs,
     ReadDatesArgs, ReviewArgs, StatusArgs, book_only,
@@ -962,7 +962,10 @@ async fn edition_of(
     match found {
         None => Err(not_signed_in()),
         Some(Ok(found)) => Ok(found),
-        Some(Err(e)) => Err(cx.update(|cx| CallError::failed(session.error_message(&e, None, cx)))),
+        Some(Err(e)) => {
+            Err(cx
+                .update(|cx| CallError::failed(session.error_message(&e, Some(READ_CATALOG), cx))))
+        }
     }
 }
 

@@ -10,8 +10,8 @@ use super::writes_library::{
 };
 use super::{Tool, fields, input, object, required_id};
 use crate::auth::scopes::{
-    READ_GOALS, READ_LIBRARY, READ_LISTS, READ_SOCIAL, READ_VIBES, WRITE_GOALS, WRITE_LISTS,
-    WRITE_SOCIAL, WRITE_VIBES,
+    READ_CATALOG, READ_GOALS, READ_LIBRARY, READ_LISTS, READ_SOCIAL, READ_VIBES, WRITE_GOALS,
+    WRITE_LISTS, WRITE_SOCIAL, WRITE_VIBES,
 };
 use crate::{BookId, Date, GoalId, GoalMetric, ListId, Privacy, SeriesId, VibeKind};
 
@@ -432,7 +432,7 @@ pub(super) fn tools() -> Vec<Tool> {
             input_schema: list_book_input.clone(),
             output_schema: list_output(true),
             annotations: write(false, true),
-            scopes: &[READ_LISTS, WRITE_LISTS],
+            scopes: &[READ_LISTS, WRITE_LISTS, READ_CATALOG],
             timeout: WRITE_TIMEOUT,
             validate: |a| ListBookArgs::parse(a).map(|_| ()),
         },
@@ -444,7 +444,7 @@ pub(super) fn tools() -> Vec<Tool> {
             input_schema: list_book_input,
             output_schema: list_output(true),
             annotations: write(false, true),
-            scopes: &[READ_LISTS, WRITE_LISTS],
+            scopes: &[READ_LISTS, WRITE_LISTS, READ_CATALOG],
             timeout: WRITE_TIMEOUT,
             validate: |a| ListBookArgs::parse(a).map(|_| ()),
         },
@@ -603,7 +603,7 @@ pub(super) fn tools() -> Vec<Tool> {
                 &["book_id", "vibe", "excluded"],
             ),
             annotations: write(true, true),
-            scopes: &[READ_VIBES, WRITE_VIBES],
+            scopes: &[READ_VIBES, WRITE_VIBES, READ_CATALOG],
             timeout: CONFIRM_TIMEOUT,
             validate: |a| NeverRecommendArgs::parse(a).map(|_| ()),
         },

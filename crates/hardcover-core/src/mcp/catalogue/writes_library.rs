@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::library::{STATUS_NAMES, entry_schema, status_from_name};
 use super::parts::{boolean, integer};
 use super::{Annotations, Tool, fields, input, object, required_id};
-use crate::auth::scopes::{READ_LIBRARY, WRITE_LIBRARY, WRITE_REVIEWS};
+use crate::auth::scopes::{READ_CATALOG, READ_LIBRARY, WRITE_LIBRARY, WRITE_REVIEWS};
 use crate::{BookId, Date, EditionId, Rating, ReadId, ReadingStatus};
 
 /// How long a write may take.
@@ -578,7 +578,7 @@ pub(super) fn tools() -> Vec<Tool> {
             ),
             output_schema: entry_output(),
             annotations: write(false, true),
-            scopes: &[READ_LIBRARY, WRITE_LIBRARY],
+            scopes: &[READ_LIBRARY, WRITE_LIBRARY, READ_CATALOG],
             timeout: WRITE_TIMEOUT,
             validate: |a| EditionArgs::parse(a).map(|_| ()),
         },

@@ -1192,3 +1192,32 @@ fn a_follow_fails_when_the_follows_dont_load(cx: &mut TestAppContext) {
     assert!(shown::take().is_empty());
     assert!(ws.follows.read_with(cx, |m, _| m.followed().is_none()));
 }
+
+/// The tools that read the catalogue (a book's editions, a title not in
+/// the library) need `read:catalog` too.
+#[gpui_kit::test]
+fn catalogue_readers_need_read_catalog(cx: &mut TestAppContext) {
+    let faults = hardcover_core::demo::Faults::parse("scope=read:catalog").unwrap();
+    let (_, cx) = workspace_with(hardcover_core::demo::client_with(&faults), cx);
+    cx.update(|_, cx| {
+        SessionScope::current(cx)
+            .cloned()
+            .unwrap()
+            .set_scopes(faults.granted_scopes(), cx);
+    });
+    for (tool, args) in [
+        ("set_edition", json!({ "book_id": DUNE, "edition_id": 1 })),
+        (
+            "add_to_list",
+            json!({ "list_id": BOOK_CLUB, "book_id": DUNE }),
+        ),
+        (
+            "remove_from_list",
+            json!({ "list_id": BOOK_CLUB, "book_id": DUNE }),
+        ),
+        ("never_recommend", json!({ "book_id": DUNE })),
+    ] {
+        let (_, message) = error(tool, args, cx);
+        assert!(message.contains("permission"), "{tool}: {message}");
+    }
+}
