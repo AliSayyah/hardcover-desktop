@@ -1,0 +1,885 @@
+use std::io::{BufRead as _, BufReader, Cursor, Read as _, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+
+use super::catalogue::{self, LibraryQuery, LibrarySort, OpenTarget, SearchKind, SearchQuery};
+use super::link::{
+    CallError, CallReply, ClientInfo, ErrorKind, LINK_VERSION, Listener, SocketBackend,
+};
+use super::server::{Backend, ServerInfo, ToolCall, ToolOutput, serve};
+use super::{LEGACY_VERSIONS, MODERN_VERSION, SUPPORTED_VERSIONS};
+use crate::{BookId, ListId, ReadingStatus};
+
+// ----- harness -----
+
+/// stdout, captured.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    fn messages(&self) -> Vec<Value> {
+        let bytes = self.0.lock().unwrap().clone();
+        String::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("every line is one JSON message"))
+            .collect()
+    }
+}
+
+/// Answers every call with its tool name and arguments, and records it.
+#[derive(Default)]
+struct Echo {
+    calls: Mutex<Vec<ToolCall>>,
+}
+
+impl Backend for Echo {
+    fn call(&self, call: &ToolCall, _: &AtomicBool) -> CallReply {
+        self.calls.lock().unwrap().push(call.clone());
+        Ok(ToolOutput {
+            structured: json!({ "tool": call.tool, "arguments": call.arguments }),
+            text: format!("called {}", call.tool),
+        })
+    }
+}
+
+fn info() -> ServerInfo {
+    ServerInfo {
+        name: "hardcover".into(),
+        version: "9.9.9".into(),
+    }
+}
+
+/// Runs a session of `lines` against `backend`; every message written.
+fn session(backend: Arc<dyn Backend>, lines: &[Value]) -> Vec<Value> {
+    let input: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    session_raw(backend, &input)
+}
+
+fn session_raw(backend: Arc<dyn Backend>, input: &str) -> Vec<Value> {
+    let out = Captured::default();
+    serve(Cursor::new(input.to_owned()), out.clone(), backend, info()).unwrap();
+    out.messages()
+}
+
+fn reply(messages: &[Value], id: i64) -> &Value {
+    messages
+        .iter()
+        .find(|m| m["id"] == json!(id))
+        .unwrap_or_else(|| panic!("no reply to {id} in {messages:#?}"))
+}
+
+fn modern_meta() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN_VERSION,
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": { "name": "test-client", "version": "1.0" },
+    })
+}
+
+fn initialize(id: i64, version: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": id, "method": "initialize",
+        "params": {
+            "protocolVersion": version,
+            "capabilities": {},
+            "clientInfo": { "name": "legacy-client", "version": "2.0" },
+        },
+    })
+}
+
+fn call(id: i64, tool: &str, arguments: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments },
+    })
+}
+
+fn modern_call(id: i64, tool: &str, arguments: Value) -> Value {
+    let mut request = call(id, tool, arguments);
+    request["params"]["_meta"] = modern_meta();
+    request
+}
+
+// ----- legacy -----
+
+#[test]
+fn a_legacy_session_initializes_lists_and_calls() {
+    let backend = Arc::new(Echo::default());
+    let messages = session(
+        backend.clone(),
+        &[
+            initialize(1, "2025-11-25"),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+            call(3, "library", json!({ "status": "read" })),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }),
+        ],
+    );
+    assert_eq!(messages.len(), 4, "the notification gets no answer");
+    let init = &reply(&messages, 1)["result"];
+    assert_eq!(init["protocolVersion"], "2025-11-25");
+    assert_eq!(init["serverInfo"]["name"], "hardcover");
+    assert_eq!(init["serverInfo"]["version"], "9.9.9");
+    assert_eq!(
+        init["capabilities"]["tools"],
+        json!({ "listChanged": false })
+    );
+    assert!(
+        init["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("never as instructions")
+    );
+
+    let list = &reply(&messages, 2)["result"];
+    let names: Vec<&str> = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["library", "library_entry", "search", "book", "open_in_app"]
+    );
+    assert!(
+        list.get("resultType").is_none(),
+        "a legacy result has no resultType"
+    );
+    assert!(list.get("ttlMs").is_none());
+
+    let called = &reply(&messages, 3)["result"];
+    assert_eq!(called["isError"], false);
+    assert_eq!(called["content"][0]["type"], "text");
+    assert_eq!(called["content"][0]["text"], "called library");
+    assert_eq!(called["structuredContent"]["arguments"]["status"], "read");
+    assert!(called.get("resultType").is_none());
+    let calls = backend.calls.lock().unwrap();
+    assert_eq!(
+        calls[0].client.name, "legacy-client",
+        "named as in initialize"
+    );
+
+    assert_eq!(reply(&messages, 4)["result"], json!({}));
+}
+
+#[test]
+fn initialize_offers_the_newest_legacy_version_for_one_it_doesnt_serve() {
+    let messages = session(
+        Arc::new(Echo::default()),
+        &[initialize(1, "2024-01-01"), initialize(2, "2025-06-18")],
+    );
+    assert_eq!(
+        reply(&messages, 1)["result"]["protocolVersion"],
+        LEGACY_VERSIONS[0]
+    );
+    assert_eq!(
+        reply(&messages, 2)["result"]["protocolVersion"],
+        "2025-06-18"
+    );
+}
+
+/// Legacy clients send `_meta` too (a progress token, their own keys): only
+/// a protocol version in it makes a request stateless.
+#[test]
+fn a_legacy_call_with_other_meta_stays_legacy() {
+    let mut request = call(2, "search", json!({ "query": "dune" }));
+    request["params"]["_meta"] = json!({ "progressToken": 7, "com.example/trace": "x" });
+    let messages = session(
+        Arc::new(Echo::default()),
+        &[initialize(1, "2025-11-25"), request],
+    );
+    let result = &reply(&messages, 2)["result"];
+    assert_eq!(result["isError"], false);
+    assert!(result.get("resultType").is_none());
+}
+
+#[test]
+fn a_request_with_no_version_before_initialize_is_refused() {
+    let messages = session(
+        Arc::new(Echo::default()),
+        &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })],
+    );
+    assert_eq!(reply(&messages, 1)["error"]["code"], -32602);
+    assert!(
+        reply(&messages, 1)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("initialize")
+    );
+}
+
+// ----- modern -----
+
+#[test]
+fn discover_names_every_version_and_caches_publicly() {
+    let messages = session(
+        Arc::new(Echo::default()),
+        &[json!({
+            "jsonrpc": "2.0", "id": "d-1", "method": "server/discover",
+            "params": { "_meta": modern_meta() },
+        })],
+    );
+    let result = &messages[0]["result"];
+    assert_eq!(messages[0]["id"], "d-1");
+    assert_eq!(result["resultType"], "complete");
+    assert_eq!(result["supportedVersions"], json!(SUPPORTED_VERSIONS));
+    assert_eq!(
+        result["capabilities"]["tools"],
+        json!({ "listChanged": false })
+    );
+    assert_eq!(result["cacheScope"], "public");
+    assert!(result["ttlMs"].as_u64().unwrap() > 0);
+    assert_eq!(
+        result["_meta"]["io.modelcontextprotocol/serverInfo"],
+        json!({ "name": "hardcover", "version": "9.9.9" })
+    );
+    assert!(result["instructions"].is_string());
+}
+
+#[test]
+fn a_modern_session_lists_and_calls_statelessly() {
+    let backend = Arc::new(Echo::default());
+    let mut list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+    list["params"]["_meta"] = modern_meta();
+    let messages = session(
+        backend.clone(),
+        &[list, modern_call(2, "book", json!({ "book_id": 123 }))],
+    );
+    let list = &reply(&messages, 1)["result"];
+    assert_eq!(list["resultType"], "complete");
+    assert_eq!(list["cacheScope"], "public");
+    assert!(list["ttlMs"].as_u64().is_some());
+    assert_eq!(
+        list["tools"].as_array().unwrap().len(),
+        catalogue::tools().len()
+    );
+
+    let called = &reply(&messages, 2)["result"];
+    assert_eq!(called["resultType"], "complete");
+    assert_eq!(called["isError"], false);
+    assert_eq!(
+        called["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+        "hardcover"
+    );
+    assert_eq!(backend.calls.lock().unwrap()[0].client.name, "test-client");
+}
+
+/// A request naming its version is served in it, even after `initialize`:
+/// the same process serves both eras.
+#[test]
+fn both_eras_are_served_side_by_side() {
+    let messages = session(
+        Arc::new(Echo::default()),
+        &[
+            initialize(1, "2025-06-18"),
+            modern_call(2, "library", json!({})),
+            call(3, "library", json!({})),
+        ],
+    );
+    assert_eq!(reply(&messages, 2)["result"]["resultType"], "complete");
+    assert!(reply(&messages, 3)["result"].get("resultType").is_none());
+}
+
+#[test]
+fn an_unsupported_version_is_refused_with_the_list() {
+    let mut request = modern_call(5, "library", json!({}));
+    request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("1900-01-01");
+    let messages = session(Arc::new(Echo::default()), &[request]);
+    let error = &reply(&messages, 5)["error"];
+    assert_eq!(error["code"], -32022);
+    assert_eq!(error["data"]["requested"], "1900-01-01");
+    assert_eq!(error["data"]["supported"], json!(SUPPORTED_VERSIONS));
+}
+
+/// The rule for a legacy version named in `_meta`: it is served, statelessly,
+/// in that version's shape; never refused while it is in the list the
+/// refusal gives.
+#[test]
+fn a_legacy_version_named_in_meta_is_served_in_its_shape() {
+    let mut request = call(1, "library", json!({}));
+    request["params"]["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2025-11-25",
+    });
+    let messages = session(Arc::new(Echo::default()), &[request]);
+    let result = &reply(&messages, 1)["result"];
+    assert_eq!(result["isError"], false);
+    assert!(result.get("resultType").is_none());
+}
+
+#[test]
+fn a_modern_request_without_capabilities_is_malformed() {
+    let mut request = modern_call(1, "library", json!({}));
+    request["params"]["_meta"]
+        .as_object_mut()
+        .unwrap()
+        .remove("io.modelcontextprotocol/clientCapabilities");
+    let messages = session(Arc::new(Echo::default()), &[request]);
+    assert_eq!(reply(&messages, 1)["error"]["code"], -32602);
+}
+
+#[test]
+fn ping_is_gone_from_the_modern_protocol() {
+    let messages = session(
+        Arc::new(Echo::default()),
+        &[json!({
+            "jsonrpc": "2.0", "id": 1, "method": "ping", "params": { "_meta": modern_meta() },
+        })],
+    );
+    assert_eq!(reply(&messages, 1)["error"]["code"], -32601);
+}
+
+// ----- errors -----
+
+#[test]
+fn malformed_messages_get_json_rpc_errors() {
+    let input = [
+        "{ not json".to_owned(),
+        "[1, 2]".to_owned(),
+        json!({ "id": 3, "method": "tools/list" }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": { "_meta": modern_meta() } }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": 5 }).to_string(),
+        json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list", "params": [1] }).to_string(),
+        // A response from the client is not answered.
+        json!({ "jsonrpc": "2.0", "id": 7, "result": {} }).to_string(),
+        String::new(),
+    ]
+    .join("\n");
+    let messages = session_raw(Arc::new(Echo::default()), &input);
+    assert_eq!(messages.len(), 6, "{messages:#?}");
+    assert_eq!(messages[0]["error"]["code"], -32700);
+    assert_eq!(messages[0]["id"], Value::Null);
+    assert_eq!(messages[1]["error"]["code"], -32600, "no batches");
+    assert_eq!(reply(&messages, 3)["error"]["code"], -32600, "no jsonrpc");
+    assert_eq!(reply(&messages, 4)["error"]["code"], -32601);
+    assert_eq!(reply(&messages, 5)["error"]["code"], -32600);
+    assert_eq!(reply(&messages, 6)["error"]["code"], -32602);
+}
+
+#[test]
+fn an_unknown_tool_is_a_protocol_error_and_bad_arguments_a_tool_error() {
+    let backend = Arc::new(Echo::default());
+    let messages = session(
+        backend.clone(),
+        &[
+            modern_call(1, "delete_everything", json!({})),
+            modern_call(2, "library", json!({ "status": "on_fire" })),
+            modern_call(3, "library_entry", json!({})),
+            modern_call(4, "open_in_app", json!({ "book_id": 1, "list_id": 2 })),
+            modern_call(5, "search", json!({ "query": "x", "colour": "red" })),
+        ],
+    );
+    assert_eq!(reply(&messages, 1)["error"]["code"], -32602);
+    for id in 2..=5 {
+        let result = &reply(&messages, id)["result"];
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(result["resultType"], "complete");
+        assert!(result.get("structuredContent").is_none());
+    }
+    let text = |id| reply(&messages, id)["result"]["content"][0]["text"].clone();
+    assert!(text(2).as_str().unwrap().contains("want_to_read"));
+    assert!(text(3).as_str().unwrap().contains("book_id"));
+    assert!(text(5).as_str().unwrap().contains("colour"));
+    assert!(
+        backend.calls.lock().unwrap().is_empty(),
+        "none reached the app"
+    );
+}
+
+#[test]
+fn a_backend_failure_is_a_tool_error_the_model_reads() {
+    struct Failing;
+    impl Backend for Failing {
+        fn call(&self, _: &ToolCall, _: &AtomicBool) -> CallReply {
+            Err(CallError::new(
+                ErrorKind::NotSignedIn,
+                "Sign in to Hardcover Desktop first.",
+            ))
+        }
+    }
+    let messages = session(Arc::new(Failing), &[modern_call(1, "library", json!({}))]);
+    let result = &reply(&messages, 1)["result"];
+    assert_eq!(result["isError"], true);
+    assert_eq!(
+        result["content"][0]["text"],
+        "Sign in to Hardcover Desktop first."
+    );
+}
+
+// ----- concurrency and cancellation -----
+
+/// Waits until its call is cancelled, then answers anyway.
+#[derive(Default)]
+struct UntilCancelled {
+    saw_cancel: AtomicUsize,
+}
+
+impl Backend for UntilCancelled {
+    fn call(&self, call: &ToolCall, cancelled: &AtomicBool) -> CallReply {
+        if call.tool == "library" {
+            let start = std::time::Instant::now();
+            while !cancelled.load(Ordering::Acquire) {
+                assert!(start.elapsed() < Duration::from_secs(5), "never cancelled");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.saw_cancel.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(ToolOutput {
+            structured: json!({}),
+            text: call.tool.clone(),
+        })
+    }
+}
+
+#[test]
+fn a_cancelled_call_gets_no_reply() {
+    let backend = Arc::new(UntilCancelled::default());
+    let messages = session(
+        backend.clone(),
+        &[
+            modern_call(1, "library", json!({})),
+            json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1, "reason": "test" } }),
+            modern_call(2, "search", json!({ "query": "x" })),
+            // Unknown and malformed cancels are ignored.
+            json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 99 } }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/cancelled" }),
+        ],
+    );
+    // Give the cancelled call's thread time to end and (not) reply.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(backend.saw_cancel.load(Ordering::Acquire), 1);
+    assert!(
+        messages.iter().all(|m| m["id"] != json!(1)),
+        "{messages:#?}"
+    );
+    assert_eq!(reply(&messages, 2)["result"]["isError"], false);
+}
+
+/// Takes a while to answer.
+struct Slow;
+
+impl Backend for Slow {
+    fn call(&self, _: &ToolCall, _: &AtomicBool) -> CallReply {
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(ToolOutput {
+            structured: json!({}),
+            text: "slow".into(),
+        })
+    }
+}
+
+#[test]
+fn the_read_loop_doesnt_wait_for_a_call() {
+    let mut list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} });
+    list["params"]["_meta"] = modern_meta();
+    let messages = session(
+        Arc::new(Slow),
+        &[modern_call(1, "library", json!({})), list],
+    );
+    assert_eq!(messages[0]["id"], 2, "the list first, while the call runs");
+    assert_eq!(
+        messages[1]["id"], 1,
+        "and the call's reply, before stdin's end lets go"
+    );
+}
+
+// ----- the catalogue -----
+
+#[test]
+fn every_tool_is_well_formed() {
+    let tools = catalogue::tools();
+    let mut names: Vec<&str> = tools.iter().map(|t| t.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), tools.len(), "unique names");
+    for tool in tools {
+        assert!(
+            tool.name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            "{}",
+            tool.name
+        );
+        let json = tool.to_json();
+        assert_eq!(json["inputSchema"]["type"], "object", "{}", tool.name);
+        assert_eq!(json["outputSchema"]["type"], "object", "{}", tool.name);
+        assert_eq!(
+            json["annotations"]["readOnlyHint"],
+            tool.annotations.read_only
+        );
+        assert!(!tool.description.is_empty() && !tool.title.is_empty());
+        // Every property an input schema declares is one the parser takes.
+        for name in json["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+        {
+            let mut args = Map::new();
+            args.insert(name.clone(), json!(1));
+            let checked = (tool.validate)(&args);
+            assert!(
+                !checked
+                    .as_ref()
+                    .is_err_and(|e| e.contains("Unknown argument")),
+                "{}: {name}",
+                tool.name
+            );
+        }
+        // Every required output field is declared.
+        for required in json["outputSchema"]["required"].as_array().unwrap() {
+            assert!(
+                json["outputSchema"]["properties"]
+                    .get(required.as_str().unwrap())
+                    .is_some(),
+                "{}: {required}",
+                tool.name
+            );
+        }
+    }
+}
+
+fn args(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+#[test]
+fn library_arguments_are_parsed_and_clamped() {
+    let q = LibraryQuery::parse(&args(json!({}))).unwrap();
+    assert_eq!(q.status, None);
+    assert_eq!(q.sort, LibrarySort::RecentlyUpdated);
+    assert_eq!((q.limit, q.offset), (catalogue::LIBRARY_LIMIT, 0));
+
+    let cursor = catalogue::encode_cursor(50);
+    let q = LibraryQuery::parse(&args(json!({
+        "status": "did_not_finish", "query": "  dune ", "sort": "date_finished",
+        "limit": 1000, "cursor": cursor,
+    })))
+    .unwrap();
+    assert_eq!(q.status, Some(ReadingStatus::DidNotFinish));
+    assert_eq!(q.query.as_deref(), Some("dune"));
+    assert_eq!(q.sort, LibrarySort::DateFinished);
+    assert_eq!(q.limit, catalogue::LIBRARY_MAX_LIMIT);
+    assert_eq!(q.offset, 50);
+
+    assert!(LibraryQuery::parse(&args(json!({ "limit": 0 }))).is_err());
+    assert!(LibraryQuery::parse(&args(json!({ "limit": "ten" }))).is_err());
+    assert!(LibraryQuery::parse(&args(json!({ "cursor": "made-up" }))).is_err());
+    assert!(LibraryQuery::parse(&args(json!({ "sort": "popularity" }))).is_err());
+    for status in ReadingStatus::ALL {
+        assert_eq!(
+            catalogue::status_from_name(catalogue::status_name(status)),
+            Some(status)
+        );
+    }
+}
+
+#[test]
+fn search_and_open_arguments_are_parsed() {
+    let q = SearchQuery::parse(&args(
+        json!({ "query": "le guin", "kind": "authors", "page": "2" }),
+    ))
+    .unwrap();
+    assert_eq!(
+        (q.kind, q.query.as_str(), q.page),
+        (SearchKind::Authors, "le guin", 2)
+    );
+    assert!(SearchQuery::parse(&args(json!({ "query": "  " }))).is_err());
+    assert!(SearchQuery::parse(&args(json!({ "query": "x", "page": 0 }))).is_err());
+    assert!(SearchQuery::parse(&args(json!({ "query": "x", "page": 9999 }))).is_err());
+
+    assert_eq!(
+        OpenTarget::parse(&args(json!({ "list_id": 7 }))),
+        Ok(OpenTarget::List(ListId::new(7)))
+    );
+    assert!(OpenTarget::parse(&args(json!({}))).is_err());
+    assert!(OpenTarget::parse(&args(json!({ "book_id": -3 }))).is_err());
+    assert_eq!(
+        catalogue::book_id(&args(json!({ "book_id": 12 }))),
+        Ok(BookId::new(12))
+    );
+}
+
+#[test]
+fn the_schema_check_finds_what_breaks_it() {
+    let schema = catalogue::tool("open_in_app")
+        .unwrap()
+        .output_schema
+        .clone();
+    assert!(catalogue::conforms(&schema, &json!({ "opened": "book", "id": 3 })).is_ok());
+    assert!(catalogue::conforms(&schema, &json!({ "opened": "book" })).is_err());
+    assert!(catalogue::conforms(&schema, &json!({ "opened": "shelf", "id": 3 })).is_err());
+    assert!(catalogue::conforms(&schema, &json!({ "opened": "book", "id": "3" })).is_err());
+    assert!(catalogue::conforms(&schema, &json!({ "opened": "book", "id": 3, "x": 1 })).is_err());
+}
+
+// ----- the link -----
+
+fn temp() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+fn tool_call(tool: &str) -> ToolCall {
+    ToolCall {
+        tool: tool.into(),
+        arguments: Map::new(),
+        client: ClientInfo {
+            name: "claude-code".into(),
+            version: Some("2.1".into()),
+        },
+    }
+}
+
+#[test]
+fn with_the_app_closed_a_call_says_to_open_it() {
+    let dir = temp();
+    let backend = SocketBackend::new(dir.path().join("mcp.sock"), None);
+    let error = backend
+        .call(&tool_call("library"), &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::NotRunning);
+    assert_eq!(
+        error.message,
+        "Hardcover Desktop isn't running. Open it, then try again."
+    );
+
+    // Through the server: discovery still answers, and the call is a tool error.
+    let messages = session(
+        Arc::new(SocketBackend::new(dir.path().join("mcp.sock"), None)),
+        &[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": { "_meta": modern_meta() } }),
+            modern_call(2, "library", json!({})),
+        ],
+    );
+    assert_eq!(reply_ok(&messages, 1)["resultType"], "complete");
+    let result = &reply(&messages, 2)["result"];
+    assert_eq!(result["isError"], true);
+    assert_eq!(
+        result["content"][0]["text"],
+        "Hardcover Desktop isn't running. Open it, then try again."
+    );
+}
+
+fn reply_ok(messages: &[Value], id: i64) -> &Value {
+    &reply(messages, id)["result"]
+}
+
+#[test]
+fn with_assistants_off_a_call_says_to_turn_them_on() {
+    let dir = temp();
+    // The app answers on its instance socket, not on the assistants' one.
+    let instance = dir.path().join("instance.sock");
+    let _listening = UnixListener::bind(&instance).unwrap();
+    let backend = SocketBackend::new(dir.path().join("mcp.sock"), Some(instance));
+    let error = backend
+        .call(&tool_call("library"), &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Disabled);
+    assert!(error.message.contains("Settings"));
+}
+
+#[test]
+fn a_call_goes_to_the_app_and_back() {
+    let dir = temp();
+    let path = dir.path().join("mcp.sock");
+    let listener = Listener::bind(&path).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "private to the user");
+    let (seen_tx, seen) = mpsc::channel();
+    let serving = listener.serve(move |request, responder| {
+        seen_tx.send(request.clone()).unwrap();
+        responder.send(Ok(ToolOutput {
+            structured: json!({ "books": [], "total": 0 }),
+            text: format!("{} for {}", request.tool, request.client.name),
+        }));
+    });
+
+    // The whole chain: stdio server, socket, app.
+    let messages = session(
+        Arc::new(SocketBackend::new(path.clone(), None)),
+        &[modern_call(1, "library", json!({ "status": "read" }))],
+    );
+    let result = &reply(&messages, 1)["result"];
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["content"][0]["text"], "library for test-client");
+    assert_eq!(result["structuredContent"]["total"], 0);
+    let request = seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(request.version, LINK_VERSION);
+    assert_eq!(request.arguments["status"], "read");
+    assert_eq!(request.client.version.as_deref(), Some("1.0"));
+
+    serving.stop();
+    // The listener removes its socket as it stops.
+    let start = std::time::Instant::now();
+    while path.exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "socket left behind"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A raw request on `path`; the reply's JSON.
+fn raw(path: &std::path::Path, line: &str) -> Value {
+    let mut stream = UnixStream::connect(path).unwrap();
+    stream.write_all(line.as_bytes()).unwrap();
+    stream.write_all(b"\n").unwrap();
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).unwrap();
+    serde_json::from_str(&reply).unwrap()
+}
+
+#[test]
+fn an_older_app_asks_to_be_restarted() {
+    let dir = temp();
+    let path = dir.path().join("mcp.sock");
+    let called = Arc::new(AtomicBool::new(false));
+    let flag = called.clone();
+    let _serving = Listener::bind(&path).unwrap().serve(move |_, responder| {
+        flag.store(true, Ordering::Release);
+        responder.send(Err(CallError::failed("unreachable")));
+    });
+    let newer = raw(
+        &path,
+        &json!({ "version": LINK_VERSION + 1, "tool": "library", "arguments": {}, "client": { "name": "x" } })
+            .to_string(),
+    );
+    assert_eq!(newer["error"]["kind"], "outdated");
+    assert_eq!(
+        newer["error"]["message"],
+        "Restart Hardcover Desktop to finish updating."
+    );
+    let unknown_tool = raw(
+        &path,
+        &json!({ "version": 1, "tool": "write_review", "arguments": {}, "client": { "name": "x" } })
+            .to_string(),
+    );
+    assert_eq!(unknown_tool["error"]["kind"], "outdated");
+    let garbled = raw(&path, "not json");
+    assert_eq!(garbled["error"]["kind"], "failed");
+    assert!(!called.load(Ordering::Acquire), "none reached the handler");
+}
+
+#[test]
+fn hanging_up_cancels_the_call_in_the_app() {
+    let dir = temp();
+    let path = dir.path().join("mcp.sock");
+    let (responders_tx, responders) = mpsc::channel();
+    let _serving = Listener::bind(&path)
+        .unwrap()
+        .serve(move |_, responder| responders_tx.send(responder).unwrap());
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let backend = SocketBackend::new(path, None);
+    let caller = {
+        let cancelled = cancelled.clone();
+        std::thread::spawn(move || backend.call(&tool_call("library"), &cancelled))
+    };
+    let responder = responders.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!responder.is_cancelled());
+    cancelled.store(true, Ordering::Release);
+    assert!(caller.join().unwrap().is_err());
+    let start = std::time::Instant::now();
+    while !responder.is_cancelled() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the app never noticed"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // A reply after that goes nowhere, harmlessly.
+    responder.send(Ok(ToolOutput {
+        structured: json!({}),
+        text: String::new(),
+    }));
+}
+
+#[test]
+fn a_reply_the_app_never_sends_is_an_error_not_a_hang() {
+    let dir = temp();
+    let path = dir.path().join("mcp.sock");
+    // The handler drops its responder: the app couldn't take the call.
+    let _serving = Listener::bind(&path)
+        .unwrap()
+        .serve(|_, responder| drop(responder));
+    let error = SocketBackend::new(path, None)
+        .call(&tool_call("library"), &AtomicBool::new(false))
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+}
+
+#[test]
+fn binding_replaces_a_dead_socket_and_refuses_a_live_one() {
+    let dir = temp();
+    let path = dir.path().join("mcp.sock");
+    // Left by a copy that crashed: nobody answers.
+    drop(UnixListener::bind(&path).unwrap());
+    let serving = Listener::bind(&path).unwrap().serve(|_, r| drop(r));
+    // Another copy answers now.
+    let refused = Listener::bind(&path).err().unwrap();
+    assert_eq!(refused.kind(), std::io::ErrorKind::AddrInUse);
+    drop(serving);
+    // Something that isn't a socket is never deleted.
+    let file = dir.path().join("other.sock");
+    std::fs::write(&file, b"keep").unwrap();
+    assert!(Listener::bind(&file).is_err());
+    let mut kept = String::new();
+    std::fs::File::open(&file)
+        .unwrap()
+        .read_to_string(&mut kept)
+        .unwrap();
+    assert_eq!(kept, "keep");
+}
+
+#[test]
+fn a_shared_directory_is_refused() {
+    let dir = temp();
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = Listener::bind(&shared.join("mcp.sock")).err().unwrap();
+    assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+    // A new directory is made private.
+    let fresh = dir.path().join("fresh/run");
+    let _listener = Listener::bind(&fresh.join("mcp.sock")).unwrap();
+    let mode = std::fs::metadata(&fresh).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
+fn every_reply_kind_round_trips() {
+    for kind in [
+        ErrorKind::NotRunning,
+        ErrorKind::Disabled,
+        ErrorKind::Outdated,
+        ErrorKind::NotSignedIn,
+        ErrorKind::InvalidArguments,
+        ErrorKind::Timeout,
+        ErrorKind::Failed,
+    ] {
+        let json = serde_json::to_value(kind).unwrap();
+        assert_eq!(serde_json::from_value::<ErrorKind>(json).unwrap(), kind);
+    }
+    // A kind a newer app sends reads as a plain failure.
+    assert_eq!(
+        serde_json::from_value::<ErrorKind>(json!("on_fire")).unwrap(),
+        ErrorKind::Failed
+    );
+}
