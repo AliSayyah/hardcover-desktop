@@ -324,6 +324,12 @@ where
         status
     }
 
+    /// `key`'s value came from the disk (the last launch's copy) and
+    /// nothing has replaced it this run.
+    pub fn is_from_disk(&self, key: &K) -> bool {
+        self.slots.get(key).is_some_and(|s| s.from_disk)
+    }
+
     /// A request for `key` is in flight.
     pub fn is_loading(&self, key: &K) -> bool {
         self.slots.get(key).is_some_and(|s| s.flight.is_some())

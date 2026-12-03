@@ -1177,6 +1177,20 @@ fn a_follow_waits_until_the_follows_are_known(cx: &mut TestAppContext) {
     assert!(ws.follows.read_with(cx, |m, _| m.is_followed(followed)));
 }
 
+/// The last launch's saved follows aren't trusted: a follow waits for this
+/// run's.
+#[gpui_kit::test]
+fn a_follow_doesnt_trust_the_saved_follows(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace_loading(hardcover_core::demo::client(), false, cx);
+    // Saved before the reader followed anything.
+    ws.follows
+        .update(cx, |m, _| m.hydrate_for_tests(Vec::new()));
+    let followed = hardcover_core::demo::client().followed_series().unwrap()[0].id;
+    let out = answer("follow_series", json!({ "series_id": followed.get() }), cx);
+    assert_eq!(out.structured["changed"], false, "{}", out.text);
+    assert!(shown::take().is_empty(), "nothing to announce or undo");
+}
+
 /// Follows that can't be loaded make the call fail, saying why.
 #[gpui_kit::test]
 fn a_follow_fails_when_the_follows_dont_load(cx: &mut TestAppContext) {

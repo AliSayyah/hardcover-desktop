@@ -123,6 +123,18 @@ impl FollowsModel {
         self.follows.value(&()).map(|f| f.as_slice())
     }
 
+    /// The follows were read (or written) this run: not only the last
+    /// launch's saved copy, which may be out of date.
+    pub fn known_this_run(&self) -> bool {
+        self.followed().is_some() && !self.follows.is_from_disk(&())
+    }
+
+    /// Shows `follows` as the last launch's saved copy, for the tests.
+    #[cfg(test)]
+    pub fn hydrate_for_tests(&mut self, follows: Vec<FollowedSeries>) {
+        self.follows.hydrate((), follows);
+    }
+
     /// The followed series' ids, sorted, once known.
     pub fn ids(&self) -> Option<Vec<SeriesId>> {
         let mut ids: Vec<SeriesId> = self.followed()?.iter().map(|f| f.id).collect();

@@ -98,8 +98,9 @@ fn follows_model(cx: &App) -> Result<Entity<FollowsModel>, CallError> {
     FollowsModel::global(cx).ok_or_else(not_signed_in)
 }
 
-/// Waits until the followed series are known, asking for them when nobody
-/// has; why they can't be, if they can't.
+/// Waits until the followed series are known this run, asking for them
+/// when nobody has (the last launch's saved copy may be out of date); why
+/// they can't be, if they can't.
 async fn follows_known(
     model: &Entity<FollowsModel>,
     context: &CallContext,
@@ -107,7 +108,7 @@ async fn follows_known(
 ) -> Result<(), CallError> {
     cx.update(|cx| {
         model.update(cx, |m, cx| {
-            if m.followed().is_none() {
+            if !m.known_this_run() {
                 m.request(Demand::Shown, cx);
             }
         });
@@ -118,7 +119,7 @@ async fn follows_known(
         cx,
         |cx| {
             let model = model.read(cx);
-            if model.followed().is_some() {
+            if model.known_this_run() {
                 return Some(Ok(()));
             }
             match model.status() {
