@@ -293,7 +293,7 @@ pub fn plan(
         } => {
             if projected.in_library {
                 return Plan::Already(format!(
-                    "Already in your library: {}",
+                    "Already in your library, as {}",
                     status_label(projected.status.unwrap_or(*status))
                 ));
             }
@@ -726,7 +726,7 @@ mod tests {
         assert_eq!(plans[3], Plan::Unknown, "the follows aren't known");
         assert_eq!(
             plans[4],
-            Plan::Already("Already in your library: Read".into())
+            Plan::Already("Already in your library, as Read".into())
         );
     }
 
@@ -747,12 +747,12 @@ mod tests {
         );
         assert_eq!(
             plans[0],
-            Plan::Already("Already in your library: Ignored".into()),
+            Plan::Already("Already in your library, as Ignored".into()),
             "an Ignored book stays Ignored"
         );
         assert_eq!(
             plans[1],
-            Plan::Already("Already in your library: Read".into()),
+            Plan::Already("Already in your library, as Read".into()),
             "a Read book isn't put back on Want to read"
         );
         assert!(
