@@ -181,14 +181,19 @@ fn output(
         text.push('\n');
         text.push_str(&line);
     }
-    if let Some(why) = stopped {
-        text.push_str(&format!("\nSearching stopped: {why}"));
-    }
-    if let Some(next) = next {
-        text.push_str(&format!(
+    match (stopped, next) {
+        // Calling again now would stop at the same place: say so instead.
+        (Some(why), Some(next)) => text.push_str(&format!(
+            "\nSearching stopped: {why} {not_tried} not tried: tell the reader, and try them \
+             later with the same items and cursor “{}”.",
+            encode_cursor(next)
+        )),
+        (Some(why), None) => text.push_str(&format!("\nSearching stopped: {why}")),
+        (None, Some(next)) => text.push_str(&format!(
             "\n{not_tried} not tried yet: call again with the same items and cursor “{}”.",
             encode_cursor(next)
-        ));
+        )),
+        (None, None) => {}
     }
     ToolOutput {
         structured: Value::Object(structured),

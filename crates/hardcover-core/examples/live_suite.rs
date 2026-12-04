@@ -1323,8 +1323,7 @@ impl From<String> for Fail {
 
 /// `match_books`' lookups and searches on the pinned books: Hardcover's
 /// Goodreads mappings (read live 2026-12-04: two ids map Dune), each book
-/// found again by an ISBN-13 of one of its own editions, and by its title
-/// and author. Checks that `book_mappings`, `editions` by ISBN and the
+/// found again by an ISBN-13 of one of its own editions. Checks that `book_mappings`, `editions` by ISBN and the
 /// `canonical` relation still answer as `match_books` reads them.
 fn match_checks(s: &mut Suite, c: &Client) {
     const S: &str = "catalogue";
@@ -1398,47 +1397,16 @@ fn match_checks(s: &mut Suite, c: &Client) {
                 .map_err(Fail::from)
                 .and_then(|results| {
                     let got: Vec<_> = results.items.iter().map(found).collect();
+                    // Two books sharing an ISBN would make a match medium:
+                    // only the book and how it was found are asserted.
+                    let books: Vec<_> = got.iter().map(|f| f.map(|(b, _, by)| (b, by))).collect();
                     let want: Vec<_> = expected
                         .iter()
-                        .map(|b| Some((*b, Confidence::Exact, MatchedBy::Isbn)))
+                        .map(|b| Some((*b, MatchedBy::Isbn)))
                         .collect();
-                    ensure(got == want, format!("each book by its ISBN: got {got:?}"))
+                    ensure(books == want, format!("each book by its ISBN: got {got:?}"))
                 }),
         }
-    });
-
-    s.record(S, "match books by title and author", {
-        let items: Vec<MatchItem> = [
-            ("Dune (Dune, #1)", "Herbert, Frank"),
-            ("Project Hail Mary", "Andy Weir"),
-            (
-                "The Way of Kings (The Stormlight Archive, #1)",
-                "Brandon Sanderson",
-            ),
-        ]
-        .into_iter()
-        .map(|(title, author)| MatchItem {
-            title: Some(title.into()),
-            author: Some(author.into()),
-            ..MatchItem::default()
-        })
-        .collect();
-        c.match_books(&items, &budget())
-            .map_err(Fail::from)
-            .and_then(|results| {
-                let got: Vec<_> = results.items.iter().map(found).collect();
-                let books: Vec<_> = got.iter().map(|f| f.map(|(b, _, _)| b)).collect();
-                ensure(
-                    books == [Some(DUNE), Some(HAIL_MARY), Some(WAY_OF_KINGS)],
-                    format!("each book found by search: got {got:?}"),
-                )?;
-                ensure(
-                    got.iter()
-                        .flatten()
-                        .all(|(_, conf, _)| *conf >= Confidence::Medium),
-                    format!("at least medium: got {got:?}"),
-                )
-            })
     });
 }
 

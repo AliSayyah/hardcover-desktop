@@ -668,8 +668,13 @@ pub(crate) fn decide(
                 books.push(hit);
             }
         }
+        // A title with no words ("?") can't disagree with an id.
+        let title = item
+            .title
+            .as_deref()
+            .filter(|t| !search_words(without_series_note(t)).is_empty());
         let fit_of = |b: &BookSummary| {
-            item.title.as_deref().map(|t| {
+            title.map(|t| {
                 let names = item.author.as_deref().map_or_else(Vec::new, surnames);
                 (
                     title_fit(t, b),

@@ -2,9 +2,10 @@
 //! other platforms' ids, over the catalogue.
 //!
 //! The ISBNs are the catalogue editions' own (`isbn_13`, from Hardcover),
-//! with the ISBN-10 a 978 one has. The mappings: the Goodreads ids of Dune,
-//! Project Hail Mary and The Way of Kings are the ones Hardcover maps (read
-//! live, 2026-12-04; two map Dune); the rest are made up but shaped as
+//! with the ISBN-10 a 978 one has. The mappings: the four Goodreads ids for
+//! Dune, Project Hail Mary and The Way of Kings are the ones Hardcover maps
+//! to those books (read live, 2026-12-04, two of them to Dune; which id is
+//! which book is ours, not checked); the rest are made up but shaped as
 //! Hardcover stores them (Goodreads digits, an Open Library `/books/OL…M`
 //! path; StoryGraph's form is unverified). One row has no edition, as the
 //! schema allows. No book is a merged duplicate: `canonical_id` is null.

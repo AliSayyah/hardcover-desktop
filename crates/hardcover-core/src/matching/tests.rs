@@ -524,3 +524,14 @@ fn a_budget_ends_at_its_time_or_when_cancelled() {
     };
     assert!(!past.allows());
 }
+
+#[test]
+fn a_title_without_words_leaves_an_id_exact() {
+    let dune = book(11, "Dune", "Frank Herbert", 1000);
+    let out = decide(
+        &[item("?", "")],
+        vec![vec![id_hit(MatchedBy::Isbn, dune, Some(7))]],
+        |_| panic!("no search"),
+    );
+    assert_eq!(found(&out.items[0]).confidence, Confidence::Exact);
+}

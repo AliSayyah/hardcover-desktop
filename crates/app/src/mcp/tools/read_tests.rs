@@ -1272,3 +1272,24 @@ fn match_books_needs_the_catalogue(cx: &mut TestAppContext) {
         "{message}"
     );
 }
+
+/// Searching that stops for good keeps what the ids found, and says to try
+/// the rest later rather than at once, where it would stop again.
+#[gpui_kit::test]
+fn match_books_keeps_the_ids_when_searching_stops(cx: &mut TestAppContext) {
+    workspace_faulty("offline,op=SearchBooks", cx);
+    let out = answer(
+        "match_books",
+        json!({ "items": [{ "title": "Circe" }, { "goodreads_id": "7235533" }] }),
+        cx,
+    );
+    let results = array(&out.structured, "results");
+    assert_eq!(results[0]["confidence"], "not_tried");
+    assert_eq!(results[1]["confidence"], "exact");
+    assert_eq!(
+        decode_cursor(out.structured["next_cursor"].as_str().unwrap()).unwrap(),
+        0
+    );
+    assert!(out.structured["search_stopped"].is_string());
+    assert!(out.text.contains("try them later"), "{}", out.text);
+}
