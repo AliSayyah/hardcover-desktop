@@ -6,6 +6,11 @@
 //! budget. Each lookup answers with the book and, for a merged duplicate,
 //! the canonical book it was merged into (`canonical`), which is what an
 //! item resolves to.
+//!
+//! The searches go at the client's own priority, not in the interactive
+//! lane every other search takes ([`Client::match_search_priority`]): they
+//! are bulk work an assistant asked for, like a sync, and the reader's own
+//! writes and searches in the window shouldn't queue behind them.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -14,16 +19,27 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::wire::RawBook;
-use super::{Client, queries, search_page};
+use super::{
+    Client, MAX_AUTO_RETRY_WAIT, Priority, SEARCH_TIMEOUT, queries, search_page,
+};
 use crate::matching::{
     IdHit, MATCH_CANDIDATES, MATCH_LOOKUP_BATCH, MatchBudget, MatchItem, MatchResults, MatchedBy,
     Platform, Searched, decide, isbn_forms,
 };
 use crate::{BookSummary, EditionId, Error, Result};
 
-/// How long a lookup may take: they took about 1.5 s live, and the call's
-/// budget leaves this much room after the last request starts.
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a lookup may take: they took about 1.5 s live. As long as a
+/// search may, so [`REQUEST_ROOM`] covers both.
+const LOOKUP_TIMEOUT: Duration = SEARCH_TIMEOUT;
+
+/// How long the last request a budget lets start may still take: its
+/// answer (a 429, say), the client's one automatic retry after waiting out
+/// the block, then that retry's whole timeout. The waits for a rate-limit
+/// token before each send aren't bounded; the last 3 s cover a quiet
+/// limiter's.
+pub(crate) const REQUEST_ROOM: Duration = MAX_AUTO_RETRY_WAIT
+    .saturating_add(SEARCH_TIMEOUT)
+    .saturating_add(Duration::from_secs(3));
 
 /// Rows a lookup asks for per id looked up: an id may map several
 /// editions.
@@ -190,9 +206,19 @@ impl Client {
         Ok(data.book_mappings)
     }
 
+    /// The lane `match_books`' searches take: the client's own, where every
+    /// other search is interactive ([`Client::priority_of`]). An assistant's
+    /// batch of up to 20 searches is bulk work; at the interactive lane's
+    /// FIFO each of the reader's writes would wait behind the one search
+    /// queued for a token.
+    pub(crate) fn match_search_priority(&self) -> Priority {
+        self.priority
+    }
+
     /// The first [`MATCH_CANDIDATES`] books Hardcover's search finds.
     fn search_candidates(&self, query: &str) -> Result<Vec<BookSummary>> {
-        let raw = self.raw_search(
+        let raw = self.raw_search_at(
+            self.match_search_priority(),
             "SearchBooks",
             queries::SEARCH_BOOKS,
             query,
@@ -208,6 +234,25 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn match_searches_go_at_the_clients_priority() {
+        let client = crate::demo::client();
+        assert_eq!(
+            client.priority_of("SearchBooks", queries::SEARCH_BOOKS),
+            Priority::Interactive,
+            "every other search is interactive"
+        );
+        assert_eq!(client.match_search_priority(), Priority::Background);
+        let interactive = client.with_priority(Priority::Interactive);
+        assert_eq!(interactive.match_search_priority(), Priority::Interactive);
+    }
+
+    #[test]
+    fn the_request_room_outlasts_a_retried_request() {
+        assert!(REQUEST_ROOM >= MAX_AUTO_RETRY_WAIT + SEARCH_TIMEOUT.max(LOOKUP_TIMEOUT));
+        assert_eq!(crate::matching::MATCH_REQUEST_ROOM, REQUEST_ROOM);
+    }
 
     fn raw(value: serde_json::Value) -> RawMatchBook {
         serde_json::from_value(value).unwrap()

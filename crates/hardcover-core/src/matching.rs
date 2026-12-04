@@ -16,14 +16,22 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::text::search_words;
 use crate::{BookSummary, EditionId, Error};
 
 /// The most searches one call sends: about 20 seconds at the client's rate
-/// limit (a burst of 8, then one a second).
+/// limit (a burst of 8, then one a second). A ceiling: in a 60 s tool call
+/// the budget's time ([`MATCH_REQUEST_ROOM`]) usually ends after about as
+/// many, and fewer on a slow network or behind the app's own requests.
 pub const MATCH_SEARCHES_PER_CALL: usize = 20;
+
+/// How long before a call must answer its budget should stop
+/// ([`MatchBudget::stop_by`]): the last request it lets start may get a 429,
+/// wait out the client's one automatic retry and time out again, about 33 s
+/// in all.
+pub const MATCH_REQUEST_ROOM: Duration = crate::api::matching::REQUEST_ROOM;
 
 /// Ids per lookup request (ISBNs count both their forms).
 pub const MATCH_LOOKUP_BATCH: usize = 100;

@@ -3,18 +3,20 @@
 //!
 //! The matching is the core's (`Client::match_books`, `hardcover_core::
 //! matching`), one I/O job at background priority; its searches go in the
-//! interactive lane, as every search does. Its budget ends
-//! [`REQUEST_ROOM`] before the call must answer, so the last request it
-//! starts still lands in time; the items it doesn't reach come back
-//! `not_tried`, with a cursor to go on from. Whether each book is in the
-//! library is the library model's, as `search` says it.
+//! background lane too, unlike every other search, so the reader's own
+//! requests never queue behind an assistant's batch. Its budget ends
+//! [`MATCH_REQUEST_ROOM`] before the call must answer, so the last request
+//! it starts still lands in time, a 429's retry included; the items it
+//! doesn't reach come back `not_tried`, with a cursor to go on from. Whether
+//! each book is in the library is the library model's, as `search` says it.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::{App, Task};
 use hardcover_core::auth::scopes::READ_CATALOG;
 use hardcover_core::matching::{
-    BookMatch, Confidence, ItemMatch, MATCH_SEARCHES_PER_CALL, MatchBudget, MatchItem, MatchResults,
+    BookMatch, Confidence, ItemMatch, MATCH_REQUEST_ROOM, MATCH_SEARCHES_PER_CALL, MatchBudget,
+    MatchItem, MatchResults,
 };
 use hardcover_core::mcp::catalogue::{MatchQuery, encode_cursor, status_name};
 use hardcover_core::mcp::link::{CallError, CallReply};
@@ -24,10 +26,6 @@ use serde_json::{Map, Value, json};
 
 use super::shape::{self, put};
 use super::{CallContext, invalid, library_model, not_signed_in, ready, session_for, tool};
-
-/// How long before the call's answer the budget ends: room for the last
-/// request it starts (a search's 15 s timeout, a lookup's 20).
-const REQUEST_ROOM: Duration = Duration::from_secs(20);
 
 /// What a call says when the budget ran out before it matched anything.
 const NO_TIME: &str = "Hardcover Desktop ran out of time before matching any book. Call again \
@@ -53,7 +51,7 @@ pub fn match_books(
     let budget = MatchBudget {
         stop_by: context
             .deadline
-            .checked_sub(REQUEST_ROOM)
+            .checked_sub(MATCH_REQUEST_ROOM)
             .unwrap_or_else(Instant::now),
         max_searches: MATCH_SEARCHES_PER_CALL,
         cancelled: context.cancelled.clone(),

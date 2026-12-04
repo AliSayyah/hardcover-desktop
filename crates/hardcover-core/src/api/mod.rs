@@ -2,7 +2,7 @@
 
 mod journal;
 mod markup;
-mod matching;
+pub(crate) mod matching;
 mod model;
 mod queries;
 #[cfg(test)]
@@ -526,11 +526,26 @@ impl Client {
         page: u32,
         per_page: u32,
     ) -> Result<RawSearch> {
+        self.raw_search_at(self.priority_of(op, doc), op, doc, query, page, per_page)
+    }
+
+    /// [`Client::raw_search`] in `priority`'s lane, which only
+    /// `match_books` chooses itself.
+    fn raw_search_at(
+        &self,
+        priority: Priority,
+        op: &str,
+        doc: &str,
+        query: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<RawSearch> {
         #[derive(Deserialize)]
         struct Data {
             search: Option<RawSearch>,
         }
-        let data: Data = self.query(
+        let data: Data = self.query_at(
+            priority,
             op,
             doc,
             json!({ "query": query, "page": page, "perPage": per_page }),
@@ -2349,9 +2364,21 @@ impl Client {
         variables: Value,
         timeout: Duration,
     ) -> Result<T> {
+        self.query_at(self.priority_of(op, doc), op, doc, variables, timeout)
+    }
+
+    /// [`Client::query`] in `priority`'s lane rather than the one
+    /// [`Client::priority_of`] picks.
+    fn query_at<T: DeserializeOwned>(
+        &self,
+        priority: Priority,
+        op: &str,
+        doc: &str,
+        variables: Value,
+        timeout: Duration,
+    ) -> Result<T> {
         let mut body = json!({ "operationName": op, "query": doc });
         body["variables"] = variables;
-        let priority = self.priority_of(op, doc);
         let mutation = is_mutation(doc);
         let mut auth_retried = false;
         // Set once a 429 is retried: the retry must get out by then.
