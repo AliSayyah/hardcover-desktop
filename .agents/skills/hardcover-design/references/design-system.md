@@ -580,6 +580,15 @@ Counts as meters, for a list of names or a whole split a few ways.
   sequence on Home or a page (Continue reading, Coming soon, reviews) uses
   **sequence rows**: no fill, a hairline between rows (none above the
   first), 12 above and below (16 for reviews). Their titles are text buttons.
+- **Catalogue row with a reason** (an assistant's page): the catalogue row
+  with a third line under the author, why the book is there, a muted
+  `caption` of at most two lines (cut with "…", right-to-left through
+  `WrappingText`). Every row of such a list keeps the room its longest
+  reason needs at the list's width (one line when each fits on one,
+  else two), with or without a reason, so the rows are one height and
+  the cover stays at the top beside the title. It ends in the action lane, 136 wide, as an
+  upcoming row does: a small ghost "Want to read" with a plus icon, or the
+  StatusChip once the book is on a shelf.
 - **Upcoming row** (`upcoming/row.rs`, shared by Home and the Coming soon
   list), a sequence row:
   - an sm cover (usually a cloth cover; unreleased books rarely have one);
@@ -1383,6 +1392,27 @@ features ("Hidden Gem Fantasy"), over Discover, with Back.
   sentence with "Try again". Without `read:vibes` no vibe's page can be
   reached: Discover hides what opens them.
 
+### An assistant's page
+
+Books an AI assistant picked for the reader (`show_books`), over whatever
+is shown, with Back (named after its title from the page above it). Each
+call is a page of its own; the last ten of the session are kept.
+- **Header:** inset 32. The `page-title` is the assistant's title, which
+  wraps. Under it the assistant's intro, muted, at the prose measure, then
+  one muted, tabular line: "Picked by Claude Code · 8 books". The words are
+  the assistant's, shown as plain text, never markup; they are capped in
+  length before they reach the page, so nothing is cut but a reason past
+  two lines.
+- **Rows:** catalogue rows with a reason (Rows), in the assistant's order,
+  16 below the header. Enter or a double click opens the book page; in a
+  wide window the selected book shows in the pane (Wide windows). "Want to
+  read" adds the book without selecting or opening its row; it is no Tab
+  stop, so the list stays one, and the keyboard reaches the same command
+  through the book's status menu in the pane or on its page.
+- **States:** skeleton rows while loading; a failed load is the region's
+  `LoadFailed` with "Try again"; a page with no book Hardcover knows is the
+  list's empty state; a page no longer kept says "This page is gone".
+
 ### Stats (a destination)
 
 What the reader finished, how, what it was and how they rated it, from the
@@ -1628,3 +1658,7 @@ commit that fixes it.
   book view's buttons focus is handed to after an in-place change) follow
   the rule; a switch can't be given a handle.
 - Empty-state icons are Lucide's, at stroke 2, not 1.5.
+- A list's rows are one height: the kit's list measures one row and sizes
+  every row from it. A list whose rows may carry a reason (an assistant's
+  page) keeps on every row the lines its longest reason needs (one, or
+  two when any wraps), with or without one.

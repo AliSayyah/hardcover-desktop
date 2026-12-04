@@ -1,7 +1,7 @@
 //! The catalogue as this session has fetched it, shared by every view: a
 //! book's details, similar books, other readers' reviews and editions,
 //! series and author pages, Discover's periods, a list's books, a vibe's
-//! books and a tag's books.
+//! books, a tag's books and the books of an assistant's page.
 //!
 //! Each is a [`Shared`] store, one entity per kind, holding a [`Resource`]
 //! per id. Views ask for what they show ([`Catalog`]'s `request_*`) and
@@ -28,6 +28,7 @@ use hardcover_core::{
 
 use super::{Binding, Demand, Resource};
 use crate::io::Priority;
+use crate::picks::PicksId;
 use crate::session::SessionScope;
 
 /// A key's value, loading state or failure changed.
@@ -261,6 +262,9 @@ pub struct Catalog {
     pub list_books: Entity<Shared<ListId, Paged<ListBook>>>,
     pub vibe_books: Entity<Shared<VibeBooksKey, VibeBooks>>,
     pub tag_books: Entity<Shared<TagBooksKey, Paged<TagBook>>>,
+    /// The books of an assistant's page (`picks`), those Hardcover knows,
+    /// in the assistant's order.
+    pub picks: Entity<Shared<PicksId, Vec<BookSummary>>>,
 }
 
 struct CatalogGlobal(Catalog);
@@ -282,6 +286,7 @@ impl Catalog {
             list_books: cx.new(|_| Shared::new(s(), READ_LISTS, Priority::Interactive)),
             vibe_books: cx.new(|_| Shared::new(s(), READ_CATALOG, Priority::Interactive)),
             tag_books: cx.new(|_| Shared::new(s(), READ_CATALOG, Priority::Interactive)),
+            picks: cx.new(|_| Shared::new(s(), READ_CATALOG, Priority::Interactive)),
         };
         cx.set_global(CatalogGlobal(catalog.clone()));
         catalog
@@ -540,6 +545,26 @@ impl Catalog {
                 // Votes change between requests: a book that moved into
                 // the next page shows once.
                 |paged, page| paged.then(page, |a, b| a.book.id == b.book.id),
+                cx,
+            );
+        });
+    }
+
+    /// Asks for the books of an assistant's page: `ids`, in their order,
+    /// all at once (two requests for 50: `books_by_ids` takes 25). A book
+    /// Hardcover doesn't know is left out.
+    pub fn request_picks(&self, id: PicksId, ids: Vec<BookId>, demand: Demand, cx: &mut App) {
+        self.picks.update(cx, |s, cx| {
+            s.request(
+                id,
+                demand,
+                move |c| {
+                    let mut books = Vec::with_capacity(ids.len());
+                    for chunk in ids.chunks(hardcover_core::api::BOOKS_BY_IDS_LIMIT) {
+                        books.extend(c.books_by_ids(chunk)?);
+                    }
+                    Ok(books)
+                },
                 cx,
             );
         });

@@ -34,22 +34,30 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
-use gpui_kit::component::{IconName, IndexPath, h_flex};
+use gpui_kit::component::{Disableable as _, IconName, IndexPath, h_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _,
 };
+use hardcover_core::auth::scopes::WRITE_LIBRARY;
 use hardcover_core::{BookId, BookSummary, ReadingStatus};
 
 use super::navigation::{self, Page};
 use crate::book::detail_view::{BookDetailView, Subject};
+use crate::chip::StatusChip;
 use crate::design::{colors, size};
-use crate::format::average_rating_text;
-use crate::library::book_row::{BookRow, loading_rows};
+use crate::format::{average_rating_text, needs_permission};
+use crate::library::book_row::{BookRow, loading_rows, reason_lines};
 use crate::library::model::LibraryModel;
+use crate::library::writes;
 use crate::resource::Demand;
+use crate::session;
+use crate::ui::Lane;
+use crate::ui::kit::SmallControl as _;
 use crate::ui::reveal::RevealScroll as _;
 use crate::ui::{
     ListRow as _, RowFocus, empty_state, on_keyboard_entry, region_width, select_first_row,
@@ -99,7 +107,7 @@ pub fn page_list<D: ListDelegate>(list: &Entity<ListState<D>>) -> List<D> {
 
 /// Gives the list focus after a catalogue page loads, if the page's fallback
 /// control still owns focus.
-pub(super) fn focus_list_if_fallback_is_focused(
+pub(crate) fn focus_list_if_fallback_is_focused(
     list: &Entity<ListState<CatalogBooks>>,
     fallback: Option<FocusHandle>,
     window: &mut Window,
@@ -454,6 +462,16 @@ pub struct CatalogBooks {
     beside: Rc<Cell<bool>>,
     /// A paged list's next page, while Hardcover has more.
     more: Option<LoadMore>,
+    /// Why each book is in the list, under its author (an assistant's
+    /// page, [`Self::set_reasons`]).
+    reasons: HashMap<BookId, SharedString>,
+    /// A reason's width as the rows are laid out, and the lines every row
+    /// keeps for the reasons at that width and rem.
+    reason_width: Rc<Cell<Option<Pixels>>>,
+    reason_lines: Option<(Option<Pixels>, Pixels, usize)>,
+    /// Each row ends in the action lane: Want to read for a book not in the
+    /// library, else its StatusChip ([`Self::set_quick_add`]).
+    quick_add: bool,
 }
 
 impl CatalogBooks {
@@ -485,6 +503,82 @@ impl CatalogBooks {
     pub fn book_at(&self, ix: usize) -> Option<BookSummary> {
         self.rows.get(ix).map(|row| row.book.clone())
     }
+
+    /// Why each book is in the list, shown under its author. While any
+    /// book has one, every row keeps the room its longest reason needs (one
+    /// line or two, `book_row::reason_lines`), so the rows stay one height.
+    pub fn set_reasons(&mut self, reasons: HashMap<BookId, SharedString>) {
+        self.reasons = reasons;
+        self.reason_lines = None;
+    }
+
+    /// The lines every row keeps for a reason, worked out again only when
+    /// the width or the rem changes.
+    fn reason_lines(&mut self, window: &Window) -> usize {
+        let width = self.reason_width.get();
+        let rem = window.rem_size();
+        if let Some((w, r, lines)) = self.reason_lines
+            && w == width
+            && r == rem
+        {
+            return lines;
+        }
+        let lines = reason_lines(self.reasons.values(), width, window);
+        self.reason_lines = Some((width, rem, lines));
+        lines
+    }
+
+    /// The reasons shown, for tests.
+    #[cfg(test)]
+    pub fn reasons_for_tests(&self) -> &HashMap<BookId, SharedString> {
+        &self.reasons
+    }
+
+    /// Ends each row in the action lane, as an upcoming row does: a small
+    /// "Want to read" for a book not in the library (disabled without
+    /// `write:library`, with the reason), else its StatusChip. The button
+    /// is no Tab stop, so the list stays one: the keyboard reaches the
+    /// command through the book's status menu, in the pane or on its page.
+    pub fn set_quick_add(&mut self, quick_add: bool) {
+        self.quick_add = quick_add;
+    }
+}
+
+/// A quick-add row's action: "Want to read", or the StatusChip once the book
+/// is on a shelf.
+fn quick_add_action(
+    book: BookId,
+    status: Option<ReadingStatus>,
+    model: &Entity<LibraryModel>,
+    cx: &App,
+) -> AnyElement {
+    if let Some(status) = status {
+        return StatusChip(status).into_any_element();
+    }
+    let adding = model.read(cx).is_adding(book);
+    let can_write = session::has_scope(cx, WRITE_LIBRARY);
+    let model = model.clone();
+    let button = Button::new(("catalog-want-to-read", book.get().cast_unsigned()))
+        .ghost()
+        .small_control()
+        .icon(IconName::Plus)
+        .label("Want to read")
+        .tab_stop(false)
+        .loading(adding)
+        .disabled(adding || !can_write)
+        .when(!can_write, |this| {
+            this.tooltip(needs_permission(WRITE_LIBRARY))
+        })
+        .on_click(move |_, window, cx| {
+            // The kit's button lets the click go on to the row, which would
+            // select it, or open the book in a narrow window.
+            cx.stop_propagation();
+            writes::add_to_library(&model, book, ReadingStatus::WantToRead, window, cx);
+        });
+    let action = div().child(button);
+    #[cfg(test)]
+    let action = action.debug_selector(move || format!("want-to-read-{book}"));
+    action.into_any_element()
 }
 
 impl ListDelegate for CatalogBooks {
@@ -502,16 +596,31 @@ impl ListDelegate for CatalogBooks {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let focused = self.focus.shows_focus(ix, window);
+        let reason_lines = self.reason_lines(window);
         let row = self.rows.get(ix.row)?;
         let status = self
             .model
             .read(cx)
             .entry_for_book(row.book.id)
             .map(|e| e.status);
+        let shown_status = if self.quick_add { None } else { status };
+        let book_row = BookRow::for_catalog(&row.book, row.details.clone(), shown_status)
+            .reason(self.reasons.get(&row.book.id).cloned(), reason_lines)
+            .measure_reason(self.reason_width.clone());
+        let content = if self.quick_add {
+            h_flex()
+                .w_full()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(book_row))
+                .child(Lane::action().child(quick_add_action(row.book.id, status, &self.model, cx)))
+                .into_any_element()
+        } else {
+            book_row.into_any_element()
+        };
         let item = ListItem::new(("catalog-book", row.book.id.get().cast_unsigned()))
             .list_row(focused, cx)
             .accessibility_label(row.book.title.clone())
-            .child(BookRow::for_catalog(&row.book, row.details.clone(), status));
+            .child(content);
         Some(select_on_click(item, ix, &self.beside, cx))
     }
 
@@ -571,6 +680,10 @@ pub fn new_list(
                 focus: RowFocus::default(),
                 beside: pane.beside.clone(),
                 more: None,
+                reasons: HashMap::new(),
+                reason_width: Rc::default(),
+                reason_lines: None,
+                quick_add: false,
             },
             window,
             cx,

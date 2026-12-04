@@ -1,5 +1,5 @@
 //! Catalogue pages (a series, an author, a book, the books coming soon, a
-//! vibe, a tag, Trending, Add series) and the history of the ones opened
+//! vibe, a tag, Trending, Add series, an assistant's page) and the history of the ones opened
 //! since the last sidebar destination.
 //!
 //! Any view can open a page through the [`Navigator`] global; the workspace
@@ -13,6 +13,7 @@ use hardcover_core::{
 
 use super::tag::Tag;
 use crate::library::tag_filter::TagPick;
+use crate::picks::PicksId;
 use crate::ui::focus::FocusReturn;
 
 /// A catalogue page.
@@ -40,6 +41,9 @@ pub enum Page {
     Trending(TrendingPeriod),
     /// The series of the library not followed yet, opened from Series.
     AddSeries,
+    /// Books an assistant picked (`show_books`), opened over whatever is
+    /// shown; each call is a page of its own.
+    Picks(PicksId),
 }
 
 impl Page {

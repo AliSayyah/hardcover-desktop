@@ -183,6 +183,7 @@ impl Render for Gallery {
             .child(sequence(cx))
             .child(series_strips(cx))
             .child(list_rows(cx))
+            .child(reason_rows())
             .child(blocks_and_properties(cx))
             .child(chips_and_tags(&self.chip_keys))
             .child(moods_and_votes(cx))
@@ -589,6 +590,76 @@ fn list_row(ix: usize, title: &'static str, selected: bool, focused: bool, cx: &
                         .child(Meter::new(("g-row-meter", ix), 66., "Reading progress").thin()),
                 ),
         )
+}
+
+/// An assistant's page's rows: a reason under the author (one line, two
+/// lines cut, Persian, none with its room kept), then the action lane.
+fn reason_rows() -> AnyElement {
+    use crate::chip::StatusChip;
+    use crate::library::book_row::BookRow;
+    use hardcover_core::{BookId, BookSummary, ReadingStatus};
+    let row = |ix: i64, title: &str, author: &str, reason: Option<&str>, status| {
+        let book = BookSummary::new(BookId::new(ix), title);
+        let action = match status {
+            Some(status) => StatusChip(status).into_any_element(),
+            None => Button::new(("g-reason-add", ix.cast_unsigned()))
+                .ghost()
+                .small_control()
+                .icon(IconName::Plus)
+                .label("Want to read")
+                .into_any_element(),
+        };
+        ListItem::new(("g-reason-row", ix.cast_unsigned())).child(
+            h_flex()
+                .w_full()
+                .gap_3()
+                .child(
+                    div().flex_1().min_w_0().child(
+                        BookRow::for_catalog(&book, author.to_owned(), None)
+                            .reason(reason.map(|r| r.to_owned().into()), 2),
+                    ),
+                )
+                .child(Lane::action().child(action)),
+        )
+    };
+    specimen(
+        "Catalogue rows with a reason (an assistant's page)",
+        v_flex()
+            .w(size::PAGE_BESIDE_PANE)
+            .p_2()
+            .child(row(
+                1,
+                "Project Hail Mary",
+                "Andy Weir · 2021",
+                Some("A lone scientist, a friendship and a lot of problem solving."),
+                Some(ReadingStatus::CurrentlyReading),
+            ))
+            .child(row(
+                2,
+                "The Left Hand of Darkness",
+                "Ursula K. Le Guin · 1969",
+                Some(
+                    "Slow and thoughtful, about a world without fixed gender, an envoy who \
+                     doesn't fit and a long walk across the ice that changes both travellers; \
+                     the kind of book that stays with you for years after.",
+                ),
+                None,
+            ))
+            .child(row(
+                3,
+                "ملت عشق",
+                "الیف شافاک",
+                Some("رمانی درباره‌ی شمس و مولانا، با دو داستان در هم (و پایانی آرام)."),
+                None,
+            ))
+            .child(row(
+                4,
+                "Children of Dune",
+                "Frank Herbert · 1976",
+                None,
+                None,
+            )),
+    )
 }
 
 fn list_rows(cx: &App) -> AnyElement {

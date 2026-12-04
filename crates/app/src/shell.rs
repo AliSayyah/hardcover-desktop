@@ -46,6 +46,7 @@ use crate::library::shelf_tags::ShelfTagsModel;
 use crate::lists::list_view::ListView;
 use crate::lists::model::{ListsEvent, ListsModel};
 use crate::lists::sidebar::lists_section;
+use crate::picks::{PicksModel, PicksView};
 use crate::resource::{self, Catalog};
 use crate::search::search_view::SearchView;
 use crate::series::add_view::AddSeriesView;
@@ -174,6 +175,7 @@ impl Shell {
         GoalsModel::release(cx);
         VibesModel::release(cx);
         FollowsModel::release(cx);
+        PicksModel::release(cx);
         Catalog::release(cx);
         let sign_in = cx.new(|cx| {
             if keyring_unavailable {
@@ -282,6 +284,10 @@ pub struct Workspace {
     vibe_page: Entity<VibeView>,
     tag_page: Entity<TagView>,
     trending_page: Entity<TrendingView>,
+    /// The assistants' pages (`show_books`), owned here and found through
+    /// their global, and the view that shows one.
+    _picks: Entity<PicksModel>,
+    picks_page: Entity<PicksView>,
     series: Entity<SeriesModel>,
     shelf_tags: Entity<ShelfTagsModel>,
     series_view: Entity<SeriesTrackerView>,
@@ -323,6 +329,8 @@ impl Workspace {
         let vibe_page = cx.new(|cx| VibeView::new(model.clone(), window, cx));
         let tag_page = cx.new(|cx| TagView::new(model.clone(), window, cx));
         let trending_page = cx.new(|cx| TrendingView::new(&model, window, cx));
+        let picks = PicksModel::init(cx);
+        let picks_page = cx.new(|cx| PicksView::new(&model, window, cx));
         let list_page = cx.new(|cx| ListView::new(lists.clone(), model.clone(), window, cx));
         let shelf_tags = cx.new(|cx| ShelfTagsModel::new(session.clone(), model.clone(), cx));
         let library = cx.new(|cx| LibraryView::new(model.clone(), shelf_tags.clone(), window, cx));
@@ -443,6 +451,8 @@ impl Workspace {
             vibe_page,
             tag_page,
             trending_page,
+            _picks: picks,
+            picks_page,
             series,
             shelf_tags,
             series_view,
@@ -635,6 +645,9 @@ impl Workspace {
             Some(Page::Trending(_)) => self
                 .trending_page
                 .update(cx, |p, cx| p.revalidate(shown_again, cx)),
+            Some(Page::Picks(_)) => self
+                .picks_page
+                .update(cx, |p, cx| p.revalidate(shown_again, cx)),
             None => match self.destination {
                 Destination::Search => self
                     .search
@@ -729,6 +742,7 @@ impl Workspace {
             Some(Page::Trending(period)) => self
                 .trending_page
                 .update(cx, |p, cx| p.show(period, window, cx)),
+            Some(Page::Picks(id)) => self.picks_page.update(cx, |p, cx| p.show(id, window, cx)),
             None => return,
         }
         self.revalidate_visible(true, cx);
@@ -760,6 +774,11 @@ impl Workspace {
                 self.trending_page
                     .update(cx, |p, cx| p.focus(&fallback, window, cx));
             }
+            Some(Page::Picks(_)) => {
+                let fallback = self.page_focus.clone();
+                self.picks_page
+                    .update(cx, |p, cx| p.focus(&fallback, window, cx));
+            }
             Some(Page::AddSeries) => self.add_series_page.update(cx, |p, cx| p.focus(window, cx)),
             Some(Page::Book(_) | Page::Upcoming) => window.focus(&self.page_focus, cx),
             None => {}
@@ -783,6 +802,7 @@ impl Workspace {
             Page::Vibe(_) => self.vibe_page.clone().into_any_element(),
             Page::Tag { .. } => self.tag_page.clone().into_any_element(),
             Page::Trending(_) => self.trending_page.clone().into_any_element(),
+            Page::Picks(_) => self.picks_page.clone().into_any_element(),
         };
         let tools = match page {
             Page::Book(_) => tools_of(&self.book_page, window, cx),
@@ -819,8 +839,10 @@ impl Workspace {
                 |list| SharedString::from(list.name.clone()),
             ),
         };
-        let vibe_name = match self.pages.previous() {
+        // A name only the page's own view knows.
+        let named = match self.pages.previous() {
             Some(Page::Vibe(id)) => self.vibe_page.read(cx).name(*id, cx),
+            Some(Page::Picks(id)) => PicksView::title(*id, cx),
             _ => None,
         };
         let previous = self.pages.previous().map(|page| match page {
@@ -837,9 +859,10 @@ impl Workspace {
                 .read(cx)
                 .name(*id, cx)
                 .map_or(BackTo::Unnamed, BackTo::Named),
-            Page::Vibe(_) => vibe_name.as_deref().map_or(BackTo::Unnamed, BackTo::Named),
+            Page::Vibe(_) => named.as_deref().map_or(BackTo::Unnamed, BackTo::Named),
             Page::Tag { tag, .. } => BackTo::Named(tag.name()),
             Page::Trending(_) => BackTo::Named("Trending"),
+            Page::Picks(_) => named.as_deref().map_or(BackTo::Unnamed, BackTo::Named),
         });
         back_label(previous, &destination)
     }

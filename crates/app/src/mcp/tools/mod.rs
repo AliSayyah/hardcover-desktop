@@ -156,6 +156,7 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("search", catalog::search),
     ("book", catalog::book),
     ("open_in_app", app::open_in_app),
+    ("show_books", app::show_books),
     ("reading_digest", reading::reading_digest),
     ("goals", reading::goals),
     ("stats", reading::stats),

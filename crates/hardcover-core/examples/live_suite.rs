@@ -470,6 +470,20 @@ fn catalogue(c: &Client, me: &User, s: &mut Suite) {
                 )
             })
     });
+    // `show_books` reports the ids Hardcover doesn't know as those missing
+    // from the answer: an unknown id must be left out, not an error.
+    s.record(S, "books by ids, an unknown one left out", {
+        let unknown = BookId::new(i64::from(i32::MAX) - 7);
+        c.books_by_ids(&[DUNE, unknown, HAIL_MARY])
+            .map_err(Fail::from)
+            .and_then(|books| {
+                let ids: Vec<BookId> = books.iter().map(|b| b.id).collect();
+                ensure(
+                    ids == [DUNE, HAIL_MARY],
+                    format!("the two known books only: got {ids:?}"),
+                )
+            })
+    });
     for (period, name) in [
         (TrendingPeriod::Week, "week"),
         (TrendingPeriod::Month, "month"),

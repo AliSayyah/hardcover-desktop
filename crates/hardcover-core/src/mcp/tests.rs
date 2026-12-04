@@ -635,6 +635,88 @@ fn search_and_open_arguments_are_parsed() {
 }
 
 #[test]
+fn show_books_arguments_are_plain_text_within_limits() {
+    use catalogue::{Pick, ShowBooksArgs};
+    let parsed = ShowBooksArgs::parse(&args(json!({
+        "title": "  Short,\n cozy\tsci-fi ",
+        "intro": "One.\u{7}  Two.",
+        "books": [
+            { "book_id": 3, "reason": " Found\nfamily. " },
+            { "book_id": "4" },
+            { "book_id": 3, "reason": "again" },
+            { "book_id": 5, "reason": "   " },
+        ],
+    })))
+    .unwrap();
+    assert_eq!(parsed.title, "Short, cozy sci-fi");
+    assert_eq!(parsed.intro.as_deref(), Some("One. Two."));
+    assert_eq!(
+        parsed.books,
+        [
+            Pick {
+                book: BookId::new(3),
+                reason: Some("Found family.".into())
+            },
+            Pick {
+                book: BookId::new(4),
+                reason: None
+            },
+            Pick {
+                book: BookId::new(5),
+                reason: None
+            },
+        ],
+        "a repeat keeps its first place and reason; a blank reason is none"
+    );
+
+    let spoofed = ShowBooksArgs::parse(&args(json!({
+        "title": "Cozy \u{202E}if-ics\u{202C} picks",
+        "books": [{ "book_id": 1, "reason": "\u{2067}می\u{200C}خواهم\u{2069} \u{200F}" }],
+    })))
+    .unwrap();
+    assert_eq!(
+        spoofed.title, "Cozy if-ics picks",
+        "no override reverses it"
+    );
+    assert_eq!(
+        spoofed.books[0].reason.as_deref(),
+        Some("می\u{200C}خواهم \u{200F}"),
+        "isolates go; the non-joiner and the mark stay"
+    );
+
+    let book = |n: i64| json!({ "book_id": n });
+    let fails = |value: Value| ShowBooksArgs::parse(&args(value)).unwrap_err();
+    assert!(fails(json!({ "books": [book(1)] })).contains("`title` is required"));
+    assert!(fails(json!({ "title": " ", "books": [book(1)] })).contains("`title`"));
+    assert!(fails(json!({ "title": "T" })).contains("`books` is required"));
+    assert!(fails(json!({ "title": "T", "books": [] })).contains("at least one"));
+    let many: Vec<Value> = (1..=51).map(book).collect();
+    assert!(fails(json!({ "title": "T", "books": many })).contains("at most 50"));
+    let fifty: Vec<Value> = (1..=50).map(book).collect();
+    assert!(ShowBooksArgs::parse(&args(json!({ "title": "T", "books": fifty }))).is_ok());
+    let long = "x".repeat(catalogue::SHOW_BOOKS_TITLE_MAX + 1);
+    assert!(fails(json!({ "title": long, "books": [book(1)] })).contains("keep it to 80"));
+    let persian = "ک".repeat(catalogue::SHOW_BOOKS_TITLE_MAX);
+    assert!(
+        ShowBooksArgs::parse(&args(json!({ "title": persian, "books": [book(1)] }))).is_ok(),
+        "counted in characters, not bytes"
+    );
+    let reason = "y".repeat(catalogue::SHOW_BOOKS_REASON_MAX + 1);
+    assert!(
+        fails(json!({ "title": "T", "books": [{ "book_id": 1, "reason": reason }] }))
+            .contains("books[0].reason")
+    );
+    assert!(fails(json!({ "title": "T", "books": [{ "reason": "r" }] })).contains("book_id"));
+    assert!(fails(json!({ "title": "T", "books": [{ "book_id": 0 }] })).contains("positive"));
+    assert!(fails(json!({ "title": "T", "books": [7] })).contains("must be an object"));
+    assert!(
+        fails(json!({ "title": "T", "books": [{ "book_id": 1, "why": "x" }] }))
+            .contains("Unknown argument `why`")
+    );
+    assert!(fails(json!({ "title": "T", "books": [book(1)], "x": 1 })).contains("Unknown"));
+}
+
+#[test]
 fn the_schema_check_finds_what_breaks_it() {
     let schema = catalogue::tool("open_in_app")
         .unwrap()
