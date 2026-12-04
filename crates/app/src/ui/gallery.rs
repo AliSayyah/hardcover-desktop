@@ -616,7 +616,7 @@ fn reason_rows() -> AnyElement {
                 .child(
                     div().flex_1().min_w_0().child(
                         BookRow::for_catalog(&book, author.to_owned(), None)
-                            .reason(reason.map(|r| r.to_owned().into()), true),
+                            .reason(reason.map(|r| r.to_owned().into()), 2),
                     ),
                 )
                 .child(Lane::action().child(action)),

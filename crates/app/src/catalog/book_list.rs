@@ -51,7 +51,7 @@ use crate::book::detail_view::{BookDetailView, Subject};
 use crate::chip::StatusChip;
 use crate::design::{colors, size};
 use crate::format::{average_rating_text, needs_permission};
-use crate::library::book_row::{BookRow, loading_rows};
+use crate::library::book_row::{BookRow, loading_rows, reason_lines};
 use crate::library::model::LibraryModel;
 use crate::library::writes;
 use crate::resource::Demand;
@@ -465,6 +465,10 @@ pub struct CatalogBooks {
     /// Why each book is in the list, under its author (an assistant's
     /// page, [`Self::set_reasons`]).
     reasons: HashMap<BookId, SharedString>,
+    /// A reason's width as the rows are laid out, and the lines every row
+    /// keeps for the reasons at that width and rem.
+    reason_width: Rc<Cell<Option<Pixels>>>,
+    reason_lines: Option<(Option<Pixels>, Pixels, usize)>,
     /// Each row ends in the action lane: Want to read for a book not in the
     /// library, else its StatusChip ([`Self::set_quick_add`]).
     quick_add: bool,
@@ -501,10 +505,27 @@ impl CatalogBooks {
     }
 
     /// Why each book is in the list, shown under its author. While any
-    /// book has one, every row keeps the room of a reason, so the rows stay
-    /// one height.
+    /// book has one, every row keeps the room its longest reason needs (one
+    /// line or two, `book_row::reason_lines`), so the rows stay one height.
     pub fn set_reasons(&mut self, reasons: HashMap<BookId, SharedString>) {
         self.reasons = reasons;
+        self.reason_lines = None;
+    }
+
+    /// The lines every row keeps for a reason, worked out again only when
+    /// the width or the rem changes.
+    fn reason_lines(&mut self, window: &Window) -> usize {
+        let width = self.reason_width.get();
+        let rem = window.rem_size();
+        if let Some((w, r, lines)) = self.reason_lines
+            && w == width
+            && r == rem
+        {
+            return lines;
+        }
+        let lines = reason_lines(self.reasons.values(), width, window);
+        self.reason_lines = Some((width, rem, lines));
+        lines
     }
 
     /// The reasons shown, for tests.
@@ -575,6 +596,7 @@ impl ListDelegate for CatalogBooks {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let focused = self.focus.shows_focus(ix, window);
+        let reason_lines = self.reason_lines(window);
         let row = self.rows.get(ix.row)?;
         let status = self
             .model
@@ -582,10 +604,9 @@ impl ListDelegate for CatalogBooks {
             .entry_for_book(row.book.id)
             .map(|e| e.status);
         let shown_status = if self.quick_add { None } else { status };
-        let book_row = BookRow::for_catalog(&row.book, row.details.clone(), shown_status).reason(
-            self.reasons.get(&row.book.id).cloned(),
-            !self.reasons.is_empty(),
-        );
+        let book_row = BookRow::for_catalog(&row.book, row.details.clone(), shown_status)
+            .reason(self.reasons.get(&row.book.id).cloned(), reason_lines)
+            .measure_reason(self.reason_width.clone());
         let content = if self.quick_add {
             h_flex()
                 .w_full()
@@ -660,6 +681,8 @@ pub fn new_list(
                 beside: pane.beside.clone(),
                 more: None,
                 reasons: HashMap::new(),
+                reason_width: Rc::default(),
+                reason_lines: None,
                 quick_add: false,
             },
             window,

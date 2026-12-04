@@ -14,15 +14,18 @@
 //!   The figures turn from `fg-muted` to `fg` on the selected row.
 //! - on an assistant's page, why the book is there under the author, a
 //!   muted caption of at most two lines ([`BookRow::reason`]); every row of
-//!   such a list keeps the room of two, so the rows are one height.
+//!   such a list keeps the room its longest reason needs ([`reason_lines`]:
+//!   one line when each fits on one), so the rows are one height.
 
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled as _,
-    Window, div,
+    AnyElement, App, FontFallbacks, IntoElement, ParentElement as _, Pixels, RenderOnce,
+    SharedString, Styled as _, TextRun, Window, canvas, div, font, px,
 };
 use hardcover_core::{BookSummary, LibraryEntry, ReadingStatus};
+use std::cell::Cell;
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 use crate::bidi::WrappingText;
 use crate::chip::{StatusChip, StatusIconChip};
@@ -72,9 +75,11 @@ pub struct BookRow {
     trailing: Trailing,
     selected: bool,
     compact: bool,
-    /// Why the book is here, and whether the row keeps room for it.
+    /// Why the book is here, and the lines the row keeps for it.
     reason: Option<SharedString>,
-    reason_room: bool,
+    reason_lines: usize,
+    /// Told the reason's width as the row is laid out.
+    reason_width: Option<Rc<Cell<Option<Pixels>>>>,
 }
 
 /// Lines a [`BookRow::reason`] takes at most.
@@ -112,7 +117,8 @@ impl BookRow {
             selected: false,
             compact: false,
             reason: None,
-            reason_room: false,
+            reason_lines: 0,
+            reason_width: None,
         }
     }
 
@@ -141,7 +147,8 @@ impl BookRow {
             selected: false,
             compact: false,
             reason: None,
-            reason_room: false,
+            reason_lines: 0,
+            reason_width: None,
         }
     }
 
@@ -160,7 +167,8 @@ impl BookRow {
             selected: false,
             compact: false,
             reason: None,
-            reason_room: false,
+            reason_lines: 0,
+            reason_width: None,
         }
     }
 
@@ -175,7 +183,8 @@ impl BookRow {
             selected: false,
             compact: false,
             reason: None,
-            reason_room: false,
+            reason_lines: 0,
+            reason_width: None,
         }
     }
 
@@ -186,13 +195,27 @@ impl BookRow {
     }
 
     /// Why the book is in the list (an assistant's page): a muted caption
-    /// under the author, at most [`REASON_LINES`] lines. With `room`, the
-    /// row keeps those lines even without a reason, so every row of a list
-    /// whose rows may have one is the same height (the kit's list measures
-    /// one row for all).
-    pub fn reason(mut self, reason: Option<SharedString>, room: bool) -> Self {
-        self.reason_room = room || reason.is_some();
+    /// under the author, cut to `lines` lines (at most [`REASON_LINES`]).
+    /// The row keeps those lines even without a reason, so every row of
+    /// the list is the same height (the kit's list measures one row for
+    /// all): the list gives each row the lines its longest reason needs
+    /// ([`reason_lines`]).
+    pub fn reason(mut self, reason: Option<SharedString>, lines: usize) -> Self {
+        let lines = lines.min(REASON_LINES);
+        self.reason_lines = if reason.is_some() {
+            lines.max(1)
+        } else {
+            lines
+        };
         self.reason = reason;
+        self
+    }
+
+    /// Records the reason's width in `width` as the row is laid out, and
+    /// draws again on the next frame when it changed, so [`reason_lines`]
+    /// follows the list's width.
+    pub fn measure_reason(mut self, width: Rc<Cell<Option<Pixels>>>) -> Self {
+        self.reason_width = Some(width);
         self
     }
 
@@ -267,21 +290,38 @@ impl RenderOnce for BookRow {
                 Some(Lane::fit().child(StatusChip(status)).into_any_element())
             }
         };
-        #[expect(clippy::cast_precision_loss, reason = "two lines")]
-        let reason_height = TypeRole::Caption.line_height() * REASON_LINES as f32;
-        let reason = self.reason_room.then(|| {
+        let lines = self.reason_lines;
+        #[expect(clippy::cast_precision_loss, reason = "two lines at most")]
+        let reason_height = TypeRole::Caption.line_height() * lines as f32;
+        let reason = (lines > 0).then(|| {
+            let measure = self.reason_width.map(|cell| {
+                canvas(
+                    move |bounds, window, _| {
+                        let width = bounds.size.width;
+                        if cell.get() != Some(width) {
+                            cell.set(Some(width));
+                            crate::ui::refresh_after_draw(window);
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0()
+            });
             div()
+                .relative()
                 .caption(cx)
                 .h(reason_height)
                 .overflow_hidden()
+                .children(measure)
                 .children(
                     self.reason
-                        .map(|reason| WrappingText::new(reason).line_clamp(REASON_LINES)),
+                        .map(|reason| WrappingText::new(reason).line_clamp(lines)),
                 )
         });
         // A row with a reason is taller than its cover: the cover stays at
         // the top, beside the title.
-        let row = if self.reason_room {
+        let row = if lines > 0 {
             h_flex().items_start()
         } else {
             h_flex()
@@ -307,6 +347,54 @@ impl RenderOnce for BookRow {
     }
 }
 
+/// The lines a list's rows keep for their reasons: none when no book has
+/// one, one when each fits on a line `width` wide, else [`REASON_LINES`]
+/// (also while the width isn't known yet: a row is never cut short).
+pub fn reason_lines<'a>(
+    reasons: impl IntoIterator<Item = &'a SharedString>,
+    width: Option<Pixels>,
+    window: &Window,
+) -> usize {
+    let mut reasons = reasons.into_iter().peekable();
+    if reasons.peek().is_none() {
+        return 0;
+    }
+    let Some(width) = width else {
+        return REASON_LINES;
+    };
+    // A pixel to spare for rounding.
+    let room = width - px(1.);
+    if reasons.all(|reason| caption_width(reason, window) <= room) {
+        1
+    } else {
+        REASON_LINES
+    }
+}
+
+/// How wide `text` is set on one line in the caption role, Persian and
+/// Arabic in Vazirmatn as `WrappingText` sets them.
+fn caption_width(text: &SharedString, window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let (size_px, _) = TypeRole::Caption.scale();
+    let mut font = font(TypeRole::Caption.family().name());
+    font.weight = TypeRole::Caption.weight();
+    font.fallbacks = Some(FontFallbacks::from_fonts(vec![
+        crate::fonts::VAZIRMATN.to_owned(),
+    ]));
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: gpui_kit::black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.clone(), rem * (size_px / 16.), &[run], None)
+        .width
+}
+
 /// A collection's rows while it loads: skeleton rows at the list's 8 inset,
 /// 2 apart, in place of the kit's spinner.
 pub fn loading_rows() -> impl IntoElement {
@@ -315,4 +403,39 @@ pub fn loading_rows() -> impl IntoElement {
         .p_2()
         .gap_0p5()
         .children((0..6).map(|_| SkeletonRow::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{SharedString, TestAppContext, px};
+
+    use super::{REASON_LINES, reason_lines};
+
+    #[gpui_kit::test]
+    fn a_list_keeps_the_lines_its_longest_reason_needs(cx: &mut TestAppContext) {
+        let cx = cx.add_empty_window();
+        let short: SharedString = "Funny survival on Mars.".into();
+        let long: SharedString = "Long, dense and rewarding when you want a challenge for a \
+            whole month or more of reading time."
+            .into();
+        cx.update(|window, _| {
+            let none: [&SharedString; 0] = [];
+            assert_eq!(reason_lines(none, Some(px(400.)), window), 0, "no reasons");
+            assert_eq!(
+                reason_lines([&short], None, window),
+                REASON_LINES,
+                "until the width is known"
+            );
+            let one_line = super::caption_width(&long, window) + px(2.);
+            assert_eq!(reason_lines([&short, &long], Some(one_line), window), 1);
+            let narrow = super::caption_width(&long, window) - px(2.);
+            assert!(narrow > super::caption_width(&short, window));
+            assert_eq!(
+                reason_lines([&short, &long], Some(narrow), window),
+                REASON_LINES,
+                "the long one wraps"
+            );
+            assert_eq!(reason_lines([&short], Some(narrow), window), 1);
+        });
+    }
 }

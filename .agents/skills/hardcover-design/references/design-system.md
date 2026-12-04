@@ -583,9 +583,10 @@ Counts as meters, for a list of names or a whole split a few ways.
 - **Catalogue row with a reason** (an assistant's page): the catalogue row
   with a third line under the author, why the book is there, a muted
   `caption` of at most two lines (cut with "…", right-to-left through
-  `WrappingText`). Every row of such a list keeps the room of two lines,
-  with or without a reason, so the rows are one height and the cover stays
-  at the top beside the title. It ends in the action lane, 136 wide, as an
+  `WrappingText`). Every row of such a list keeps the room its longest
+  reason needs at the list's width (one line when each fits on one,
+  else two), with or without a reason, so the rows are one height and
+  the cover stays at the top beside the title. It ends in the action lane, 136 wide, as an
   upcoming row does: a small ghost "Want to read" with a plus icon, or the
   StatusChip once the book is on a shelf.
 - **Upcoming row** (`upcoming/row.rs`, shared by Home and the Coming soon
@@ -1659,4 +1660,5 @@ commit that fixes it.
 - Empty-state icons are Lucide's, at stroke 2, not 1.5.
 - A list's rows are one height: the kit's list measures one row and sizes
   every row from it. A list whose rows may carry a reason (an assistant's
-  page) keeps the room of two lines on every row, with or without one.
+  page) keeps on every row the lines its longest reason needs (one, or
+  two when any wraps), with or without one.
