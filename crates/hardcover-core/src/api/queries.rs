@@ -164,6 +164,8 @@ pub(crate) const BOOKS_TRENDING: &str =
 /// A book page's facts, with the exact votes for the tags in `$tags` (the
 /// moods, paces and character tags of [`crate::tags::VOTE_TAG_IDS`]): the
 /// exact counts behind the mood line; `cached_tags` keeps only the top few. `cached_tags` stays for the genres, warnings and tags.
+/// The characters are a relation of the book, so they cost no rate-limit
+/// token of their own (Hardcover charges one per top-level field).
 pub(crate) const BOOK_DETAILS: &str = concat!(
     "query BookDetails($id: Int!, $tags: [Int!]!) {
   books_by_pk(id: $id) {
@@ -174,6 +176,9 @@ pub(crate) const BOOK_DETAILS: &str = concat!(
       position featured series { id name slug }
     }
     taggable_counts(where: {tag_id: {_in: $tags}}) { tag_id count }
+    book_characters(order_by: [{position: asc}, {id: asc}], limit: 100) {
+      spoiler only_mentioned character { name }
+    }
   }
 }
 ",
@@ -579,6 +584,70 @@ pub(crate) const USER_BOOK_REVIEW: &str = concat!(
     review_fields!()
 );
 
+/// The reviews of every entry of the user's that has one, keyset-paged by
+/// id: what a search over the reader's own reviews needs, in a request or
+/// a few rather than one per entry.
+pub(crate) const OWN_REVIEWS: &str = concat!(
+    "query OwnReviews($userId: Int!, $afterId: Int!, $limit: Int!) {
+  user_books(
+    where: {user_id: {_eq: $userId}, has_review: {_eq: true}, id: {_gt: $afterId}}
+    order_by: {id: asc}
+    limit: $limit
+  ) { id ...ReviewFields }
+}
+",
+    review_fields!()
+);
+
+/// A reading-journal document: the signed-in user's rows (`user_id` is
+/// always filtered: an unfiltered read returns other users' rows too),
+/// below `$before` by id, newest first, with `action_at` in
+/// `[$since, $until)`. Every bound is always given, with far-off times for
+/// none, rather than trusting how Hasura reads a null one. `$extra` adds
+/// variables and `$filter` conditions: four documents, one per combination
+/// of a book and a set of events, since a `where` passed whole as a variable
+/// would hide its fields from the scope check.
+macro_rules! reading_journal {
+    ($name:literal, $extra:literal, $filter:literal) => {
+        concat!(
+            "query ",
+            $name,
+            "($me: Int!, $before: bigint!, $since: timestamptz!, $until: timestamptz!, $limit: Int!",
+            $extra,
+            ") {
+  reading_journals(
+    where: {user_id: {_eq: $me}, id: {_lt: $before}, action_at: {_gte: $since, _lt: $until}",
+            $filter,
+            "}
+    order_by: {id: desc}
+    limit: $limit
+  ) {
+    id user_id action_at journal_date event entry book_id edition_id metadata
+    book { title }
+  }
+}
+"
+        )
+    };
+}
+
+pub(crate) const READING_JOURNAL: &str = reading_journal!("ReadingJournal", "", "");
+pub(crate) const READING_JOURNAL_FOR_BOOK: &str = reading_journal!(
+    "ReadingJournalForBook",
+    ", $book: Int!",
+    ", book_id: {_eq: $book}"
+);
+pub(crate) const READING_JOURNAL_OF_KINDS: &str = reading_journal!(
+    "ReadingJournalOfKinds",
+    ", $events: [String!]!",
+    ", event: {_in: $events}"
+);
+pub(crate) const READING_JOURNAL_FOR_BOOK_OF_KINDS: &str = reading_journal!(
+    "ReadingJournalForBookOfKinds",
+    ", $book: Int!, $events: [String!]!",
+    ", book_id: {_eq: $book}, event: {_in: $events}"
+);
+
 /// Writes or clears the review. The review arguments are written out, not
 /// passed in `$object`, so the scope check sees that this needs `write:reviews`.
 /// The status goes too, as with a rating: see `Client::set_review`.
@@ -868,6 +937,14 @@ pub(crate) const ALL: &[(&str, &str)] = &[
     ("FOLLOWED_SERIES", FOLLOWED_SERIES),
     ("FOLLOW_SERIES", FOLLOW_SERIES),
     ("UNFOLLOW_SERIES", UNFOLLOW_SERIES),
+    ("OWN_REVIEWS", OWN_REVIEWS),
+    ("READING_JOURNAL", READING_JOURNAL),
+    ("READING_JOURNAL_FOR_BOOK", READING_JOURNAL_FOR_BOOK),
+    ("READING_JOURNAL_OF_KINDS", READING_JOURNAL_OF_KINDS),
+    (
+        "READING_JOURNAL_FOR_BOOK_OF_KINDS",
+        READING_JOURNAL_FOR_BOOK_OF_KINDS,
+    ),
 ];
 
 #[cfg(test)]
@@ -885,6 +962,30 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    }
+
+    /// An unfiltered `reading_journals` read returns other users' rows: every
+    /// document that reads it filters by the signed-in user.
+    #[test]
+    fn every_journal_document_reads_only_the_users_own_rows() {
+        let journal: Vec<&(&str, &str)> = ALL
+            .iter()
+            .filter(|(_, doc)| doc.contains("reading_journals"))
+            .collect();
+        assert_eq!(journal.len(), 4);
+        for (name, doc) in journal {
+            assert!(
+                doc.contains("where: {user_id: {_eq: $me}") && doc.contains("$me: Int!"),
+                "{name} must filter user_id by $me"
+            );
+        }
+    }
+
+    /// The reader's own reviews are read from their entries only.
+    #[test]
+    fn own_reviews_reads_only_the_users_entries() {
+        assert!(OWN_REVIEWS.contains("where: {user_id: {_eq: $userId}"));
+        assert!(OWN_REVIEWS.contains("$userId: Int!"));
     }
 
     #[test]

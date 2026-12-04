@@ -1,5 +1,6 @@
 //! Blocking GraphQL client for the Hardcover API.
 
+mod journal;
 mod markup;
 mod model;
 mod queries;
@@ -14,6 +15,10 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+pub use journal::{
+    JOURNAL_PAGE_SIZE, JOURNAL_PAGES_PER_CALL, JournalEntry, JournalFilter, JournalKind,
+    JournalList, JournalProgress, JournalRead,
+};
 pub use model::*;
 
 /// Every GraphQL document the client sends, as `(name, document)`. For tooling
@@ -47,6 +52,8 @@ pub const GRAPHQL_ENDPOINT: &str = "https://api.hardcover.app/v1/graphql";
 /// 3.2 s. Every size returned all 834, so Hardcover doesn't cap the rows
 /// below 1,000.
 const LIBRARY_PAGE_SIZE: u32 = 500;
+/// Reviews per request of [`Client::own_reviews`]: a review can be long.
+const OWN_REVIEWS_PAGE_SIZE: u32 = 100;
 
 /// Hardcover's answer to excluding a book a vibe already excludes.
 const ALREADY_EXCLUDED: &str = "has already been taken";
@@ -1034,6 +1041,46 @@ impl Client {
             QUERY_TIMEOUT,
         )?;
         Ok(data.user_books_by_pk.map_or_default(RawReview::into_review))
+    }
+
+    /// The review of every entry of `user`'s that has one, keyset-paged by
+    /// entry id ([`OWN_REVIEWS_PAGE_SIZE`] a request). Needs `read:library`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a page cannot be fetched or decoded.
+    pub fn own_reviews(&self, user: UserId) -> Result<OwnReviews> {
+        #[derive(Deserialize)]
+        struct Row {
+            id: i64,
+            #[serde(flatten)]
+            review: RawReview,
+        }
+        #[derive(Deserialize)]
+        struct Data {
+            user_books: Vec<Row>,
+        }
+        let mut reviews = Vec::new();
+        let complete = keyset_pages(
+            None,
+            |after| {
+                let data: Data = self.query(
+                    "OwnReviews",
+                    queries::OWN_REVIEWS,
+                    json!({ "userId": user.get(), "afterId": after, "limit": OWN_REVIEWS_PAGE_SIZE }),
+                    QUERY_TIMEOUT,
+                )?;
+                Ok(data.user_books)
+            },
+            |row| row.id,
+            |rows| {
+                reviews.extend(
+                    rows.into_iter()
+                        .map(|row| (UserBookId::new(row.id), row.review.into_review())),
+                );
+            },
+        )?;
+        Ok(OwnReviews { reviews, complete })
     }
 
     /// Writes the review, in Markdown, dated `reviewed_at`. Blank text is an

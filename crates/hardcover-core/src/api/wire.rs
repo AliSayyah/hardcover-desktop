@@ -19,7 +19,7 @@ use super::model::{
     TrendingBook, UpcomingBook, User, UserBookId, UserId, UserList, Vibe, VibeId, VibeKind,
     measure_of, read_order,
 };
-use super::model::{BookTags, TagBook, TagId};
+use super::model::{BookCharacter, BookTags, TagBook, TagId};
 use crate::tags::{BookGenres, BookVotes};
 
 // ---------- scalar helpers ----------
@@ -338,6 +338,45 @@ pub(crate) struct RawBookDetails {
     pub book_series: Vec<RawBookSeries>,
     #[serde(default)]
     pub taggable_counts: Vec<RawTagCount>,
+    #[serde(default)]
+    pub book_characters: Vec<RawBookCharacter>,
+}
+
+/// A `book_characters` row. Read leniently: a row without a name is left
+/// out.
+#[derive(Debug, Deserialize)]
+pub(crate) struct RawBookCharacter {
+    #[serde(default)]
+    pub spoiler: Option<bool>,
+    #[serde(default)]
+    pub only_mentioned: Option<bool>,
+    #[serde(default)]
+    pub character: Option<RawCharacter>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RawCharacter {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The characters of `rows` with a name, each name once.
+fn book_characters(rows: Vec<RawBookCharacter>) -> Vec<BookCharacter> {
+    let mut out: Vec<BookCharacter> = Vec::new();
+    for row in rows {
+        let Some(name) = non_empty(row.character.and_then(|c| c.name)) else {
+            continue;
+        };
+        if out.iter().any(|c| c.name == name) {
+            continue;
+        }
+        out.push(BookCharacter::new(
+            name,
+            row.only_mentioned.unwrap_or(false),
+            row.spoiler.unwrap_or(false),
+        ));
+    }
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -404,6 +443,7 @@ impl RawBookDetails {
         d.ratings_count = d.summary.ratings_count;
         d.series = series_refs(self.book_series);
         d.votes = book_votes(&self.taggable_counts);
+        d.characters = book_characters(self.book_characters);
         d
     }
 }

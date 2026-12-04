@@ -972,6 +972,33 @@ pub struct BookDetails {
     /// ([`crate::tags::mood_line`], [`crate::tags::breakdown`]).
     #[serde(default)]
     pub votes: BookVotes,
+    /// The book's characters (`book_characters`), in Hardcover's order.
+    /// Sparse: most books have none.
+    #[serde(default)]
+    pub characters: Vec<BookCharacter>,
+}
+
+/// One of a book's characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct BookCharacter {
+    pub name: String,
+    /// Named in the book without taking part in it.
+    pub only_mentioned: bool,
+    /// Hardcover marks the character a spoiler: their name gives something
+    /// away.
+    pub spoiler: bool,
+}
+
+impl BookCharacter {
+    #[must_use]
+    pub fn new(name: impl Into<String>, only_mentioned: bool, spoiler: bool) -> Self {
+        Self {
+            name: name.into(),
+            only_mentioned,
+            spoiler,
+        }
+    }
 }
 
 impl BookDetails {
@@ -993,6 +1020,7 @@ impl BookDetails {
             alternative_titles: Vec::new(),
             similar_book_ids: Vec::new(),
             votes: BookVotes::default(),
+            characters: Vec::new(),
         }
     }
 }
@@ -2085,6 +2113,17 @@ impl Review {
     pub fn text(&self) -> Option<&str> {
         self.markdown.as_deref().or(self.plain.as_deref())
     }
+}
+
+/// The reviews of the user's entries that have one
+/// ([`crate::api::Client::own_reviews`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OwnReviews {
+    pub reviews: Vec<(UserBookId, Review)>,
+    /// False if paging stopped short of the end (the ids stopped growing):
+    /// an entry missing from `reviews` may still have one.
+    pub complete: bool,
 }
 
 /// A library entry and its review, as a review write left them.

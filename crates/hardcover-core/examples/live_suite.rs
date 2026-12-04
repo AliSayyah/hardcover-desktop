@@ -39,13 +39,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::Datelike;
+use chrono::{Datelike, Utc};
 use hardcover_core::auth::StaticToken;
 use hardcover_core::tags::{BROWSE_GENRES, Mood, mood_line};
 use hardcover_core::{
-    BookId, Client, Coverage, Date, EditionId, Error, GoalId, GoalMetric, ListDraft, ListEdit,
-    ListId, NewGoal, OWNED_LIST_SLUG, Privacy, ProgressUnit, ProgressUpdate, Rating, ReadingStatus,
-    SeriesId, TrendingPeriod, User, UserBookId, VibeKind,
+    BookId, Client, Coverage, Date, EditionId, Error, GoalId, GoalMetric, JournalFilter, ListDraft,
+    ListEdit, ListId, NewGoal, OWNED_LIST_SLUG, Privacy, ProgressUnit, ProgressUpdate, Rating,
+    ReadingStatus, SeriesId, TrendingPeriod, User, UserBookId, VibeKind,
 };
 
 /// Dune: a long-lived, much-read book in a series, with many editions.
@@ -54,6 +54,8 @@ const DUNE: BookId = BookId::new(312_460);
 const HAIL_MARY: BookId = BookId::new(427_578);
 /// The Way of Kings: many community reviews; Stormlight's first book.
 const WAY_OF_KINGS: BookId = BookId::new(386_446);
+/// A Harry Potter book: it lists its characters, which most books don't.
+const HARRY_POTTER: BookId = BookId::new(328_491);
 
 /// The most a run of this suite leaves behind if it is killed: the guard
 /// refuses an account holding more (a reader's real account).
@@ -149,6 +151,7 @@ fn run(c: &Client, account: &str, suite: &mut Suite) -> Result<(), String> {
     catalogue(c, &me, suite);
     vibes(c, suite);
     library(c, &me, suite);
+    journal(c, &me, suite);
     lists(c, suite);
     goals(c, suite);
     follows(c, suite);
@@ -166,6 +169,86 @@ fn run(c: &Client, account: &str, suite: &mut Suite) -> Result<(), String> {
 }
 
 // ----- checks -----
+
+/// The reading journal (`read:journal`), after the library's writes logged
+/// some rows. An unfiltered read returns other users' rows: the documents
+/// filter by the account, and no row of anyone else's may come back.
+fn journal(c: &Client, me: &User, s: &mut Suite) {
+    const S: &str = "journal";
+    let all = s.record(S, "read the journal: the account's own rows only", {
+        c.reading_journal(me.id, &JournalFilter::default(), None, 100, || true)
+            .map_err(Fail::from)
+            .and_then(|read| {
+                ensure(read.others == 0, "no other user's row comes back")?;
+                ensure(read.skipped == 0, "every row reads (id, time, user)")?;
+                ensure(
+                    read.entries.windows(2).all(|w| w[0].id > w[1].id),
+                    "newest first, by id",
+                )?;
+                Ok(read)
+            })
+    });
+    let Some(all) = all else { return };
+    if all.entries.len() < 2 {
+        s.skip(
+            S,
+            "kinds and paging",
+            "the journal holds fewer than two rows",
+        );
+        return;
+    }
+    s.record(S, "a page of one goes on from its cursor", {
+        c.reading_journal(me.id, &JournalFilter::default(), None, 1, || true)
+            .map_err(Fail::from)
+            .and_then(|first| {
+                ensure(first.entries.len() == 1, "one row")?;
+                ensure(first.next.is_some(), "with a cursor")?;
+                let second =
+                    c.reading_journal(me.id, &JournalFilter::default(), first.next, 1, || true)?;
+                ensure(
+                    second.entries.first().map(|e| e.id) == all.entries.get(1).map(|e| e.id),
+                    "the next page starts at the second row",
+                )
+            })
+    });
+    let kind = all.entries.iter().find_map(|e| e.kind);
+    if let Some(kind) = kind {
+        s.record(S, "kinds narrow it on the server (event _in)", {
+            let filter = JournalFilter {
+                kinds: vec![kind],
+                ..JournalFilter::default()
+            };
+            c.reading_journal(me.id, &filter, None, 100, || true)
+                .map_err(Fail::from)
+                .and_then(|read| {
+                    ensure(!read.entries.is_empty(), "rows of that kind come back")?;
+                    ensure(
+                        read.entries.iter().all(|e| e.kind == Some(kind)),
+                        "and only of that kind",
+                    )
+                })
+        });
+    }
+    if let Some(book) = all.entries.iter().find_map(|e| e.book) {
+        s.record(S, "a book narrows it, with a time range", {
+            let filter = JournalFilter {
+                book: Some(book),
+                since: Some(Utc::now() - chrono::Duration::days(30)),
+                until: Some(Utc::now() + chrono::Duration::days(1)),
+                kinds: Vec::new(),
+            };
+            c.reading_journal(me.id, &filter, None, 100, || true)
+                .map_err(Fail::from)
+                .and_then(|read| {
+                    ensure(!read.entries.is_empty(), "the book's rows come back")?;
+                    ensure(
+                        read.entries.iter().all(|e| e.book == Some(book)),
+                        "and only the book's",
+                    )
+                })
+        });
+    }
+}
 
 fn catalogue(c: &Client, me: &User, s: &mut Suite) {
     const S: &str = "catalogue";
@@ -251,6 +334,20 @@ fn catalogue(c: &Client, me: &User, s: &mut Suite) {
             )?;
             Ok(d)
         })
+    });
+    s.record(S, "book characters (Harry Potter)", {
+        c.book_details(HARRY_POTTER)
+            .map_err(Fail::from)
+            .and_then(|d| {
+                ensure(
+                    d.characters.iter().any(|c| c.name == "Harry Potter"),
+                    "Harry Potter is among its characters (book_characters)",
+                )?;
+                ensure(
+                    d.characters.iter().filter(|c| !c.spoiler).count() >= 3,
+                    "it lists at least three characters that aren't spoilers",
+                )
+            })
     });
     s.record(S, "book details of a book that doesn't exist", {
         match c.book_details(BookId::new(i64::from(i32::MAX))) {
@@ -688,6 +785,17 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                     })
                 };
                 synced(true)?;
+                // All the account's reviews at once, as the assistants'
+                // search_notes reads them.
+                settle(|| {
+                    let own = c.own_reviews(me.id)?;
+                    let found = own.reviews.iter().any(|(e, r)| {
+                        *e == id && r.text().is_some_and(|t| t.contains("weekly API check"))
+                    });
+                    Ok((own.complete && found)
+                        .then_some(())
+                        .ok_or_else(|| format!("own_reviews lists the review: {:?}", own.reviews)))
+                })?;
                 c.delete_review(id, ReadingStatus::CurrentlyReading)?;
                 settle(|| {
                     let r = c.review(id)?;

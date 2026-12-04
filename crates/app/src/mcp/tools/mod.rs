@@ -22,6 +22,7 @@ mod app;
 mod catalog;
 mod confirm;
 mod discover;
+mod journal;
 mod library;
 mod lists;
 mod pages;
@@ -193,6 +194,8 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("delete_list", writes_account::delete_list),
     ("delete_goal", writes_account::delete_goal),
     ("never_recommend", writes_account::never_recommend),
+    ("reading_log", journal::reading_log),
+    ("search_notes", journal::search_notes),
 ];
 
 /// How often a call's waiter looks for a cancel.

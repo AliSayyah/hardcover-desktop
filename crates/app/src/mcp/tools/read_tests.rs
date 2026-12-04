@@ -912,6 +912,25 @@ fn every_demo_answer_keeps_to_its_schema(cx: &mut TestAppContext) {
     for mood in &moods {
         answer("books_by_tag", json!({ "tag": mood }), cx);
     }
+    answer("reading_log", json!({}), cx);
+    for kind in hardcover_core::JournalKind::ALL {
+        answer("reading_log", json!({ "kinds": [kind.name()] }), cx);
+    }
+    for query in [
+        "again",
+        "zoe",
+        "magic system",
+        "کتابخوان",
+        "nothing-matches-this",
+    ] {
+        for search_in in ["notes", "reviews", "both"] {
+            answer(
+                "search_notes",
+                json!({ "query": query, "search_in": search_in }),
+                cx,
+            );
+        }
+    }
     for genre in hardcover_core::tags::BROWSE_GENRES {
         answer("books_by_tag", json!({ "tag": genre.name }), cx);
         answer(
@@ -953,4 +972,188 @@ fn every_demo_answer_keeps_to_its_schema(cx: &mut TestAppContext) {
     for id in series {
         answer("series", json!({ "series_id": id }), cx);
     }
+}
+
+// ----- the reading journal and the reader's own text -----
+
+/// The demo's journal, newest first, with the facts each kind carries and
+/// the days added up.
+#[gpui_kit::test]
+fn reading_log_reads_the_journal_and_adds_up_the_days(cx: &mut TestAppContext) {
+    workspace(cx);
+    let all = answer("reading_log", json!({}), cx);
+    let rows = array(&all.structured, "entries");
+    assert!(rows.len() > 30);
+    let journal_ids = ids(rows, "journal_id");
+    assert!(journal_ids.windows(2).all(|w| w[0] > w[1]), "newest first");
+    let today = crate::dates::today().to_string();
+    assert_eq!(rows[0]["date"], today.as_str());
+    let note = rows.iter().find(|r| r["kind"] == "notes").unwrap();
+    assert_eq!(note["book_id"], HAIL_MARY);
+    assert!(note["text"].as_str().unwrap().contains("flashbacks"));
+    let rated = rows.iter().find(|r| r["kind"] == "rated").unwrap();
+    assert_eq!(rated["rating"], 5.0);
+    let listed = rows.iter().find(|r| r["kind"] == "lists").unwrap();
+    assert_eq!(listed["list"]["name"], "Best science fiction so far");
+    let moved = rows.iter().find(|r| r["kind"] == "status").unwrap();
+    assert_eq!(moved["status"], "read");
+    let listened = rows
+        .iter()
+        .find(|r| r["progress"]["unit"] == "seconds")
+        .unwrap();
+    assert_eq!(listened["progress"]["change"], 1200);
+    assert!(all.structured["daily"]["complete"].as_bool().unwrap());
+    assert_eq!(all.structured["daily"]["minutes"], 40);
+    assert!(all.text.contains("<<<\nThe science"), "{}", all.text);
+    assert!(all.structured.get("next_cursor").is_none());
+
+    // "How much did I read this week": the last seven days' progress.
+    let since = (crate::dates::today() - chrono::Duration::days(6)).to_string();
+    let week = answer(
+        "reading_log",
+        json!({ "kinds": ["progress"], "since": since }),
+        cx,
+    );
+    let daily = &week.structured["daily"];
+    assert_eq!(daily["pages"], 315, "{daily:#}");
+    assert_eq!(daily["minutes"], 0);
+    assert_eq!(daily["complete"], true);
+    let days = array(daily, "days");
+    assert_eq!(days[0]["date"], today.as_str());
+    assert_eq!(days[0]["pages"], 25 + 22);
+    assert!(
+        array(&week.structured, "entries")
+            .iter()
+            .all(|r| r["kind"] == "progress")
+    );
+    assert!(week.text.contains("In all: 315 pages."), "{}", week.text);
+
+    // One book, and paged three at a time.
+    let book = answer("reading_log", json!({ "book_id": HAIL_MARY }), cx);
+    assert!(
+        array(&book.structured, "entries")
+            .iter()
+            .all(|r| r["book_id"] == HAIL_MARY)
+    );
+    // Today: Educated read (its status, its finish, its last progress),
+    // then The Cruel Prince's progress.
+    let first = answer("reading_log", json!({ "limit": 3 }), cx);
+    let cursor = first.structured["next_cursor"].as_str().unwrap().to_owned();
+    assert_eq!(first.structured["daily"]["complete"], false);
+    let second = answer("reading_log", json!({ "limit": 3, "cursor": cursor }), cx);
+    assert_eq!(
+        ids(array(&second.structured, "entries"), "journal_id"),
+        journal_ids[3..6]
+    );
+    assert_eq!(second.structured["daily"]["complete"], false);
+
+    let (kind, message) = error("reading_log", json!({ "kinds": ["moods"] }), cx);
+    assert_eq!(kind, ErrorKind::InvalidArguments);
+    assert!(message.contains("progress, started"), "{message}");
+    let (_, message) = error(
+        "reading_log",
+        json!({ "since": "2026-11-20", "until": "2026-11-01" }),
+        cx,
+    );
+    assert_eq!(message, "`since` must not be after `until`.");
+}
+
+/// Without `read:journal` it says what is missing, as every tool does.
+#[gpui_kit::test]
+fn reading_log_needs_the_journal_scope(cx: &mut TestAppContext) {
+    workspace_faulty("scope=read:journal", cx);
+    let (_, message) = error("reading_log", json!({}), cx);
+    assert_eq!(
+        message,
+        crate::format::needs_permission(hardcover_core::auth::scopes::READ_JOURNAL)
+    );
+}
+
+/// Notes and reviews are searched on this computer, every word beginning a
+/// word in either; the reviews come in one go and stay in the model, so
+/// `library_entry` reads them from there.
+#[gpui_kit::test]
+fn search_notes_finds_words_in_notes_and_reviews(cx: &mut TestAppContext) {
+    workspace(cx);
+    let zoe = answer("search_notes", json!({ "query": "ZOE cafe" }), cx);
+    let matches = array(&zoe.structured, "matches");
+    assert_eq!(ids(matches, "entry_id"), [515]);
+    assert_eq!(matches[0]["matched_in"], json!(["notes"]));
+    assert!(
+        matches[0]["notes_excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("Zoë")
+    );
+    assert!(zoe.text.contains("<<<\nZoë from the café"), "{}", zoe.text);
+
+    let magic = answer("search_notes", json!({ "query": "magic system" }), cx);
+    let matches = array(&magic.structured, "matches");
+    assert_eq!(ids(matches, "entry_id"), [524]);
+    assert_eq!(matches[0]["matched_in"], json!(["review"]));
+    assert!(magic.structured.get("reviews_unavailable").is_none());
+    assert_eq!(magic.structured["searched"]["reviews"], 3);
+
+    // Persian, typed without its zero-width non-joiner.
+    let persian = answer("search_notes", json!({ "query": "کتابخوان" }), cx);
+    assert_eq!(
+        ids(array(&persian.structured, "matches"), "entry_id"),
+        [523]
+    );
+
+    // A word in the notes and another in the review, of one entry.
+    let both = answer("search_notes", json!({ "query": "film appendices" }), cx);
+    let matches = array(&both.structured, "matches");
+    assert_eq!(ids(matches, "entry_id"), [521]);
+    assert_eq!(matches[0]["matched_in"], json!(["notes", "review"]));
+
+    let notes_only = answer(
+        "search_notes",
+        json!({ "query": "magic", "search_in": "notes" }),
+        cx,
+    );
+    assert_eq!(notes_only.structured["total"], 0);
+    assert_eq!(notes_only.structured["searched"]["reviews"], 0);
+
+    let paged = answer("search_notes", json!({ "query": "the", "limit": 1 }), cx);
+    assert!(paged.structured["total"].as_u64().unwrap() > 1);
+    assert!(paged.structured["next_cursor"].is_string());
+
+    // The reviews are the model's now: Dune's needs no request of its own.
+    let model = cx.update(|cx| LibraryModel::global(cx).unwrap());
+    let held = model.read_with(cx, |m, _| {
+        m.reviews()
+            .value(&hardcover_core::UserBookId::new(521))
+            .is_some()
+    });
+    assert!(held);
+    // Every call above asked for the reviews; they went out once.
+    let started = model.read_with(cx, |m, _| m.reviews().started());
+    answer("search_notes", json!({ "query": "magic" }), cx);
+    assert_eq!(model.read_with(cx, |m, _| m.reviews().started()), started);
+    // A sync makes them stale; a call during the next one asks again, the
+    // account being verified, rather than answering without asking.
+    model.update(cx, LibraryModel::sync);
+    cx.run_until_parked();
+    model.update(cx, |m, _| {
+        m.set_sync_status_for_tests(crate::library::model::SyncStatus::Syncing);
+    });
+    answer("search_notes", json!({ "query": "magic" }), cx);
+    assert!(model.read_with(cx, |m, _| m.reviews().started()) > started);
+    model.update(cx, |m, _| {
+        m.set_sync_status_for_tests(crate::library::model::SyncStatus::Synced);
+    });
+
+    let (kind, _) = error("search_notes", json!({ "query": "!!" }), cx);
+    assert_eq!(kind, ErrorKind::InvalidArguments);
+}
+
+/// Reviews that can't be fetched leave the notes searched, and say why.
+#[gpui_kit::test]
+fn search_notes_without_the_reviews_still_searches_the_notes(cx: &mut TestAppContext) {
+    workspace_faulty("op=OwnReviews", cx);
+    let zoe = answer("search_notes", json!({ "query": "zoe" }), cx);
+    assert_eq!(ids(array(&zoe.structured, "matches"), "entry_id"), [515]);
+    assert!(zoe.structured["reviews_unavailable"].is_string());
+    assert!(zoe.text.contains("Not every review could be searched"));
 }

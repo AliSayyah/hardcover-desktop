@@ -3155,6 +3155,297 @@ fn book_details_carry_the_exact_votes() {
     assert!(c.book_details(BookId::new(8)).unwrap().votes.is_empty());
 }
 
+// ----- the reading journal -----
+
+fn journal_row(id: i64, user: i64, event: &str, metadata: Value) -> Value {
+    json!({
+        "id": id,
+        "user_id": user,
+        "action_at": "2026-11-30T21:15:00+00:00",
+        "journal_date": null,
+        "event": event,
+        "entry": null,
+        "book_id": 7,
+        "edition_id": null,
+        "metadata": metadata,
+        "book": { "title": "Journal Book" },
+    })
+}
+
+/// Rows are read leniently: unknown events keep their name, odd metadata
+/// reads as missing, a row without an id or time is skipped and counted,
+/// and a row of someone else's is dropped and counted.
+#[test]
+fn journal_rows_are_read_leniently() {
+    let (c, http) = client(TestTokens::new(false));
+    let mut no_time = journal_row(10, 5, "progress_updated", json!({}));
+    no_time["action_at"] = Value::Null;
+    let mut note = journal_row(14, 5, "note", json!({}));
+    note["entry"] = json!("  Loved the ending.  ");
+    http.push(
+        200,
+        &data(json!({ "reading_journals": [
+            journal_row(20, 5, "progress_updated", json!({
+                "pages_delta": 15, "percent_delta": 3, "progress": 95,
+                "progress_pages": 472, "progress_pages_was": 457,
+                "progress_seconds": null, "progress_seconds_was": null,
+                "progress_was": 92, "seconds_delta": 0, "user_book_read_id": 7_537_702
+            })),
+            journal_row(19, 5, "rated", json!({ "rating": "3.5" })),
+            journal_row(18, 5, "list_book", json!({ "list_id": "44", "list_name": "Faves", "slug": "faves" })),
+            journal_row(17, 5, "goal_reached", json!({ "whatever": [1, 2] })),
+            journal_row(16, 6, "progress_updated", json!({})),
+            journal_row(15, 5, "rated", json!("not an object")),
+            note,
+            journal_row(13, 5, "status_paused", json!(null)),
+            no_time,
+            json!({ "id": "nonsense" }),
+        ] })),
+    );
+    http.push(200, &data(json!({ "reading_journals": [] })));
+    let read = c
+        .reading_journal(UserId::new(5), &JournalFilter::default(), None, 50, || true)
+        .unwrap();
+    assert_eq!(read.skipped, 2);
+    assert_eq!(read.others, 1);
+    assert_eq!(read.next, None, "an empty page is the end");
+    let kinds: Vec<&str> = read.entries.iter().map(JournalEntry::kind_name).collect();
+    assert_eq!(
+        kinds,
+        [
+            "progress",
+            "rated",
+            "lists",
+            "goal_reached",
+            "rated",
+            "notes",
+            "status"
+        ]
+    );
+    let progress = read.entries[0].progress.as_ref().unwrap();
+    assert_eq!(progress.pages_read(), Some(15));
+    assert_eq!(progress.pages, Some(472));
+    assert_eq!(progress.seconds_listened(), None);
+    assert_eq!(progress.percent, Some(95.0));
+    assert_eq!(read.entries[0].title.as_deref(), Some("Journal Book"));
+    assert_eq!(read.entries[1].rating, Some(3.5));
+    let list = read.entries[2].list.as_ref().unwrap();
+    assert_eq!((list.id, list.name.as_deref()), (Some(44), Some("Faves")));
+    assert_eq!(read.entries[3].event, "goal_reached");
+    assert_eq!(read.entries[3].kind, None);
+    assert_eq!(
+        read.entries[4].rating, None,
+        "metadata that isn't an object"
+    );
+    assert_eq!(read.entries[5].text.as_deref(), Some("Loved the ending."));
+    assert_eq!(read.entries[6].status, Some(ReadingStatus::Paused));
+}
+
+/// Progress without Hardcover's own change is worked out from before and
+/// after; a correction counts as negative.
+#[test]
+fn journal_progress_works_out_a_missing_change() {
+    let (c, http) = client(TestTokens::new(false));
+    http.push(
+        200,
+        &data(json!({ "reading_journals": [
+            journal_row(3, 5, "progress_updated", json!({ "progress_pages": 40, "progress_pages_was": 100 })),
+            journal_row(2, 5, "progress_updated", json!({ "progress_seconds": 5400, "progress_seconds_was": "3600", "seconds_delta": null })),
+            journal_row(1, 5, "progress_updated", json!({ "progress_pages": 12 })),
+        ] })),
+    );
+    http.push(200, &data(json!({ "reading_journals": [] })));
+    let read = c
+        .reading_journal(UserId::new(5), &JournalFilter::default(), None, 50, || true)
+        .unwrap();
+    let p: Vec<&JournalProgress> = read
+        .entries
+        .iter()
+        .filter_map(|e| e.progress.as_ref())
+        .collect();
+    assert_eq!(p[0].pages_read(), Some(-60));
+    assert_eq!(p[1].seconds_listened(), Some(1800));
+    assert!(p[1].is_time());
+    assert_eq!(p[1].pages_read(), None);
+    assert_eq!(p[2].pages_read(), Some(12));
+}
+
+/// Pages go down by id, one row more than still wanted; a full answer is
+/// cut at `want` with a cursor after the last row kept; every bound is
+/// sent, and the filter picks the document.
+#[test]
+fn journal_pages_by_id_and_stops_at_what_is_wanted() {
+    let (c, http) = client(TestTokens::new(false));
+    let rows = |ids: std::ops::RangeInclusive<i64>| {
+        Value::Array(
+            ids.rev()
+                .map(|id| journal_row(id, 5, "progress_updated", json!({})))
+                .collect(),
+        )
+    };
+    // Asked for 3: 4 come back, so there is more.
+    http.push(200, &data(json!({ "reading_journals": rows(97..=100) })));
+    let filter = JournalFilter {
+        book: Some(BookId::new(7)),
+        kinds: vec![JournalKind::Progress, JournalKind::Notes],
+        ..JournalFilter::default()
+    };
+    let read = c
+        .reading_journal(UserId::new(5), &filter, None, 3, || true)
+        .unwrap();
+    let ids: Vec<i64> = read.entries.iter().map(|e| e.id).collect();
+    assert_eq!(ids, [100, 99, 98]);
+    assert_eq!(read.next, Some(98));
+    let req = &http.requests()[0];
+    let body = req.json.as_ref().unwrap();
+    assert_eq!(body["operationName"], "ReadingJournalForBookOfKinds");
+    let vars = &body["variables"];
+    assert_eq!(vars["me"], 5);
+    assert_eq!(vars["book"], 7);
+    assert_eq!(vars["events"], json!(["progress_updated", "note"]));
+    assert_eq!(vars["limit"], 4);
+    assert_eq!(vars["since"], "1970-01-01T00:00:00Z");
+    assert_eq!(vars["until"], "9999-12-31T00:00:00Z");
+    assert_eq!(vars["before"], 9_007_199_254_740_991_i64);
+
+    // From the cursor, a short page then an empty one: the end.
+    http.push(200, &data(json!({ "reading_journals": rows(96..=97) })));
+    http.push(200, &data(json!({ "reading_journals": [] })));
+    let read = c
+        .reading_journal(
+            UserId::new(5),
+            &JournalFilter::default(),
+            Some(98),
+            3,
+            || true,
+        )
+        .unwrap();
+    assert_eq!(read.entries.len(), 2);
+    assert_eq!(read.next, None);
+    let reqs = http.requests();
+    let vars = |i: usize| reqs[i].json.as_ref().unwrap()["variables"].clone();
+    assert_eq!(
+        reqs[1].json.as_ref().unwrap()["operationName"],
+        "ReadingJournal"
+    );
+    assert_eq!(vars(1)["before"], 98);
+    assert_eq!(vars(2)["before"], 96);
+    assert_eq!(vars(2)["limit"], 2);
+    assert!(vars(1).get("book").is_none() && vars(1).get("events").is_none());
+
+    // Rows of no use don't count towards what is wanted; past the pages one
+    // call may send, it says where to go on.
+    for page in 0..JOURNAL_PAGES_PER_CALL {
+        let top = 50 - 2 * i64::try_from(page).unwrap();
+        http.push(
+            200,
+            &data(json!({ "reading_journals": [
+                journal_row(top, 6, "progress_updated", json!({})),
+                json!({ "id": top - 1 }),
+            ] })),
+        );
+    }
+    let before = http.requests().len();
+    let read = c
+        .reading_journal(UserId::new(5), &JournalFilter::default(), None, 10, || true)
+        .unwrap();
+    assert_eq!(http.requests().len() - before, JOURNAL_PAGES_PER_CALL);
+    assert!(read.entries.is_empty());
+    assert_eq!((read.others, read.skipped), (5, 5));
+    assert_eq!(read.next, Some(41));
+
+    // A call told to stop sends nothing more.
+    let before = http.requests().len();
+    let read = c
+        .reading_journal(
+            UserId::new(5),
+            &JournalFilter::default(),
+            Some(41),
+            10,
+            || false,
+        )
+        .unwrap();
+    assert_eq!(http.requests().len(), before);
+    assert_eq!(read.next, Some(41));
+}
+
+/// The reader's own reviews come in keyset pages, one request per page and
+/// an empty one to end, each asking from the last id seen.
+#[test]
+fn own_reviews_page_by_id_until_an_empty_page() {
+    let (c, http) = client(TestTokens::new(false));
+    let row = |id: i64, text: &str| {
+        json!({
+            "id": id,
+            "review_markdown": text,
+            "review_raw": null,
+            "review_has_spoilers": false,
+            "reviewed_at": "2024-03-02T00:00:00",
+            "has_review": true,
+        })
+    };
+    http.push(
+        200,
+        &data(json!({ "user_books": [row(4, "First"), row(9, "Second")] })),
+    );
+    http.push(200, &data(json!({ "user_books": [row(12, "Third")] })));
+    http.push(200, &data(json!({ "user_books": [] })));
+    let own = c.own_reviews(UserId::new(77)).unwrap();
+    assert!(own.complete);
+    let got: Vec<(i64, Option<&str>)> = own
+        .reviews
+        .iter()
+        .map(|(id, r)| (id.get(), r.text()))
+        .collect();
+    assert_eq!(
+        got,
+        [(4, Some("First")), (9, Some("Second")), (12, Some("Third"))]
+    );
+    let after: Vec<i64> = http
+        .requests()
+        .iter()
+        .map(|r| {
+            let vars = &r.json.as_ref().unwrap()["variables"];
+            assert_eq!(vars["userId"], 77);
+            vars["afterId"].as_i64().unwrap()
+        })
+        .collect();
+    assert_eq!(after, [0, 9, 12]);
+}
+
+/// Characters come in Hardcover's order, each name once; a row without a
+/// name is left out, and a response without them has none.
+#[test]
+fn book_details_list_the_characters() {
+    let (c, http) = client(TestTokens::new(false));
+    let mut b = book(7, "Peopled");
+    b["book_characters"] = json!([
+        {"spoiler": false, "only_mentioned": false, "character": {"name": "Ada Quill"}},
+        {"spoiler": true, "only_mentioned": false, "character": {"name": "The Twist"}},
+        {"spoiler": false, "only_mentioned": true, "character": {"name": "Old Bram"}},
+        {"spoiler": false, "only_mentioned": false, "character": {"name": "  "}},
+        {"spoiler": null, "only_mentioned": null, "character": null},
+        {"character": {"name": "Ada Quill"}}
+    ]);
+    http.push(200, &data(json!({ "books_by_pk": b })));
+    let d = c.book_details(BookId::new(7)).unwrap();
+    assert_eq!(
+        d.characters,
+        [
+            BookCharacter::new("Ada Quill", false, false),
+            BookCharacter::new("The Twist", false, true),
+            BookCharacter::new("Old Bram", true, false),
+        ]
+    );
+    http.push(200, &data(json!({ "books_by_pk": book(8, "Alone") })));
+    assert!(
+        c.book_details(BookId::new(8))
+            .unwrap()
+            .characters
+            .is_empty()
+    );
+}
+
 #[test]
 fn a_tag_page_is_paged_by_offset_with_each_books_votes() {
     let (c, http) = client(TestTokens::new(false));

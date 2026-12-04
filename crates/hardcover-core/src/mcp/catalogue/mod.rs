@@ -14,6 +14,7 @@
 mod app;
 mod catalog;
 mod discover;
+mod journal;
 mod library;
 mod lists;
 mod pages;
@@ -29,10 +30,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value, json};
 
 pub use app::OpenTarget;
-pub use catalog::{SearchKind, SearchQuery, book_id};
+pub use catalog::{CHARACTERS_SHOWN, SearchKind, SearchQuery, book_id};
 pub use discover::{
     RECOMMENDATIONS_SHOWN, TAG_BOOKS_PAGE, TRENDING_LIMIT, TagName, TagQuery, TrendingQuery,
     VIBE_BOOKS_PAGE, VibeBooksQuery, period_name,
+};
+pub use journal::{
+    NotesScope, READING_LOG_LIMIT, READING_LOG_MAX_LIMIT, ReadingLogQuery, SEARCH_NOTES_LIMIT,
+    SEARCH_NOTES_MAX_LIMIT, SearchNotesQuery, encode_log_cursor,
 };
 pub use library::{
     LIBRARY_LIMIT, LIBRARY_MAX_LIMIT, LibraryQuery, LibrarySort, entry_book_id, status_from_name,
@@ -141,6 +146,7 @@ pub fn tools() -> &'static [Tool] {
         tools.extend(discover::tools());
         tools.extend(writes_library::tools());
         tools.extend(writes_account::tools());
+        tools.extend(journal::tools());
         tools
     })
 }
