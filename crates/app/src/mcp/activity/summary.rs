@@ -13,7 +13,7 @@
 //! a page the reader trusts: each is one line, cut at [`QUOTED_MAX`].
 
 use hardcover_core::ReadingStatus;
-use hardcover_core::mcp::catalogue::StatusArgs;
+use hardcover_core::mcp::catalogue::{LibraryQuery, StatusArgs};
 use serde_json::{Map, Value};
 
 use crate::format::{count_text, status_label};
@@ -155,18 +155,15 @@ pub fn phrase(
     };
     match tool {
         "library" => {
-            let shelf = StatusArgs::parse(args)
-                .ok()
-                .filter(|_| args.contains_key("status"))
-                .map(|a| a.status);
-            let what = match shelf {
+            let query = LibraryQuery::parse(args).ok();
+            let what = match query.as_ref().and_then(|q| q.status) {
                 Some(ReadingStatus::Ignored) => "your Ignored books".to_owned(),
                 Some(s) => format!("your {} shelf", status_label(s)),
                 None => "your library".to_owned(),
             };
-            let what = match text(Some(&Value::Object(args.clone())), "query") {
-                Some(q) => format!("{what} for {}", quoted(q)),
-                None => what,
+            let what = match query.and_then(|q| q.query) {
+                Some(q) if !q.trim().is_empty() => format!("{what} for {}", quoted(&q)),
+                _ => what,
             };
             Phrase::new(
                 format!("Read {what}{}", counted(output, "total", "book", "books")),
@@ -428,6 +425,13 @@ mod tests {
         let library = phrase("library", &Map::new(), Some(&json!({"total": 25})), None);
         assert_eq!(library.done, "Read your library (25 books)");
         assert_eq!(library.asked_text(), "Asked to read your library");
+        let shelf = phrase(
+            "library",
+            &args(json!({"status": "currently_reading"})),
+            Some(&json!({"total": 4})),
+            None,
+        );
+        assert_eq!(shelf.done, "Read your Currently reading shelf (4 books)");
         let notes = phrase("library_entry", &args(json!({"book_id": 1})), None, dune);
         assert_eq!(notes.done, "Read your entry for “Dune”");
         let rated = phrase(

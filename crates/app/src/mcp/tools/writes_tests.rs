@@ -47,11 +47,16 @@ pub(super) const WANT: i64 = 427_393;
 /// "Book club picks", unranked.
 const BOOK_CLUB: i64 = 603;
 
-struct Blank;
+/// The window's content: nothing, or the view a test shows in it.
+#[derive(Default)]
+pub(super) struct Blank {
+    pub(super) child: Option<AnyView>,
+}
 
 impl Render for Blank {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        use gpui_kit::{ParentElement as _, Styled as _};
+        div().size_full().children(self.child.clone())
     }
 }
 
@@ -63,6 +68,8 @@ pub(super) struct Workspace {
     follows: Entity<FollowsModel>,
     _vibes: Entity<VibesModel>,
     pub(super) activity: Entity<ActivityModel>,
+    /// The window's content.
+    pub(super) root: Entity<Blank>,
 }
 
 /// Signed in to the demo on `client`, every model loaded, in a window.
@@ -116,11 +123,18 @@ pub(super) fn workspace_on(
     }
     vibes.update(cx, VibesModel::load);
     cx.run_until_parked();
-    let (_, cx) = cx.add_window_view(|window, cx| {
-        let blank: AnyView = cx.new(|_| Blank).into();
-        gpui_kit::base::Root::new(blank, window, cx)
+    let root_slot: Rc<RefCell<Option<Entity<Blank>>>> = Rc::default();
+    let (_, cx) = cx.add_window_view({
+        let slot = root_slot.clone();
+        move |window, cx| {
+            let blank = cx.new(|_| Blank::default());
+            *slot.borrow_mut() = Some(blank.clone());
+            let blank: AnyView = blank.into();
+            gpui_kit::base::Root::new(blank, window, cx)
+        }
     });
     cx.update(|window, _| window.activate_window());
+    let root = root_slot.borrow().clone().expect("the window's content");
     let workspace = Workspace {
         library,
         lists,
@@ -128,6 +142,7 @@ pub(super) fn workspace_on(
         follows,
         _vibes: vibes,
         activity,
+        root,
     };
     (workspace, cx)
 }
@@ -965,7 +980,7 @@ fn marking_a_book_owned_asks_first(cx: &mut TestAppContext) {
 fn signed_out_every_write_says_to_sign_in(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let blank: AnyView = cx.new(|_| Blank).into();
+        let blank: AnyView = cx.new(|_| Blank::default()).into();
         gpui_kit::base::Root::new(blank, window, cx)
     });
     for (tool, args) in [

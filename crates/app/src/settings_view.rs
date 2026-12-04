@@ -104,7 +104,7 @@ fn assistant_mode_description(mode: AssistantMode) -> &'static str {
 }
 
 /// An assistant without a mode of its own.
-const FOLLOWS_DEFAULT: &str = "As “Make changes without asking” says.";
+const FOLLOWS_DEFAULT: &str = "Follows “Make changes without asking” above.";
 
 #[derive(Clone)]
 struct ModeOption(AssistantMode);
@@ -226,6 +226,29 @@ impl SettingsView {
             }
         }
         seen
+    }
+
+    /// The assistants listed, by name, in order.
+    #[cfg(test)]
+    pub fn assistant_names(&self) -> Vec<String> {
+        self.assistant_rows.iter().map(|r| r.name.clone()).collect()
+    }
+
+    /// Chooses `mode` in the select of the assistant keyed `key`, as the
+    /// reader would.
+    #[cfg(test)]
+    pub fn choose_mode(&mut self, key: &str, mode: AssistantMode, cx: &mut Context<Self>) {
+        if let Some(row) = self.assistant_rows.iter().find(|r| r.key == key) {
+            row.select
+                .update(cx, |_, cx| cx.emit(SelectEvent::Confirm(Some(mode))));
+        }
+    }
+
+    /// The mode the select of the assistant keyed `key` shows.
+    #[cfg(test)]
+    pub fn shown_mode(&self, key: &str, cx: &gpui_kit::App) -> Option<AssistantMode> {
+        let row = self.assistant_rows.iter().find(|r| r.key == key)?;
+        row.select.read(cx).selected_value().copied()
     }
 
     /// Makes a select for each assistant newly seen, and shows each its

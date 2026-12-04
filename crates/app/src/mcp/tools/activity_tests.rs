@@ -6,7 +6,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{AppContext as _, TestAppContext};
 use hardcover_core::mcp::link::{CallRequest, ClientInfo, ErrorKind, LINK_VERSION};
 use hardcover_core::prefs::AssistantMode;
 use hardcover_core::store::LibraryCache;
@@ -18,8 +18,11 @@ use super::writes_tests::{
     DUNE, HAIL_MARY, Slot, WANT, Workspace, accept, decline, dialog_open, entry, reply, settle,
     workspace, workspace_on,
 };
+use crate::mcp::activity::view::ActivityView;
 use crate::mcp::activity::{ActivityModel, Entry, Outcome};
 use crate::preferences::AppPreferences;
+use crate::settings_view::SettingsView;
+use crate::ui::test_support::{press, redraw};
 use gpui_kit::VisualTestContext;
 
 /// Starts `tool` as the assistant called `who`, through `serve`.
@@ -317,4 +320,173 @@ fn the_log_is_kept_in_the_library_cache(cx: &mut TestAppContext) {
         assert_eq!(m.entries(), rows.as_slice());
         assert!(m.undo(rows[0].id, cx).is_none());
     });
+}
+
+/// Shows `make`'s view in the test's window.
+fn show<V: gpui_kit::Render>(
+    ws: &Workspace,
+    cx: &mut VisualTestContext,
+    make: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::Context<V>) -> V + 'static,
+) -> gpui_kit::Entity<V> {
+    let root = ws.root.clone();
+    let view = cx.update(|window, cx| {
+        let view = cx.new(|cx| make(window, cx));
+        root.update(cx, |r, cx| {
+            r.child = Some(view.clone().into());
+            cx.notify();
+        });
+        view
+    });
+    redraw(cx);
+    view
+}
+
+#[gpui_kit::test]
+fn the_page_lists_the_calls_by_day_and_undoes_from_the_keys(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    cx.update(|_, cx| cx.bind_keys(crate::mcp::activity::view::key_bindings()));
+    let before = entry(HAIL_MARY, &ws, cx).unwrap().rating;
+    reply(&call("library", json!({}), cx), cx).unwrap();
+    reply(&call("library_entry", json!({ "book_id": 1 }), cx), cx).unwrap_err();
+    reply(
+        &call(
+            "set_rating",
+            json!({ "book_id": HAIL_MARY, "rating": 4.5 }),
+            cx,
+        ),
+        cx,
+    )
+    .unwrap();
+    let rows: Vec<Entry> = ws.activity.read_with(cx, |m, _| m.entries().to_vec());
+    let (activity, library) = (ws.activity.clone(), ws.library.clone());
+    let view = show(&ws, cx, move |window, cx| {
+        ActivityView::new(activity, &library, window, cx)
+    });
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.show(window, cx);
+            v.focus(window, cx);
+        });
+    });
+    redraw(cx);
+    // One day, every row one height, as the kit's list measures them.
+    assert!(cx.debug_bounds("activity-day-0").is_some());
+    assert!(cx.debug_bounds("activity-day-1").is_none());
+    let heights: Vec<_> = rows
+        .iter()
+        .map(|r| {
+            let name = format!("activity-row-{}", r.id);
+            cx.debug_bounds(Box::leak(name.into_boxed_str()))
+                .expect("drawn")
+                .size
+                .height
+        })
+        .collect();
+    assert!(heights.iter().all(|h| *h == heights[0]), "{heights:?}");
+    // Focus lands on the newest, the rating; Ctrl+Z takes it back.
+    press(cx, "ctrl-z");
+    settle(cx);
+    assert_eq!(entry(HAIL_MARY, &ws, cx).unwrap().rating, before);
+    let newest = rows.last().unwrap().id;
+    assert!(
+        !ws.activity
+            .read_with(cx, |m, cx| m.undo(newest, cx).is_some())
+    );
+}
+
+#[gpui_kit::test]
+fn settings_lists_each_assistant_with_its_mode(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    cx.update(|_, cx| {
+        let prefs = AppPreferences::global(cx).clone();
+        prefs.update(cx, |p, cx| {
+            p.set_automatic_update_checks(false, cx);
+            p.set_ai_assistants(true, cx);
+        });
+        crate::update::init(None, cx);
+    });
+    reply(&call("library", json!({}), cx), cx).unwrap();
+    reply(&call_as("codex", "goals", json!({}), cx), cx).unwrap();
+    // Given a mode in an earlier session: the log no longer has it.
+    set_mode("Zed", AssistantMode::WithoutAsking, cx);
+    let library = ws.library.clone();
+    let settings = show(&ws, cx, move |window, cx| {
+        SettingsView::new(library, window, cx)
+    });
+    settings.read_with(cx, |s, cx| {
+        assert_eq!(s.assistant_names(), ["Codex", "Claude Code", "Zed"]);
+        assert_eq!(s.shown_mode("codex", cx), Some(AssistantMode::AskFirst));
+        assert_eq!(s.shown_mode("zed", cx), Some(AssistantMode::WithoutAsking));
+    });
+    // Choosing a mode keeps it, by the assistant's key and name.
+    settings.update(cx, |s, cx| {
+        s.choose_mode("codex", AssistantMode::ReadOnly, cx)
+    });
+    let kept = cx.update(|_, cx| {
+        AppPreferences::global(cx)
+            .read(cx)
+            .assistant_settings()
+            .get("codex")
+            .cloned()
+    });
+    assert_eq!(
+        kept.map(|s| (s.name, s.mode)),
+        Some(("Codex".to_owned(), AssistantMode::ReadOnly))
+    );
+    // The switch moves those not set: Claude Code's select follows it.
+    cx.update(|_, cx| {
+        let prefs = AppPreferences::global(cx).clone();
+        prefs.update(cx, |p, cx| p.set_ai_changes_without_asking(true, cx));
+    });
+    redraw(cx);
+    settings.read_with(cx, |s, cx| {
+        assert_eq!(
+            s.shown_mode("claude code", cx),
+            Some(AssistantMode::WithoutAsking)
+        );
+        assert_eq!(s.shown_mode("codex", cx), Some(AssistantMode::ReadOnly));
+    });
+}
+
+#[gpui_kit::test]
+fn only_the_newest_rows_are_kept(cx: &mut TestAppContext) {
+    let cache = Arc::new(LibraryCache::open_in_memory().unwrap());
+    let (ws, cx) = workspace_on(
+        hardcover_core::demo::client(),
+        Some(cache.clone()),
+        true,
+        cx,
+    );
+    let over = crate::mcp::activity::KEPT + 3;
+    ws.activity.update(cx, |m, cx| {
+        for n in 0..over {
+            let id = m.start(
+                crate::mcp::activity::Started {
+                    assistant: "Codex".into(),
+                    key: "codex".into(),
+                    tool: "goals".into(),
+                    summary: format!("Call {n}"),
+                    book: None,
+                },
+                cx,
+            );
+            m.finish(
+                id,
+                crate::mcp::activity::Finished {
+                    summary: format!("Call {n}"),
+                    book: None,
+                    outcome: Outcome::Done,
+                    private: false,
+                    undo: None,
+                },
+                cx,
+            );
+        }
+    });
+    settle(cx);
+    let entries = ws.activity.read_with(cx, |m, _| m.entries().to_vec());
+    assert_eq!(entries.len(), crate::mcp::activity::KEPT);
+    assert_eq!(entries[0].summary, "Call 3", "the oldest went");
+    let kept: Vec<(String, Entry)> = cache.load_companions(crate::mcp::activity::KIND).unwrap();
+    assert_eq!(kept.len(), crate::mcp::activity::KEPT);
 }
