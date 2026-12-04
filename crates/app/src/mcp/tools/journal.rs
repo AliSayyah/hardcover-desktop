@@ -168,7 +168,8 @@ pub fn log_output<Tz: TimeZone>(
     );
     let next = read.next.map(encode_log_cursor);
     let days = daily(&read.entries, zone);
-    let complete = query.before.is_none() && read.next.is_none();
+    // A row that couldn't be read may have been progress.
+    let complete = query.before.is_none() && read.next.is_none() && read.skipped == 0;
     if read.entries.iter().any(|e| e.progress.is_some()) {
         let pages: i64 = days.iter().map(|(_, t)| t.pages).sum();
         let minutes: i64 = days.iter().map(|(_, t)| t.minutes()).sum();
@@ -825,6 +826,25 @@ mod tests {
         // A day that went back overall counts as nothing, not less.
         let back = [progress_row(1, "2024-06-03T10:00:00Z", pages(200, 150))];
         assert_eq!(daily(&back, &tehran)[0].1, DayTotals::default());
+    }
+
+    /// The days cover the range only when every row of it was read: a row
+    /// skipped may have been progress.
+    #[test]
+    fn daily_is_complete_only_without_skipped_rows() {
+        let query = ReadingLogQuery::parse(&Map::new()).unwrap();
+        let mut read = JournalRead::default();
+        read.entries = vec![progress_row(
+            1,
+            "2024-06-01T10:00:00Z",
+            json!({ "progress_pages": 30, "progress_pages_was": 10, "pages_delta": 20 }),
+        )];
+        let output = log_output(&query, &read, &chrono::Utc);
+        assert_eq!(output.structured["daily"]["complete"], true);
+        read.skipped = 1;
+        let output = log_output(&query, &read, &chrono::Utc);
+        assert_eq!(output.structured["daily"]["complete"], false);
+        assert!(output.text.contains("Per day (these rows only):"));
     }
 
     #[test]

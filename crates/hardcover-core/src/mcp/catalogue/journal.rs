@@ -287,7 +287,7 @@ pub(super) fn tools() -> Vec<Tool> {
                         "minutes": integer(),
                         "complete": json!({
                             "type": "boolean",
-                            "description": "True when the days cover every progress row in the range asked for. False when there are more rows (`next_cursor`) or this is a later page: the days then add up this answer's rows only, so the pages of one range add up without overlap.",
+                            "description": "True when the days cover every progress row in the range asked for. False when there are more rows (`next_cursor`), this is a later page, or a row couldn't be read (`skipped`): the days then add up this answer's rows only, so the pages of one range add up without overlap.",
                         }),
                     }),
                     &["days", "pages", "minutes", "complete"],

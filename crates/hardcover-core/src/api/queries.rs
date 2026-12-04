@@ -981,6 +981,13 @@ mod tests {
         }
     }
 
+    /// The reader's own reviews are read from their entries only.
+    #[test]
+    fn own_reviews_reads_only_the_users_entries() {
+        assert!(OWN_REVIEWS.contains("where: {user_id: {_eq: $userId}"));
+        assert!(OWN_REVIEWS.contains("$userId: Int!"));
+    }
+
     #[test]
     fn validator_rejects_bad_documents() {
         // Guards against the validation test silently passing everything.
