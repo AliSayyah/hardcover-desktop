@@ -1504,8 +1504,7 @@ assistants ("Show activity", which closes Settings).
   16 above, then a list row per call, newest first:
   - the summary in `body`, one line, in the reader's words ("Rated
     “Dune” 4 stars", "Asked to remove “Dune” from your library" for a
-    call that didn't happen); a book's title in it is a text button that
-    opens the book;
+    call that didn't happen), a book's title in it in `body-strong`;
   - a caption line: the assistant, the time ("Claude Code · 2:32 PM"),
     then what became of the call when it didn't simply work ("Waiting",
     "Nothing to change", "You declined", "Cancelled", "Not allowed: read
@@ -1515,9 +1514,11 @@ assistants ("Show activity", which closes Settings).
     exactly as the assistant left it (the notification's own Undo: used
     from either, it is gone from both). It is no Tab stop and stops its
     click; the keyboard's path is Ctrl+Z on the selected row.
-- **Keys:** the list is one Tab stop after the filter; Up and Down move,
-  Enter opens the row's book, Ctrl+Z takes the row's change back. Every day
-  header is one height and every row another.
+- **Keys and pointer:** the list is one Tab stop after the filter; Up and
+  Down move, Enter opens the row's book, Ctrl+Z takes the row's change back.
+  A click only selects the row (so Ctrl+Z follows it), a double click opens
+  its book. The selection stays on its call when new calls come in above
+  it. Every day header is one height and every row another.
 - **Empty:** "No assistant activity yet" (the bot icon) with "When an AI
   assistant reads or changes your library, it shows here."; a filter that
   leaves nothing, "No activity".

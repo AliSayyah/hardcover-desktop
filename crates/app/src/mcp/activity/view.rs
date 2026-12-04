@@ -5,15 +5,17 @@
 //! - **Header:** the title, a muted line saying what the page holds, and
 //!   the assistant filter (a select: "All assistants", then each seen).
 //! - **Rows:** a virtual list, a section per day ("Today", "Yesterday",
-//!   "Dec 3"), a row per call: the summary (a book's title in it a text
-//!   button that opens the book), and a caption with the assistant, the
+//!   "Dec 3"), a row per call: the summary (a book's title in it in
+//!   `body-strong`), and a caption with the assistant, the
 //!   time, what became of the call when it didn't simply work, and
 //!   "Private text" with a lock when it read the reader's notes or reviews.
 //!   A change still exactly as the assistant left it has a small "Undo".
 //! - **Keys:** the list is one Tab stop; Up and Down move, Enter opens the
-//!   row's book, Ctrl+Z takes the row's change back. Every section header is
+//!   row's book, Ctrl+Z takes the row's change back. A click selects the
+//!   row (so Ctrl+Z can follow); a double click opens its book. Every section header is
 //!   one height and every row another: the kit's list measures one of each.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use chrono::Local;
@@ -29,7 +31,7 @@ use gpui_kit::{
 
 use super::summary::one_line;
 use super::{ActivityModel, Entry, EntryId, Outcome};
-use crate::catalog::book_list::{page_body, page_header};
+use crate::catalog::book_list::{page_body, page_header, select_on_click};
 use crate::catalog::navigation::{self, Page};
 use crate::dates;
 use crate::design::{TypeRoles as _, colors, size};
@@ -39,8 +41,7 @@ use crate::lists::model::ListsModel;
 use crate::series::follows::FollowsModel;
 use crate::ui::kit::{RaisedField as _, SmallControl as _};
 use crate::ui::{
-    EmptyState, ListRow as _, PageHeader, RowFocus, TextButton, enter_list, on_keyboard_entry,
-    select_first_row,
+    EmptyState, ListRow as _, PageHeader, RowFocus, enter_list, on_keyboard_entry, select_first_row,
 };
 use hardcover_core::Date;
 
@@ -106,6 +107,17 @@ struct Day {
 struct Shown {
     entries: Vec<Entry>,
     days: Vec<Day>,
+}
+
+impl Shown {
+    /// Where call `id` is.
+    fn index_of(&self, id: EntryId) -> Option<IndexPath> {
+        let index = self.entries.iter().position(|e| e.id == id)?;
+        self.days.iter().enumerate().find_map(|(section, day)| {
+            let row = day.rows.iter().position(|r| *r == index)?;
+            Some(IndexPath::new(row).section(section))
+        })
+    }
 }
 
 /// "Today", "Yesterday", "Dec 3" (with the year when it isn't this one).
@@ -194,6 +206,8 @@ pub struct ActivityRows {
     shown: Rc<Shown>,
     focus: RowFocus,
     model: Entity<ActivityModel>,
+    /// Always set: a single click only selects (`select_on_click`).
+    click_selects: Rc<Cell<bool>>,
 }
 
 impl ActivityRows {
@@ -259,17 +273,16 @@ impl ListDelegate for ActivityRows {
             .as_ref()
             .and_then(|b| split_title(&entry.summary, &b.title).map(|parts| (b, parts)))
         {
-            Some((book, (before, title, after))) => h_flex()
+            Some((_, (before, title, after))) => h_flex()
                 .min_w_0()
                 .child(div().flex_none().child(before.to_owned()))
                 .child(
-                    div().min_w_0().flex_shrink_1().child(
-                        TextButton::new(
-                            SharedString::from(format!("activity-book-{}", entry.id)),
-                            title.to_owned(),
-                        )
-                        .opens(Page::Book(book.clone())),
-                    ),
+                    div()
+                        .min_w_0()
+                        .flex_shrink_1()
+                        .truncate()
+                        .body_strong()
+                        .child(title.to_owned()),
                 )
                 .child(div().flex_none().child(after.to_owned()))
                 .into_any_element(),
@@ -331,24 +344,29 @@ impl ListDelegate for ActivityRows {
         let content = h_flex();
         #[cfg(test)]
         let content = content.debug_selector(move || format!("activity-row-{id}"));
+        // A click selects, so Ctrl+Z and Undo follow it; a double click
+        // (the list's confirm) opens the book.
+        let item = select_on_click(
+            ListItem::new(("assistant-call", id)),
+            ix,
+            &self.click_selects,
+            cx,
+        );
         Some(
-            ListItem::new(("assistant-call", id))
-                .list_row(focused, cx)
-                .accessibility_label(name)
-                .child(
-                    content
-                        .w_full()
-                        .gap_3()
-                        .items_center()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().body().min_w_0().child(summary))
-                                .child(caption),
-                        )
-                        .children(undo),
-                ),
+            item.list_row(focused, cx).accessibility_label(name).child(
+                content
+                    .w_full()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().body().min_w_0().child(summary))
+                            .child(caption),
+                    )
+                    .children(undo),
+            ),
         )
     }
 
@@ -380,6 +398,8 @@ pub struct ActivityView {
     shown_key: Option<String>,
     /// The assistants the filter offers, as last given to it.
     offered: Vec<(String, String)>,
+    /// The day the rows were grouped on: "Today" is redone after midnight.
+    grouped_on: Date,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -403,6 +423,7 @@ impl ActivityView {
                     shown: Rc::default(),
                     focus: RowFocus::default(),
                     model: model.clone(),
+                    click_selects: Rc::new(Cell::new(true)),
                 },
                 window,
                 cx,
@@ -450,6 +471,7 @@ impl ActivityView {
             filter,
             shown_key: None,
             offered: Vec::new(),
+            grouped_on: dates::today(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
@@ -491,7 +513,8 @@ impl ActivityView {
         {
             self.shown_key = None;
         }
-        let shown = group(model.entries(), self.shown_key.as_deref(), dates::today());
+        self.grouped_on = dates::today();
+        let shown = group(model.entries(), self.shown_key.as_deref(), self.grouped_on);
         if assistants != self.offered {
             self.offered = assistants.clone();
             let key = self.shown_key.clone();
@@ -501,7 +524,17 @@ impl ActivityView {
             });
         }
         self.list.update(cx, |list, cx| {
+            // The selection follows its call, not its place: a call coming
+            // in above it would otherwise move Ctrl+Z to another row.
+            let selected = list
+                .selected_index()
+                .and_then(|ix| list.delegate().entry(ix))
+                .map(|e| e.id);
+            let place = selected.and_then(|id| shown.index_of(id));
             list.delegate_mut().shown = Rc::new(shown);
+            if selected.is_some() {
+                list.set_selected_index(place, window, cx);
+            }
             cx.notify();
         });
         cx.notify();
@@ -554,7 +587,11 @@ impl ActivityView {
 }
 
 impl Render for ActivityView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The shell draws every view again when the day changes.
+        if self.grouped_on != dates::today() {
+            self.refresh_rows(window, cx);
+        }
         let root = v_flex()
             .id("assistant-activity")
             .track_focus(&self.focus_handle)
@@ -621,6 +658,7 @@ mod tests {
         let ids: Vec<_> = shown.entries.iter().map(|e| e.id).collect();
         assert_eq!(ids, [4, 3, 2, 1]);
         assert_eq!(shown.days[0].rows, [0, 1]);
+        assert_eq!(shown.index_of(2), Some(IndexPath::new(0).section(1)));
         let codex = group(&entries, Some("codex"), today);
         assert_eq!(
             codex.entries.iter().map(|e| e.id).collect::<Vec<_>>(),

@@ -19,7 +19,7 @@ use super::writes_tests::{
     workspace, workspace_on,
 };
 use crate::mcp::activity::view::ActivityView;
-use crate::mcp::activity::{ActivityModel, Entry, Outcome};
+use crate::mcp::activity::{ActivityModel, CallRecord, Entry, Outcome};
 use crate::preferences::AppPreferences;
 use crate::settings_view::SettingsView;
 use crate::ui::test_support::{press, redraw};
@@ -489,4 +489,80 @@ fn only_the_newest_rows_are_kept(cx: &mut TestAppContext) {
     assert_eq!(entries[0].summary, "Call 3", "the oldest went");
     let kept: Vec<(String, Entry)> = cache.load_companions(crate::mcp::activity::KIND).unwrap();
     assert_eq!(kept.len(), crate::mcp::activity::KEPT);
+}
+
+#[gpui_kit::test]
+fn a_call_the_assistant_hangs_up_on_is_recorded_as_cancelled(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slot: Slot = Rc::default();
+    let filled = slot.clone();
+    let flag = cancelled.clone();
+    cx.update(|_, cx| {
+        super::serve(
+            CallRequest {
+                version: LINK_VERSION,
+                tool: "remove_from_library".into(),
+                arguments: json!({ "book_id": DUNE }).as_object().unwrap().clone(),
+                client: ClientInfo {
+                    name: "claude-code".into(),
+                    version: None,
+                },
+            },
+            flag,
+            move |reply| *filled.borrow_mut() = Some(reply),
+            cx,
+        );
+    });
+    settle(cx);
+    assert!(dialog_open(cx), "waiting on the reader");
+    assert_eq!(last(&ws, cx).outcome, Outcome::Running);
+    cancelled.store(true, std::sync::atomic::Ordering::Release);
+    settle(cx);
+    // Whatever the handler says now (the link drops it), the row says why.
+    if let Some(reply) = slot.borrow_mut().take() {
+        assert!(reply.is_err());
+    }
+    assert_eq!(last(&ws, cx).outcome, Outcome::Cancelled);
+    assert!(entry(DUNE, &ws, cx).is_some());
+}
+
+/// A write that lands after its call ended (`finishing`) amends the row:
+/// it happened, with its Undo; one that fails then says so. A call that ran
+/// past its deadline reads as timed out.
+#[gpui_kit::test]
+fn a_change_landing_after_its_call_ended_amends_its_row(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let client = ClientInfo {
+        name: "claude-code".into(),
+        version: None,
+    };
+    let args = json!({ "book_id": HAIL_MARY, "rating": 4 });
+    let args = args.as_object().unwrap().clone();
+    let record = cx.update(|_, cx| CallRecord::begin(&client, "set_rating", &args, cx));
+    cx.update(|_, cx| CallRecord::abandoned(&record, true, cx));
+    let row = last(&ws, cx);
+    assert_eq!(row.outcome, Outcome::TimedOut);
+    assert_eq!(row.summary, "Asked to rate “Project Hail Mary” 4 stars");
+    let undo = super::announce::UndoHandle::new(super::announce::Undo::new(|_| true, |_, _| {}));
+    cx.update(|_, cx| {
+        CallRecord::announced(&record, "rated “Project Hail Mary” 4 stars", Some(undo), cx);
+    });
+    let row = last(&ws, cx);
+    assert_eq!(row.outcome, Outcome::Done);
+    assert_eq!(row.summary, "Rated “Project Hail Mary” 4 stars");
+    assert!(
+        ws.activity
+            .read_with(cx, |m, cx| m.undo(row.id, cx).is_some())
+    );
+
+    let record = cx.update(|_, cx| CallRecord::begin(&client, "set_rating", &args, cx));
+    cx.update(|_, cx| {
+        CallRecord::abandoned(&record, false, cx);
+        CallRecord::failed_late(&record, "Hardcover is offline.", cx);
+    });
+    assert_eq!(
+        last(&ws, cx).outcome,
+        Outcome::Failed("Hardcover is offline.".to_owned())
+    );
 }

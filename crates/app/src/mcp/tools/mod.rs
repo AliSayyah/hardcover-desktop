@@ -263,7 +263,14 @@ fn serve(
         loop {
             match (&mut task).with_timeout(CANCEL_POLL, &executor).await {
                 Ok(reply) => {
-                    cx.update(|cx| CallRecord::finish(&record, &reply, cx));
+                    // A reply made once the call had ended (a question
+                    // closed by it) reaches nobody: the call was cancelled.
+                    if cancelled.load(Ordering::Acquire) {
+                        let timed_out = Instant::now() >= deadline;
+                        cx.update(|cx| CallRecord::abandoned(&record, timed_out, cx));
+                    } else {
+                        cx.update(|cx| CallRecord::finish(&record, &reply, cx));
+                    }
                     send(reply);
                     return;
                 }
