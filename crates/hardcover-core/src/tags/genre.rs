@@ -71,7 +71,8 @@ pub fn genre_key(name: &str) -> String {
 pub struct Genre {
     /// [`genre_key`]: what a filter matches.
     pub key: String,
-    /// The most voted spelling, as written.
+    /// The most voted spelling, one all in lower case only when no other is
+    /// written (`super::clean`).
     pub name: String,
     /// Every spelling's votes together.
     pub votes: u32,
@@ -85,43 +86,20 @@ pub struct BookGenres {
 }
 
 impl BookGenres {
-    /// The genres from `(name, votes)` pairs, as `cached_tags` lists them.
-    /// Spellings with the same key add up; the name is the most voted
-    /// spelling's (the first listed on a tie). Ties between genres keep the
-    /// order of their first spelling.
+    /// The genres from `(name, votes)` pairs, as `cached_tags` lists them,
+    /// cleaned up and merged as [`super::clean`] does: the name is the best
+    /// written spelling's. Ties between genres keep the order of their
+    /// first spelling.
     pub fn from_tags<S: AsRef<str>>(tags: impl IntoIterator<Item = (S, u32)>) -> Self {
-        // (genre, the votes of the spelling it is named after)
-        let mut merged: Vec<(Genre, u32)> = Vec::new();
-        for (name, votes) in tags {
-            let name = tidy(name.as_ref());
-            let key = genre_key(name);
-            if key.is_empty() {
-                continue;
-            }
-            if let Some((genre, named)) = merged.iter_mut().find(|(g, _)| g.key == key) {
-                genre.votes = genre.votes.saturating_add(votes);
-                if votes > *named {
-                    genre.name = name.to_owned();
-                    *named = votes;
-                }
-            } else {
-                merged.push((
-                    Genre {
-                        key,
-                        name: name.to_owned(),
-                        votes,
-                    },
-                    votes,
-                ));
-            }
-        }
-        let mut genres: Vec<Genre> = merged
+        let genres = super::clean::clean(super::clean::Category::Genre, tags)
             .into_iter()
-            .map(|(g, _)| g)
-            .filter(|g| g.votes >= MIN_GENRE_VOTES)
+            .filter(|t| t.votes >= MIN_GENRE_VOTES)
+            .map(|t| Genre {
+                key: t.key,
+                name: t.name,
+                votes: t.votes,
+            })
             .collect();
-        // Stable: equal votes keep their order.
-        genres.sort_by_key(|g| std::cmp::Reverse(g.votes));
         Self { genres }
     }
 
@@ -153,12 +131,6 @@ impl<'a> IntoIterator for &'a BookGenres {
     fn into_iter(self) -> Self::IntoIter {
         self.genres.iter()
     }
-}
-
-/// A name with surrounding spaces, quotes and brackets taken off: a few
-/// genres come with them (`"Fiction"`, `"Audiobooks"]`).
-fn tidy(name: &str) -> &str {
-    name.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '[' | ']'))
 }
 
 /// A genre with a tag page on Discover's Browse list.

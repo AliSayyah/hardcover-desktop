@@ -261,16 +261,24 @@ fn string_list(v: Option<&Value>) -> Vec<String> {
         .map_or_default(|a| a.iter().filter_map(as_string).collect())
 }
 
-/// `cached_tags` is `{"Genre": [{"tag": "...", "count": n, ...}], "Mood": [...], ...}`.
-fn tags_in(cached_tags: &Value, category: &str) -> Vec<String> {
-    let Some(list) = cached_tags.get(category).and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    dedup(
-        list.iter()
-            .filter_map(|t| t.get("tag").and_then(as_string))
-            .collect(),
-    )
+/// `(name, votes)` per tag of one category of `cached_tags`, which is
+/// `{"Genre": [{"tag": "...", "count": n, ...}], "Mood": [...], ...}`. An
+/// entry without a count counts 0.
+fn tag_votes(cached_tags: &Value, category: &str) -> Vec<(String, u32)> {
+    cached_tags
+        .get(category)
+        .and_then(Value::as_array)
+        .map_or_default(|list| votes_of(list))
+}
+
+fn votes_of(list: &[Value]) -> Vec<(String, u32)> {
+    list.iter()
+        .filter_map(|t| {
+            let name = t.get("tag").and_then(as_string)?;
+            let votes = t.get("count").and_then(as_u32).unwrap_or(0);
+            Some((name, votes))
+        })
+        .collect()
 }
 
 // ---------- books ----------
@@ -378,10 +386,20 @@ impl RawBookDetails {
         d.similar_book_ids = book_ids(&self.cached_similar_book_ids);
         d.description = catalogue_text(self.description);
         d.release_date = self.release_date.as_deref().and_then(parse_date);
-        d.genres = tags_in(tags, "Genre");
-        d.moods = tags_in(tags, "Mood");
-        d.tags = crate::tags::other_tags(tags_in(tags, "Tag"), &d.genres);
-        d.content_warnings = tags_in(tags, "Content Warning");
+        let page = crate::tags::PageTags::from_cached(|category| {
+            use crate::tags::Category;
+            let name = match category {
+                Category::Genre => "Genre",
+                Category::Mood => "Mood",
+                Category::Tag => "Tag",
+                Category::ContentWarning => "Content Warning",
+            };
+            tag_votes(tags, name)
+        });
+        d.genres = page.genres;
+        d.moods = page.moods;
+        d.tags = page.tags;
+        d.content_warnings = page.content_warnings;
         d.editions_count = opt_u32(self.editions_count);
         d.ratings_count = d.summary.ratings_count;
         d.series = series_refs(self.book_series);
@@ -455,20 +473,12 @@ impl RawBookTags {
 
 /// `(name, votes)` per genre: `cached_tags(path: "Genre")` is the Genre list
 /// itself, `[{"tag": "...", "count": n, ...}]`; the whole `cached_tags`
-/// object is read too. An entry without a count counts 0.
+/// object is read too.
 fn genre_votes(cached: &Value) -> Vec<(String, u32)> {
-    let list = cached
+    cached
         .as_array()
-        .or_else(|| cached.get("Genre").and_then(Value::as_array));
-    list.map_or_default(|list| {
-        list.iter()
-            .filter_map(|t| {
-                let name = t.get("tag").and_then(as_string)?;
-                let votes = t.get("count").and_then(as_u32).unwrap_or(0);
-                Some((name, votes))
-            })
-            .collect()
-    })
+        .or_else(|| cached.get("Genre").and_then(Value::as_array))
+        .map_or_default(|list| votes_of(list))
 }
 
 /// A book's `book_series` rows, in the order asked for (featured first). A

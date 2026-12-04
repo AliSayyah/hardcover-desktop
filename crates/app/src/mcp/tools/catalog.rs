@@ -14,7 +14,7 @@ use hardcover_core::auth::scopes::READ_CATALOG;
 use hardcover_core::mcp::catalogue::{SearchKind, SearchQuery, book_id, status_name};
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
-use hardcover_core::tags::{self, VoteBreakdown, genre_key};
+use hardcover_core::tags::{self, VoteBreakdown};
 use hardcover_core::{
     AuthorHit, BookDetails, BookId, BookSummary, LibraryEntry, SearchHits, SearchPage, SeriesHit,
 };
@@ -342,8 +342,7 @@ pub fn book_output(details: &BookDetails, entry: Option<&LibraryEntry>) -> ToolO
         details.ratings_count.or(book.ratings_count),
     );
     put(&mut structured, "editions_count", details.editions_count);
-    let genres = merged_genres(&details.genres);
-    structured.insert("genres".into(), json!(genres));
+    structured.insert("genres".into(), json!(details.genres));
     if !details.votes.is_empty() {
         structured.insert("moods".into(), moods(details));
     }
@@ -398,8 +397,8 @@ pub fn book_output(details: &BookDetails, entry: Option<&LibraryEntry>) -> ToolO
             entry.user_book_id
         ));
     }
-    if !genres.is_empty() {
-        text.push_str(&format!("\nGenres: {}.", genres.join(", ")));
+    if !details.genres.is_empty() {
+        text.push_str(&format!("\nGenres: {}.", details.genres.join(", ")));
     }
     if let Some(line) = tags::mood_line(&details.votes) {
         let mut words: Vec<&str> = line.moods.iter().map(|m| m.name()).collect();
@@ -426,21 +425,6 @@ pub fn book_output(details: &BookDetails, entry: Option<&LibraryEntry>) -> ToolO
         structured: Value::Object(structured),
         text,
     }
-}
-
-/// The genres, spellings of one genre merged (`tags::genre_key`), in the
-/// order Hardcover gives them.
-fn merged_genres(genres: &[String]) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut merged = Vec::new();
-    for genre in genres {
-        let key = genre_key(genre);
-        if !key.is_empty() && !keys.contains(&key) {
-            keys.push(key);
-            merged.push(genre.clone());
-        }
-    }
-    merged
 }
 
 /// The mood line and the vote breakdown, as the book page shows them.

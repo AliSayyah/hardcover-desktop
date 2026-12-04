@@ -487,22 +487,58 @@ fn browse_genres_find_their_spellings() {
 fn other_tags_leave_out_the_votes_and_the_genres_again() {
     let tags = [
         "Not Diverse Characters",
-        "Diverse Characters",
+        "\"Diverse Characters\"]",
         "Space Opera",
         "N/A driven",
         "A mix driven",
+        "fast-paced",
         "Weak Character Development",
         "science fiction",
         "Sci-fi",
         "dark",
         "LitRPG",
         "audiobook",
+        "found family",
     ]
-    .map(str::to_owned)
-    .to_vec();
-    let genres = ["Science Fiction".to_owned(), "Fantasy".to_owned()];
-    assert_eq!(
-        other_tags(tags, &genres),
-        ["Space Opera", "LitRPG", "audiobook"]
+    .map(|t| (t, 1));
+    // A genre of one vote keeps its repeat out too.
+    let genres = clean(
+        Category::Genre,
+        [("Science Fiction", 40), ("Fantasy", 12), ("litrpg", 1)],
     );
+    let names: Vec<String> = other_tags(clean(Category::Tag, tags), &genres)
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert_eq!(names, ["Space Opera", "found family"]);
+}
+
+#[test]
+fn the_page_shows_its_tags_cleaned() {
+    // As a book with a reader's imported shelves came, synthetic.
+    let page = PageTags::from_cached(|category| {
+        let tags: &[(&str, u32)] = match category {
+            Category::Genre => &[
+                ("Audiobooks", 1),
+                ("\"War\"]", 1),
+                ("\"Audiobooks\"", 1),
+                ("[\"History\"", 1),
+            ],
+            Category::Tag => &[
+                (
+                    "2021 Release; 2020s; Modern Discovery; Goodreads 2020-2025 Collection; History",
+                    1,
+                ),
+                ("bookclub", 1),
+                ("Military strategy", 1),
+            ],
+            Category::Mood => &[("\"tense\"]", 2), ("Dark; Mysterious", 1)],
+            Category::ContentWarning => &[("Violence", 4), ("War", 1)],
+        };
+        tags.iter().map(|(n, v)| ((*n).to_owned(), *v)).collect()
+    });
+    assert_eq!(page.genres, ["War", "History"]);
+    assert_eq!(page.tags, ["Military strategy"]);
+    assert_eq!(page.moods, ["tense", "Dark", "Mysterious"]);
+    assert_eq!(page.content_warnings, ["Violence", "War"]);
 }
