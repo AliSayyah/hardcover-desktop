@@ -34,7 +34,7 @@ pub mod server;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{Error, Result};
 
@@ -81,31 +81,40 @@ pub fn socket_path() -> Result<PathBuf> {
 /// usually points (Codex starts its servers with only `HOME`, `PATH` and a
 /// few others, so the server finds the app the app's way); else
 /// `hardcover-desktop-mcp-demo-<uid>/mcp.sock` in the temporary directory.
-/// Each directory is the socket's own, private to the user.
+/// Each directory is the socket's own, private to the user. The real build
+/// never uses it ([`socket_path`]).
 ///
 /// # Errors
 ///
 /// Returns an error if the home directory can't be located.
 pub fn demo_socket_path() -> Result<PathBuf> {
     let dirs = crate::project_dirs()?;
-    let uid = || {
-        link::current_uid()
-            .map_err(|e| Error::Storage(format!("could not tell who is running: {e}")))
-    };
-    let dir = match dirs.runtime_dir() {
-        Some(dir) => dir.join(DEMO_SOCKET_DIR),
-        None => {
-            let uid = uid()?;
-            let run_user = PathBuf::from(format!("/run/user/{uid}"));
-            if run_user.is_dir() {
-                run_user.join(crate::APP_DIR_NAME).join(DEMO_SOCKET_DIR)
-            } else {
-                std::env::temp_dir()
-                    .join(format!("{}-{DEMO_SOCKET_DIR}-{uid}", crate::APP_DIR_NAME))
-            }
-        }
-    };
+    let uid = link::current_uid()
+        .map_err(|e| Error::Storage(format!("could not tell who is running: {e}")))?;
+    let dir = demo_socket_dir(
+        dirs.runtime_dir(),
+        uid,
+        Path::new("/run/user"),
+        &std::env::temp_dir(),
+    );
     Ok(dir.join(SOCKET_FILE))
+}
+
+/// [`demo_socket_path`]'s directory: in the app's runtime directory
+/// (`runtime`, `$XDG_RUNTIME_DIR/hardcover-desktop`), else under
+/// `<run_user>/<uid>` when that is a real directory of `uid`'s, else in
+/// `temp`.
+fn demo_socket_dir(runtime: Option<&Path>, uid: u32, run_user: &Path, temp: &Path) -> PathBuf {
+    use std::os::unix::fs::MetadataExt as _;
+    if let Some(dir) = runtime {
+        return dir.join(DEMO_SOCKET_DIR);
+    }
+    let own = run_user.join(uid.to_string());
+    if std::fs::symlink_metadata(&own).is_ok_and(|m| m.is_dir() && m.uid() == uid) {
+        own.join(crate::APP_DIR_NAME).join(DEMO_SOCKET_DIR)
+    } else {
+        temp.join(format!("{}-{DEMO_SOCKET_DIR}-{uid}", crate::APP_DIR_NAME))
+    }
 }
 
 /// The running app's `instance.sock`, which answers whenever the app runs,

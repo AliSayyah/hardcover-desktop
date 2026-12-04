@@ -1403,3 +1403,51 @@ fn every_reply_kind_round_trips() {
         ErrorKind::Failed
     );
 }
+
+// ----- the demo's socket -----
+
+#[test]
+fn the_demo_socket_falls_back_to_the_users_run_directory_then_temp() {
+    use std::path::Path;
+
+    let uid = super::link::current_uid().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let run_user = root.path().join("run-user");
+    let temp = root.path().join("tmp");
+    std::fs::create_dir_all(&run_user).unwrap();
+    let runtime = Path::new("/xdg-runtime/hardcover-desktop");
+    let fallback = temp.join(format!("hardcover-desktop-mcp-demo-{uid}"));
+
+    // XDG_RUNTIME_DIR wins.
+    assert_eq!(
+        super::demo_socket_dir(Some(runtime), uid, &run_user, &temp),
+        runtime.join("mcp-demo")
+    );
+    // Without it, no run directory for the user: the temporary directory.
+    assert_eq!(
+        super::demo_socket_dir(None, uid, &run_user, &temp),
+        fallback
+    );
+    // A run directory named for someone else, or not a directory, isn't used.
+    let other = uid.wrapping_add(1);
+    std::fs::create_dir(run_user.join(other.to_string())).unwrap();
+    assert_eq!(
+        super::demo_socket_dir(None, other, &run_user, &temp),
+        temp.join(format!("hardcover-desktop-mcp-demo-{other}"))
+    );
+    std::fs::write(run_user.join(uid.to_string()), "").unwrap();
+    assert_eq!(
+        super::demo_socket_dir(None, uid, &run_user, &temp),
+        fallback
+    );
+    // The user's own run directory.
+    std::fs::remove_file(run_user.join(uid.to_string())).unwrap();
+    std::fs::create_dir(run_user.join(uid.to_string())).unwrap();
+    assert_eq!(
+        super::demo_socket_dir(None, uid, &run_user, &temp),
+        run_user
+            .join(uid.to_string())
+            .join("hardcover-desktop")
+            .join("mcp-demo")
+    );
+}
