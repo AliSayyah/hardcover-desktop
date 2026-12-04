@@ -16,6 +16,11 @@
 //! and keeps later questions waiting until the reader does. One still
 //! waiting is dropped. The queue owns the dialog, since a handler's task is
 //! dropped when its call is cancelled.
+//!
+//! With "Make changes without asking" on in Settings
+//! (`Preferences::ai_changes_without_asking`) nothing is shown: the question
+//! is still made, so a change that has nothing left to ask about fails as
+//! before, and the change goes ahead with only its notification.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -30,6 +35,7 @@ use gpui_kit::{AnyWindowHandle, App, AsyncApp, Global};
 use hardcover_core::mcp::link::{CallError, ErrorKind};
 
 use super::CallContext;
+use crate::preferences::AppPreferences;
 use crate::shell::raise_window;
 use crate::ui::kit::{close_alert_in_front, open_alert_dialog_closable};
 
@@ -108,6 +114,8 @@ impl Global for Questions {}
 /// Asks the reader `prepare`'s question for `who`, when its turn comes:
 /// `Ok` once they confirm, noting the question in the call's `agreed`;
 /// [`DECLINED`] or [`UNANSWERED`] otherwise, or `prepare`'s own error.
+/// When the reader lets assistants change without asking, `prepare`'s
+/// answer is the answer, at once: nobody agreed to anything.
 pub fn ask<F>(
     who: String,
     context: &CallContext,
@@ -118,17 +126,27 @@ where
     F: FnOnce(&mut App) -> Result<Question, CallError> + 'static,
 {
     let (tx, rx) = async_channel::bounded(1);
-    let questions = cx.default_global::<Questions>();
-    questions.waiting.push_back(Waiting {
-        who,
-        prepare: Box::new(prepare),
-        cancelled: context.cancelled.clone(),
-        deadline: context.ask_by,
-        answer: tx,
-    });
-    if !questions.serving {
-        questions.serving = true;
-        cx.spawn(async move |cx| serve(cx).await).detach();
+    let asked = asks_first(cx);
+    if asked {
+        let questions = cx.default_global::<Questions>();
+        questions.waiting.push_back(Waiting {
+            who,
+            prepare: Box::new(prepare),
+            cancelled: context.cancelled.clone(),
+            deadline: context.ask_by,
+            answer: tx,
+        });
+        if !questions.serving {
+            questions.serving = true;
+            cx.spawn(async move |cx| serve(cx).await).detach();
+        }
+    } else {
+        // Made when its turn would come, as a question is, from the models
+        // as they are then.
+        cx.spawn(async move |cx| {
+            let _ = tx.try_send(cx.update(|cx| prepare(cx).map(|_| String::new())));
+        })
+        .detach();
     }
     let agreed = context.agreed.clone();
     async move {
@@ -136,9 +154,18 @@ where
             .recv()
             .await
             .unwrap_or_else(|_| Err(CallError::new(ErrorKind::Timeout, UNANSWERED)))?;
-        *agreed.borrow_mut() = Some(title);
+        if asked {
+            *agreed.borrow_mut() = Some(title);
+        }
         Ok(())
     }
+}
+
+/// Whether assistants' changes wait for the reader's yes: unless they
+/// turned that off in Settings.
+fn asks_first(cx: &App) -> bool {
+    cx.try_global::<AppPreferences>()
+        .is_none_or(|p| !p.0.read(cx).ai_changes_without_asking())
 }
 
 /// The window questions show in: the app's one window.

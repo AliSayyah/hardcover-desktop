@@ -64,6 +64,17 @@ const PRIVACY: &str = "Assistants can read and change your library, notes and re
     here before removing or deleting anything you couldn't undo. What they read goes to their \
     model provider.";
 
+/// The switch that lets assistants skip the app's questions.
+const WITHOUT_ASKING: &str = "Make changes without asking";
+
+/// What skipping the questions means.
+const WITHOUT_ASKING_HELP: &str = "Assistants don't ask here first, even to remove or delete \
+    something or make a change you can't undo. Each change still shows in a notification.";
+
+/// [`PRIVACY`] once assistants no longer ask first.
+const PRIVACY_WITHOUT_ASKING: &str = "Assistants can read and change your library, notes and \
+    reviews. What they read goes to their model provider.";
+
 /// Puts `text` on the clipboard and says so.
 fn copy(text: &str, said: &'static str, window: &mut Window, cx: &mut gpui_kit::App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
@@ -251,7 +262,24 @@ impl SettingsView {
             .on_change(move |checked, _, cx| {
                 preferences.update(cx, |p, cx| p.set_ai_assistants(*checked, cx));
             });
-        let row = setting_row(LABEL, Some(PRIVACY.into()), switch, cx);
+        let unasked = self.preferences.read(cx).ai_changes_without_asking();
+        let privacy = if on && unasked {
+            PRIVACY_WITHOUT_ASKING
+        } else {
+            PRIVACY
+        };
+        let row = setting_row(LABEL, Some(privacy.into()), switch, cx);
+        let without_asking = on.then(|| {
+            let preferences = self.preferences.clone();
+            let switch = Switch::new("ai-without-asking")
+                .small()
+                .checked(unasked)
+                .accessibility_label(WITHOUT_ASKING)
+                .on_change(move |checked, _, cx| {
+                    preferences.update(cx, |p, cx| p.set_ai_changes_without_asking(*checked, cx));
+                });
+            setting_row(WITHOUT_ASKING, Some(WITHOUT_ASKING_HELP.into()), switch, cx)
+        });
         let listening = self
             .assistants
             .as_ref()
@@ -270,6 +298,7 @@ impl SettingsView {
                 .when_some(problem, |this, problem| {
                     this.child(div().caption(cx).child(problem))
                 })
+                .children(without_asking)
                 .when_some(command, |this, command| {
                     this.child(self.render_command(command, cx))
                 }),

@@ -91,6 +91,12 @@ impl PreferencesModel {
         self.preferences.ai_assistants
     }
 
+    /// Whether assistants make the changes the app would ask the reader
+    /// about without asking (`crate::mcp::tools::confirm`).
+    pub fn ai_changes_without_asking(&self) -> bool {
+        self.preferences.ai_changes_without_asking
+    }
+
     /// The books left out of a vibe that Hardcover may still list
     /// ([`VibeExclusion`]).
     pub fn vibe_exclusions(&self) -> &[VibeExclusion] {
@@ -129,6 +135,10 @@ impl PreferencesModel {
 
     pub fn set_ai_assistants(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.update(cx, |p| p.ai_assistants = enabled);
+    }
+
+    pub fn set_ai_changes_without_asking(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.update(cx, |p| p.ai_changes_without_asking = enabled);
     }
 
     fn update(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Preferences)) {

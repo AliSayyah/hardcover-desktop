@@ -636,6 +636,73 @@ fn an_accepted_removal_removes(cx: &mut TestAppContext) {
     assert_eq!(announced(), "Claude Code removed “Dune” from your library");
 }
 
+/// With "Make changes without asking" on, nothing is asked: every change
+/// that would ask goes ahead and is announced.
+#[gpui_kit::test]
+fn changes_go_ahead_without_asking_when_the_reader_says_so(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    cx.update(|_, cx| {
+        crate::preferences::AppPreferences::global(cx)
+            .clone()
+            .update(cx, |p, cx| p.set_ai_changes_without_asking(true, cx));
+    });
+    let dune_read = entry(DUNE, &ws, cx).unwrap().reads[0].id.get();
+    let vibe_book = cx.update(|_, cx| {
+        let vibes = VibesModel::global(cx).unwrap();
+        let vibe = vibes
+            .read(cx)
+            .system_vibe(hardcover_core::VibeKind::Recommendations)
+            .cloned()
+            .unwrap();
+        VibesModel::shown_books(&vibe, cx)[0].get()
+    });
+    let total = match entry(HAIL_MARY, &ws, cx).unwrap().length() {
+        Some(Length::Pages(total)) => total,
+        other => panic!("Hail Mary counts pages: {other:?}"),
+    };
+    for (tool, args) in [
+        (
+            "set_status",
+            json!({ "book_id": PAUSED, "status": "currently_reading" }),
+        ),
+        (
+            "update_progress",
+            json!({ "book_id": HAIL_MARY, "page": total }),
+        ),
+        ("set_owned", json!({ "book_id": DUNE, "owned": false })),
+        ("delete_review", json!({ "book_id": DUNE })),
+        (
+            "delete_read",
+            json!({ "book_id": DUNE, "read_id": dune_read }),
+        ),
+        ("remove_from_library", json!({ "book_id": DUNE })),
+        ("delete_list", json!({ "list_id": BOOK_CLUB })),
+        ("delete_goal", json!({ "goal_id": 901 })),
+        ("never_recommend", json!({ "book_id": vibe_book })),
+    ] {
+        let slot = begin(tool, args, None, cx);
+        cx.run_until_parked();
+        assert!(!dialog_open(cx), "{tool}: nothing was asked");
+        let out = reply(&slot, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
+        assert_ne!(out.structured["changed"], false, "{tool}");
+        assert!(!shown::take().is_empty(), "{tool}: announced");
+    }
+    assert_eq!(
+        entry(PAUSED, &ws, cx).unwrap().status,
+        ReadingStatus::CurrentlyReading
+    );
+    assert_eq!(
+        entry(HAIL_MARY, &ws, cx).unwrap().status,
+        ReadingStatus::Read
+    );
+    assert!(entry(DUNE, &ws, cx).is_none());
+    assert!(
+        ws.lists
+            .read_with(cx, |m, _| m.list(ListId::new(BOOK_CLUB)).is_none())
+    );
+    assert!(ws.goals.read_with(cx, |m, _| m.goals().is_empty()));
+}
+
 /// A question whose time runs out closes, and says so.
 #[gpui_kit::test]
 fn an_unanswered_question_closes_at_the_deadline(cx: &mut TestAppContext) {
