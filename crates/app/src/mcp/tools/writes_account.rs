@@ -67,7 +67,11 @@ fn start<A>(
 
 /// A series' name: from the library, else its page in the catalogue,
 /// fetched if it must be.
-pub(super) async fn series_name(id: SeriesId, deadline: Instant, cx: &mut AsyncApp) -> Option<String> {
+pub(super) async fn series_name(
+    id: SeriesId,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Option<String> {
     let known = cx.update(|cx| {
         LibraryModel::global(cx).and_then(|m| {
             m.read(cx)
@@ -921,7 +925,10 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
 
 /// The book's rows on the Owned list, once known this run: none when there
 /// is no Owned list yet.
-pub(super) fn owned_rows(model: &ListsModel, book: BookId) -> Option<Vec<hardcover_core::ListMembership>> {
+pub(super) fn owned_rows(
+    model: &ListsModel,
+    book: BookId,
+) -> Option<Vec<hardcover_core::ListMembership>> {
     match model.owned_rows_this_run(book) {
         Some(rows) => Some(rows),
         None if model.lists_known_this_run() && model.owned_list().is_none() => Some(Vec::new()),

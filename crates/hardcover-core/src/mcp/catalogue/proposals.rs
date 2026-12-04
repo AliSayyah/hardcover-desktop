@@ -125,7 +125,9 @@ impl ChangeKind {
             | Self::SetReadDates { .. }
             | Self::AddPastRead { .. }
             | Self::UpdateProgress(_) => &[READ_LIBRARY, WRITE_LIBRARY],
-            Self::AddToList(_) | Self::RemoveFromList(_) => &[READ_LISTS, WRITE_LISTS, READ_CATALOG],
+            Self::AddToList(_) | Self::RemoveFromList(_) => {
+                &[READ_LISTS, WRITE_LISTS, READ_CATALOG]
+            }
             Self::SetOwned(true) => &[READ_LIBRARY, READ_LISTS, WRITE_LIBRARY],
             Self::SetOwned(false) => &[READ_LIBRARY, READ_LISTS, WRITE_LISTS],
             Self::FollowSeries => &[READ_SOCIAL, WRITE_SOCIAL],
@@ -187,10 +189,7 @@ fn one_line(text: &str, max: usize) -> String {
 
 /// An optional day for a status change: only with a status that starts or
 /// finishes a read.
-fn status_date(
-    args: &Map<String, Value>,
-    status: ReadingStatus,
-) -> Result<Option<Date>, String> {
+fn status_date(args: &Map<String, Value>, status: ReadingStatus) -> Result<Option<Date>, String> {
     let day = match date_field(args, "date")? {
         Field::Set(day) => day,
         Field::Absent | Field::Null => return Ok(None),
@@ -228,12 +227,8 @@ impl ProposedChange {
         let Value::Object(args) = value else {
             return Err("must be an object.".into());
         };
-        let name = super::text(args, "change")?.ok_or_else(|| {
-            format!(
-                "`change` is required: one of {}.",
-                CHANGE_NAMES.join(", ")
-            )
-        })?;
+        let name = super::text(args, "change")?
+            .ok_or_else(|| format!("`change` is required: one of {}.", CHANGE_NAMES.join(", ")))?;
         let reason = super::text(args, "reason")?.map(|r| one_line(&r, REASON_MAX));
         let rest = without(args, &["change", "reason"]);
         let book = |args: &Map<String, Value>| required_id(args, "book_id").map(BookId::new);
@@ -401,9 +396,7 @@ impl ProposalStatusArgs {
             Some(n) => u64::try_from(n)
                 .ok()
                 .filter(|n| *n <= MAX_WAIT_SECONDS)
-                .ok_or_else(|| {
-                    format!("`wait_seconds` must be from 0 to {MAX_WAIT_SECONDS}.")
-                })?,
+                .ok_or_else(|| format!("`wait_seconds` must be from 0 to {MAX_WAIT_SECONDS}."))?,
         };
         Ok(Self {
             proposal,
@@ -664,7 +657,9 @@ mod tests {
         assert!(e.contains("must be one of"), "{e}");
         let e = bad(json!({ "book_id": 1 }));
         assert!(e.contains("`change` is required"), "{e}");
-        let e = bad(json!({ "change": "set_status", "book_id": 1, "status": "paused", "date": "2024-01-01" }));
+        let e = bad(
+            json!({ "change": "set_status", "book_id": 1, "status": "paused", "date": "2024-01-01" }),
+        );
         assert!(e.contains("`date` dates the read"), "{e}");
         let e = bad(json!({ "change": "set_owned", "book_id": 1, "owned": true, "list_id": 3 }));
         assert!(e.contains("Unknown argument `list_id`"), "{e}");
@@ -678,8 +673,10 @@ mod tests {
         let e = ProposalArgs::parse(&args(json!({ "title": "T", "changes": many }))).unwrap_err();
         assert!(e.contains("at most 500"), "{e}");
         assert!(
-            ProposalArgs::parse(&args(json!({ "changes": [{ "change": "follow_series", "series_id": 1 }] })))
-                .is_err(),
+            ProposalArgs::parse(&args(
+                json!({ "changes": [{ "change": "follow_series", "series_id": 1 }] })
+            ))
+            .is_err(),
             "a title is required"
         );
     }

@@ -302,7 +302,10 @@ pub(super) fn remove_write(id: UserBookId) -> LibraryWrite<Removed> {
 // ----- update_progress -----
 
 /// The place `input` stands for in `entry`, as the progress dialog reads it.
-pub(super) fn position(entry: &LibraryEntry, input: &ProgressInput) -> Result<ProgressUpdate, CallError> {
+pub(super) fn position(
+    entry: &LibraryEntry,
+    input: &ProgressInput,
+) -> Result<ProgressUpdate, CallError> {
     let measure = entry.measure();
     let native = InputUnit::native(measure);
     let title = quoted(&entry.book.title);
@@ -369,7 +372,10 @@ fn reaches_end(entry: &LibraryEntry, update: ProgressUpdate) -> bool {
 /// none is open, as moving it to Currently reading asks (at once from Want
 /// to read). A book already Read with no open read is asked about the new
 /// read, which the end then finishes.
-pub(super) fn progress_question(entry: &LibraryEntry, update: ProgressUpdate) -> Option<StatusChange> {
+pub(super) fn progress_question(
+    entry: &LibraryEntry,
+    update: ProgressUpdate,
+) -> Option<StatusChange> {
     let asks = |to| status_change(entry, to).filter(|c| matches!(c, StatusChange::Confirm { .. }));
     if reaches_end(entry, update)
         && let Some(change) = asks(ReadingStatus::Read)

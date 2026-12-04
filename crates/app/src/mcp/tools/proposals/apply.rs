@@ -103,8 +103,7 @@ pub(super) async fn run(
 ) {
     let Ok(Some((assistant, changes))) = model.read_with(cx, |m, _| {
         m.get(&id).map(|p| {
-            let changes: Vec<ProposedChange> =
-                p.items.iter().map(|i| i.change.clone()).collect();
+            let changes: Vec<ProposedChange> = p.items.iter().map(|i| i.change.clone()).collect();
             (p.assistant.clone(), changes)
         })
     }) else {
@@ -402,7 +401,9 @@ async fn apply_one(
             let add = matches!(change.kind, ChangeKind::AddToList(_));
             list_change(add, *list, change, agreed, context, batch, cx).await
         }
-        ChangeKind::SetOwned(owned) => owned_change(*owned, change, agreed, context, batch, cx).await,
+        ChangeKind::SetOwned(owned) => {
+            owned_change(*owned, change, agreed, context, batch, cx).await
+        }
         ChangeKind::FollowSeries => {
             let Subject::Series(series) = change.subject else {
                 unreachable!("a series' change");
@@ -523,7 +524,12 @@ async fn library_change(
                     .entry(id)
                     .ok_or_else(|| CallError::failed("The book left your library meanwhile."))?
                     .status;
-                Ok(Some(rating_write(id, rating, keep, "Couldn't save the rating")))
+                Ok(Some(rating_write(
+                    id,
+                    rating,
+                    keep,
+                    "Couldn't save the rating",
+                )))
             })
             .await?;
             let Some(written) = written else {
@@ -558,7 +564,9 @@ async fn library_change(
             Some(entry),
         ) => {
             let Some(target) = entry.read(*read).cloned() else {
-                return Err(CallError::failed("That read isn't one of this book's reads."));
+                return Err(CallError::failed(
+                    "That read isn't one of this book's reads.",
+                ));
             };
             let started = match started {
                 hardcover_core::mcp::catalogue::Field::Absent => target.started_at,
@@ -570,9 +578,12 @@ async fn library_change(
                 _ => target.finished_at,
             };
             let (id, read) = (entry.user_book_id, *read);
-            let write = LibraryWrite::entry(id, WriteKind::Dates, "Couldn't change the dates", move |c| {
-                c.set_read_dates(read, started, finished)
-            });
+            let write = LibraryWrite::entry(
+                id,
+                WriteKind::Dates,
+                "Couldn't change the dates",
+                move |c| c.set_read_dates(read, started, finished),
+            );
             let written = run_write(&library, write, context, cx).await?;
             remember(&written);
             batch
@@ -583,9 +594,10 @@ async fn library_change(
         (ChangeKind::AddPastRead { started, finished }, Some(entry)) => {
             let (id, started, finished) = (entry.user_book_id, *started, *finished);
             let edition = entry.edition.as_ref().map(|e| e.id);
-            let write = LibraryWrite::entry(id, WriteKind::Reads, "Couldn't add the read", move |c| {
-                c.add_read(id, started, finished, edition)
-            });
+            let write =
+                LibraryWrite::entry(id, WriteKind::Reads, "Couldn't add the read", move |c| {
+                    c.add_read(id, started, finished, edition)
+                });
             let written = run_write(&library, write, context, cx).await?;
             remember(&written);
             batch.lasting.push(format!("added a past read of {title}"));
@@ -606,7 +618,12 @@ async fn library_change(
                 let read = entry.open_read().map(|r| r.id);
                 let before = read.and_then(|_| current_position(entry));
                 *sending.borrow_mut() = Some((read, update, before));
-                Ok(Some(progress_write(id, read, update, "Couldn't update progress")))
+                Ok(Some(progress_write(
+                    id,
+                    read,
+                    update,
+                    "Couldn't update progress",
+                )))
             })
             .await?;
             let Some(ProgressChange {
@@ -696,16 +713,22 @@ async fn edition_after(
             "Edition {edition} isn't an edition of this book, so it stays on the edition it had."
         )));
     }
-    let written = run_write(&library, edition_write(entry.user_book_id, edition), context, cx)
-        .await?
-        .entry;
+    let written = run_write(
+        &library,
+        edition_write(entry.user_book_id, edition),
+        context,
+        cx,
+    )
+    .await?
+    .entry;
     batch
         .last_written
         .borrow_mut()
         .insert(written.user_book_id, written.clone());
-    batch
-        .lasting
-        .push(format!("changed the edition of {}", quoted(&written.book.title)));
+    batch.lasting.push(format!(
+        "changed the edition of {}",
+        quoted(&written.book.title)
+    ));
     Ok(())
 }
 

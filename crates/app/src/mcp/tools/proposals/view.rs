@@ -25,9 +25,9 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_kit::component::{Disableable as _, IconName, IndexPath, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, actions,
-    div,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Window, actions, div,
 };
 use hardcover_core::mcp::catalogue::{ChangeKind, Subject};
 
@@ -43,8 +43,8 @@ use crate::lists::model::ListsModel;
 use crate::series::follows::FollowsModel;
 use crate::ui::kit::SmallControl as _;
 use crate::ui::{
-    EmptyState, ListRow as _, Meter, PageHeader, RowFocus, TextButton, enter_list, on_keyboard_entry,
-    select_first_row,
+    EmptyState, ListRow as _, Meter, PageHeader, RowFocus, TextButton, enter_list,
+    on_keyboard_entry, select_first_row,
 };
 
 actions!(proposal, [ToggleChange]);
@@ -88,7 +88,12 @@ pub struct ProposalRows {
 impl ProposalRows {
     /// The change at `ix`.
     fn index(&self, ix: IndexPath) -> Option<usize> {
-        self.shown.groups.get(ix.section)?.items.get(ix.row).copied()
+        self.shown
+            .groups
+            .get(ix.section)?
+            .items
+            .get(ix.row)
+            .copied()
     }
 }
 
@@ -117,9 +122,17 @@ fn row_words(item: &Item, plan: &Plan, state: State) -> (String, String, Tone) {
                 Some(before) => format!("{before} → {after}"),
                 None => after.clone(),
             };
-            (words, note.clone().into_iter().collect::<Vec<_>>(), Tone::Plain)
+            (
+                words,
+                note.clone().into_iter().collect::<Vec<_>>(),
+                Tone::Plain,
+            )
         }
-        Plan::Already(what) => (what.clone(), vec!["Nothing to change".to_owned()], Tone::Muted),
+        Plan::Already(what) => (
+            what.clone(),
+            vec!["Nothing to change".to_owned()],
+            Tone::Muted,
+        ),
         Plan::Cannot(why) => (
             "Can't be applied".to_owned(),
             vec![why.clone()],
@@ -192,9 +205,11 @@ impl ListDelegate for ProposalRows {
         let head = self.shown.heads.get(section)?.clone();
         let muted = colors(cx).fg_muted;
         let cover = Cover::new(CoverSize::Xs, head.title.clone()).thumbnail(head.cover.clone());
+        let row = h_flex();
+        #[cfg(test)]
+        let row = row.debug_selector(move || format!("proposal-head-{section}"));
         Some(
-            h_flex()
-                .w_full()
+            row.w_full()
                 .px_2()
                 .pt_4()
                 .pb_1()
@@ -212,7 +227,11 @@ impl ListDelegate for ProposalRows {
                             )
                             .opens(page)
                             .into_any_element(),
-                            None => div().body_strong().truncate().child(head.title).into_any_element(),
+                            None => div()
+                                .body_strong()
+                                .truncate()
+                                .child(head.title)
+                                .into_any_element(),
                         })
                         .child(
                             div()
@@ -262,13 +281,16 @@ impl ListDelegate for ProposalRows {
             label.map(|l| format!("{l}: ")).unwrap_or_default(),
             if checked { "checked" } else { "not checked" }
         );
+        let content = h_flex();
+        #[cfg(test)]
+        let content = content.debug_selector(move || format!("proposal-row-{index}"));
         Some(
             ListItem::new(("proposed-change", index))
                 .list_row(focused, cx)
                 .accessibility_label(name)
                 .disabled(!can_check && reviewing)
                 .child(
-                    h_flex()
+                    content
                         .w_full()
                         .gap_3()
                         .items_start()
@@ -293,19 +315,17 @@ impl ListDelegate for ProposalRows {
                                                 .text_color(palette.fg_muted)
                                                 .child(format!("{l}:"))
                                         }))
-                                        .child(div().min_w_0().truncate().text_color(ink).child(words)),
+                                        .child(
+                                            div().min_w_0().truncate().text_color(ink).child(words),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .caption(cx)
-                                        .text_color(caption_ink)
-                                        .truncate()
-                                        .child(if caption.is_empty() {
-                                            " ".to_owned()
-                                        } else {
-                                            caption
-                                        }),
-                                ),
+                                .child(div().caption(cx).text_color(caption_ink).truncate().child(
+                                    if caption.is_empty() {
+                                        " ".to_owned()
+                                    } else {
+                                        caption
+                                    },
+                                )),
                         ),
                 ),
         )
@@ -388,7 +408,12 @@ impl ProposalView {
         if changed {
             self.list.update(cx, |list, cx| {
                 list.set_selected_index(None, window, cx);
-                list.scroll_to_item(IndexPath::default(), gpui_kit::ScrollStrategy::Top, window, cx);
+                list.scroll_to_item(
+                    IndexPath::default(),
+                    gpui_kit::ScrollStrategy::Top,
+                    window,
+                    cx,
+                );
             });
         }
     }
@@ -544,11 +569,11 @@ impl ProposalView {
                 h_flex()
                     .pt_4()
                     .gap_3()
-                    .child(
-                        div()
-                            .w(crate::design::size::METER_IN_ROW)
-                            .child(Meter::new(SharedString::from(format!("proposal-{id}")), percent, said.clone())),
-                    )
+                    .child(div().w(crate::design::size::METER_IN_ROW).child(Meter::new(
+                        SharedString::from(format!("proposal-{id}")),
+                        percent,
+                        said.clone(),
+                    )))
                     .child(div().body_strong().tabular().child(said))
                     .into_any_element()
             }

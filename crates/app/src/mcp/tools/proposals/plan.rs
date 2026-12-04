@@ -89,10 +89,12 @@ impl Plan {
     /// Whether a change planned so when the reader pressed Apply (`self`)
     /// may be sent now that it plans as `now`: the effect the reader agreed
     /// to (what its question would have said) must be the effect it has. A
-    /// plan worked out from an earlier change of the proposal agreed to no
-    /// question, so only a change that asks none may go.
+    /// plan worked out from an earlier change of the proposal, or before the
+    /// lists or follows were known, agreed to no question, so only a change
+    /// that asks none may go.
     pub fn still_agreed(&self, now: &Plan) -> bool {
         match (self, now) {
+            (Self::Unknown, Self::Change { note, .. }) => note.is_none(),
             (
                 Self::Change {
                     note: agreed,
@@ -135,7 +137,8 @@ impl Projected {
     /// After `kind`, planned as a change.
     pub fn after(&mut self, kind: &ChangeKind) {
         match kind {
-            ChangeKind::AddToLibrary { status, date, .. } | ChangeKind::SetStatus { status, date } => {
+            ChangeKind::AddToLibrary { status, date, .. }
+            | ChangeKind::SetStatus { status, date } => {
                 if *status == ReadingStatus::Read && self.status != Some(ReadingStatus::Read) {
                     self.added_reads.push((None, *date));
                 }
@@ -218,7 +221,12 @@ pub fn rating_words(rating: Option<Rating>) -> String {
 }
 
 /// What moving `entry` to `to` would have asked, dated `date`.
-fn status_note(entry: &LibraryEntry, to: ReadingStatus, date: Option<Date>, today: Date) -> Option<String> {
+fn status_note(
+    entry: &LibraryEntry,
+    to: ReadingStatus,
+    date: Option<Date>,
+    today: Date,
+) -> Option<String> {
     match status_change(entry, to)? {
         StatusChange::Now => None,
         StatusChange::Confirm { description, .. } => Some(match date {
@@ -254,16 +262,15 @@ pub fn plan(
             edition,
             date,
         } => {
-            let other_edition = edition.filter(|e| {
-                entry.and_then(|en| en.edition.as_ref()).map(|ed| ed.id) != Some(*e)
-            });
+            let other_edition = edition
+                .filter(|e| entry.and_then(|en| en.edition.as_ref()).map(|ed| ed.id) != Some(*e));
             let mut plan = status_plan(*status, *date, entry, real, projected, today);
-            if let (Some(edition), Plan::Already(_) | Plan::Change { .. }) = (other_edition, &plan) {
+            if let (Some(edition), Plan::Already(_) | Plan::Change { .. }) = (other_edition, &plan)
+            {
                 plan = match plan {
-                    Plan::Already(_) => Plan::change(
-                        Some("Another edition".into()),
-                        format!("Edition {edition}"),
-                    ),
+                    Plan::Already(_) => {
+                        Plan::change(Some("Another edition".into()), format!("Edition {edition}"))
+                    }
                     Plan::Change {
                         before,
                         after,
@@ -410,9 +417,7 @@ fn read_dates_plan(
     let finished = match (finished, read.finished_at) {
         (Field::Absent, at) => at,
         (Field::Set(_), None) => {
-            return Plan::Cannot(
-                "That read is still open: finishing it is a move to Read.".into(),
-            );
+            return Plan::Cannot("That read is still open: finishing it is a move to Read.".into());
         }
         (Field::Set(day), Some(_)) => Some(day),
         (Field::Null, Some(_)) => {
@@ -440,9 +445,7 @@ fn read_dates_plan(
 }
 
 fn progress_plan(entry: &LibraryEntry, update: ProgressUpdate) -> Plan {
-    let before = entry
-        .open_read()
-        .and_then(|_| current_position(entry));
+    let before = entry.open_read().and_then(|_| current_position(entry));
     if before == Some(update) {
         return Plan::Already(format!("Already at {}", position_said(update, entry)));
     }
@@ -492,13 +495,13 @@ fn list_plan(add: bool, id: ListId, fact: &ListFact) -> Plan {
             if add {
                 Plan::change(None, format!("Add to “{name}”"))
             } else {
-                Plan::change(None, format!("Remove from “{name}”")).noted(
-                    removal_final.then(|| {
+                Plan::change(None, format!("Remove from “{name}”")).noted(removal_final.then(
+                    || {
                         "Undo couldn't put it back as it was: several editions are on the list, \
                          or its place on the ranked list isn't known."
                             .to_owned()
-                    }),
-                )
+                    },
+                ))
             }
         }
     }
@@ -645,10 +648,7 @@ mod tests {
         else {
             panic!("{:?}", plans[1]);
         };
-        assert_eq!(
-            (before.as_deref(), after.as_str()),
-            (Some("★ —"), "★ 4")
-        );
+        assert_eq!((before.as_deref(), after.as_str()), (Some("★ —"), "★ 4"));
         assert!(provisional, "after the add, decided again as it is sent");
         assert_eq!(
             plans[2],
@@ -714,9 +714,11 @@ mod tests {
         assert!(!agreed.still_agreed(&Plan::Already("Read".into())));
         let provisional = Plan::change(None, "★ 4".into()).provisional(true);
         assert!(provisional.still_agreed(&Plan::change(Some("★ —".into()), "★ 4".into())));
-        assert!(!provisional.still_agreed(
-            &Plan::change(None, "x".into()).noted(Some("starts a read".into()))
-        ));
+        assert!(Plan::Unknown.still_agreed(&Plan::change(None, "Add".into())));
+        assert!(
+            !provisional
+                .still_agreed(&Plan::change(None, "x".into()).noted(Some("starts a read".into())))
+        );
     }
 
     #[test]

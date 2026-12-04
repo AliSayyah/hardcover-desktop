@@ -31,11 +31,12 @@ use serde_json::{Map, Value, json};
 use self::model::{Counts, Outcome, ProposalsModel, State};
 use self::plan::Plan;
 use super::announce::assistant_name;
-use super::{CallContext, invalid, loaded_library, main_window, not_signed_in, ready, session_for, tool};
+use super::{
+    CallContext, invalid, loaded_library, main_window, not_signed_in, ready, session_for, tool,
+};
 use crate::catalog::navigation::{self, Page};
 use crate::format::{count_text, needs_permission};
 use crate::shell::raise_window;
-
 
 /// How often a waiting `proposal_status` looks again.
 const WAIT_POLL: Duration = Duration::from_millis(250);
@@ -64,7 +65,11 @@ fn changes_text(n: usize) -> String {
     }
 }
 
-pub fn propose_changes(args: Map<String, Value>, context: CallContext, cx: &mut App) -> Task<CallReply> {
+pub fn propose_changes(
+    args: Map<String, Value>,
+    context: CallContext,
+    cx: &mut App,
+) -> Task<CallReply> {
     ready(propose(args, &context, cx))
 }
 
@@ -97,10 +102,7 @@ fn propose(
     announce_proposal(&who, total, id.clone(), cx);
     let model = model.read(cx);
     let plans = model.plans(&id, cx);
-    let counts = model
-        .get(&id)
-        .map(|p| p.counts(&plans))
-        .unwrap_or_default();
+    let counts = model.get(&id).map(|p| p.counts(&plans)).unwrap_or_default();
     let mut text = format!(
         "Proposed {} as “{title}” (proposal {id}). The reader reviews them in Hardcover \
          Desktop's window and applies the ones they approve; nothing changes until then. Follow \
@@ -181,9 +183,7 @@ pub fn proposal_status(
                         .get(&args.proposal)
                         .is_none_or(|p| p.revision != revision)
                 });
-                if moved
-                    || executor.now() >= until
-                    || std::time::Instant::now() >= context.deadline
+                if moved || executor.now() >= until || std::time::Instant::now() >= context.deadline
                 {
                     break;
                 }
@@ -268,7 +268,9 @@ fn status_text(
             changes_text(counts.total)
         ),
         State::Applying => match progress {
-            Some((done, of)) => format!("applying, {} of {} done", count_text(done), count_text(of)),
+            Some((done, of)) => {
+                format!("applying, {} of {} done", count_text(done), count_text(of))
+            }
             None => "applying".to_owned(),
         },
         State::Done => format!(
@@ -279,7 +281,9 @@ fn status_text(
             count_text(counts.already_done)
         ),
         State::Discarded => "discarded by the reader: nothing was changed".to_owned(),
-        State::Expired => "expired: nobody reviewed it in 24 hours, so nothing was changed".to_owned(),
+        State::Expired => {
+            "expired: nobody reviewed it in 24 hours, so nothing was changed".to_owned()
+        }
     };
     format!("“{title}”: {what}.")
 }

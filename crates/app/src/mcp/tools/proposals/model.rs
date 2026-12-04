@@ -219,11 +219,18 @@ impl Global for ProposalsGlobal {}
 impl ProposalsModel {
     /// Creates the model for a new workspace, replacing any earlier one. The
     /// caller owns it.
-    pub fn init(session: SessionScope, library: &Entity<LibraryModel>, cx: &mut App) -> Entity<Self> {
+    pub fn init(
+        session: SessionScope,
+        library: &Entity<LibraryModel>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let model = cx.new(|cx| {
-            let subscriptions = vec![cx.subscribe(library, |this: &mut Self, _, _: &AccountChanged, cx| {
-                this.discard_all(cx);
-            })];
+            let subscriptions =
+                vec![
+                    cx.subscribe(library, |this: &mut Self, _, _: &AccountChanged, cx| {
+                        this.discard_all(cx);
+                    }),
+                ];
             let started = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
@@ -305,8 +312,41 @@ impl ProposalsModel {
         };
         self.tasks.entry(id.clone()).or_default().push(expiry);
         self.resolve_books(&id, cx);
+        self.load_lists(&id, cx);
         cx.notify();
         id
+    }
+
+    /// Asks for the lists the proposal's list and Owned changes need, so
+    /// the page can tell what is already so: one membership index for
+    /// every book, a book alone only when the index was cut short.
+    fn load_lists(&self, id: &str, cx: &mut Context<Self>) {
+        let Some(proposal) = self.get(id) else {
+            return;
+        };
+        let books: Vec<BookId> = proposal
+            .items
+            .iter()
+            .filter(|i| {
+                matches!(
+                    i.change.kind,
+                    ChangeKind::AddToList(_)
+                        | ChangeKind::RemoveFromList(_)
+                        | ChangeKind::SetOwned(_)
+                )
+            })
+            .filter_map(|i| i.change.book())
+            .collect();
+        if books.is_empty() {
+            return;
+        }
+        if let Some(lists) = ListsModel::global(cx) {
+            lists.update(cx, |lists, cx| {
+                for book in books {
+                    lists.fetch_book_now(book, cx);
+                }
+            });
+        }
     }
 
     /// Nobody reviewed it in time.
@@ -408,7 +448,8 @@ impl ProposalsModel {
         let Some(proposal) = self.get(id) else {
             return Vec::new();
         };
-        let changes: Vec<ProposedChange> = proposal.items.iter().map(|i| i.change.clone()).collect();
+        let changes: Vec<ProposedChange> =
+            proposal.items.iter().map(|i| i.change.clone()).collect();
         let approved: Vec<bool> = proposal.items.iter().map(|i| i.approved).collect();
         let library = self.library.read(cx);
         let today = crate::dates::today();
@@ -416,7 +457,14 @@ impl ProposalsModel {
             &changes,
             &approved,
             |c| c.book().and_then(|b| library.entry_for_book(b).cloned()),
-            |c| self.facts(c, c.book().and_then(|b| library.entry_for_book(b)), today, cx),
+            |c| {
+                self.facts(
+                    c,
+                    c.book().and_then(|b| library.entry_for_book(b)),
+                    today,
+                    cx,
+                )
+            },
         )
     }
 
@@ -432,15 +480,15 @@ impl ProposalsModel {
         let lists = lists.as_ref().map(|l| l.read(cx));
         let book = change.book();
         let list = match (&change.kind, lists, book) {
-            (ChangeKind::AddToList(id) | ChangeKind::RemoveFromList(id), Some(lists), Some(book)) => {
-                list_fact(lists, *id, book)
-            }
+            (
+                ChangeKind::AddToList(id) | ChangeKind::RemoveFromList(id),
+                Some(lists),
+                Some(book),
+            ) => list_fact(lists, *id, book),
             _ => ListFact::Unknown,
         };
         let owned = match (&change.kind, lists, book) {
-            (ChangeKind::SetOwned(_), Some(lists), Some(book)) => {
-                owned_fact(lists, book, entry)
-            }
+            (ChangeKind::SetOwned(_), Some(lists), Some(book)) => owned_fact(lists, book, entry),
             _ => OwnedFact::Unknown,
         };
         let followed = match change.subject {
@@ -604,7 +652,6 @@ impl ProposalsModel {
             cx.notify();
         }
     }
-
 }
 
 /// What list `id` holds of `book`, as the model has it.
@@ -644,8 +691,11 @@ fn owned_fact(lists: &ListsModel, book: BookId, entry: Option<&LibraryEntry>) ->
     };
     OwnedFact::Known {
         on: !rows.is_empty(),
-        beyond_own: editions_beyond_own(&rows, entry.and_then(|e| e.edition.as_ref()).map(|e| e.id))
-            .filter(|_| !rows.is_empty()),
+        beyond_own: editions_beyond_own(
+            &rows,
+            entry.and_then(|e| e.edition.as_ref()).map(|e| e.id),
+        )
+        .filter(|_| !rows.is_empty()),
     }
 }
 

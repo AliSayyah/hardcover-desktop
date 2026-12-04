@@ -46,12 +46,12 @@ use crate::library::shelf_tags::ShelfTagsModel;
 use crate::lists::list_view::ListView;
 use crate::lists::model::{ListsEvent, ListsModel};
 use crate::lists::sidebar::lists_section;
+use crate::mcp::tools::proposals::model::ProposalsModel;
+use crate::mcp::tools::proposals::view::ProposalView;
 use crate::picks::{PicksModel, PicksView};
 use crate::resource::{self, Catalog};
 use crate::search::search_view::SearchView;
 use crate::series::add_view::AddSeriesView;
-use crate::mcp::tools::proposals::model::ProposalsModel;
-use crate::mcp::tools::proposals::view::ProposalView;
 use crate::series::follows::FollowsModel;
 use crate::series::model::SeriesModel;
 use crate::series::tracker_view::SeriesTrackerView;
@@ -393,8 +393,7 @@ impl Workspace {
         let add_series_page =
             cx.new(|cx| AddSeriesView::new(model.clone(), follows.clone(), window, cx));
         let proposals = ProposalsModel::init(session.clone(), &model, cx);
-        let proposal_page =
-            cx.new(|cx| ProposalView::new(proposals.clone(), &model, window, cx));
+        let proposal_page = cx.new(|cx| ProposalView::new(proposals.clone(), &model, window, cx));
         // For the assistants' calls, which have no view to hand them over.
         GoalsModel::install(&goals, cx);
         UpcomingModel::install(&upcoming, cx);
