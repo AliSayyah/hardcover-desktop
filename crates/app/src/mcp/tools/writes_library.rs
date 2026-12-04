@@ -515,19 +515,27 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
         if let Some(error) = change.progress_left_out {
             // The read the move started stays: the reader sees it said, and
             // the assistant that the book moved.
+            // The reader is told what became of the progress (the move is
+            // announced above it); the assistant, what to do next.
             let title = quoted(&written.book.title);
-            let message = match error {
-                Error::OutcomeUnknown => format!(
-                    "Moved {title} to Currently reading. Hardcover didn't confirm the \
-                     progress, so it may have been saved. Check with library_entry before \
-                     trying again."
+            let (said, message) = match error {
+                Error::OutcomeUnknown => (
+                    "Hardcover didn't confirm the progress, so it may have been saved.".to_owned(),
+                    format!(
+                        "Moved {title} to Currently reading. Hardcover didn't confirm the \
+                         progress, so it may have been saved. Check with library_entry before \
+                         trying again."
+                    ),
                 ),
                 error => {
                     let why =
                         cx.update(|cx| session.error_message(&error, Some(WRITE_LIBRARY), cx));
-                    format!(
-                        "Moved {title} to Currently reading, but the progress wasn't saved. \
-                         {why}"
+                    (
+                        format!("The progress wasn't saved. {why}"),
+                        format!(
+                            "Moved {title} to Currently reading, but the progress wasn't \
+                             saved. {why}"
+                        ),
                     )
                 }
             };
@@ -537,7 +545,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
                     None,
                     cx,
                 );
-                context.failed_late("Couldn't update progress", &message, cx);
+                context.failed_late("Couldn't update progress", &said, cx);
             });
             return Err(CallError::failed(message));
         }

@@ -1160,6 +1160,46 @@ fn progress_left_out_announces_the_move(cx: &mut TestAppContext) {
     assert!(shown::failures().is_empty(), "the assistant is told");
 }
 
+/// The same once the call has ended: the window tells the reader what
+/// became of the progress, in their words, not the assistant's (no tool to
+/// check with); the assistant's error still says what to do.
+#[gpui_kit::test]
+fn progress_left_out_after_the_call_ended_tells_the_reader(cx: &mut TestAppContext) {
+    // Every request takes a while; the progress times out after the move.
+    let faults = hardcover_core::demo::Faults::parse(
+        "latency=150ms,timeout,op=UpdateUserBookRead,op=InsertUserBookRead",
+    )
+    .unwrap();
+    let (ws, cx) = workspace_with(hardcover_core::demo::client_with(&faults), cx);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let slot = begin_ending(
+        "update_progress",
+        json!({ "book_id": WANT, "page": 10 }),
+        None,
+        cancelled.clone(),
+        cx,
+    );
+    // The call ends while the write is on its way.
+    let ending = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        cancelled.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let e = reply(&slot, cx).expect_err("the progress wasn't confirmed");
+    ending.join().unwrap();
+    assert!(e.message.contains("library_entry"), "{}", e.message);
+    assert_eq!(
+        entry(WANT, &ws, cx).unwrap().status,
+        ReadingStatus::CurrentlyReading
+    );
+    let failures = shown::failures();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].0, "Claude Code couldn't update progress");
+    assert_eq!(
+        failures[0].1,
+        "Hardcover didn't confirm the progress, so it may have been saved."
+    );
+}
+
 /// A question whose call ends while focus is on the dialog itself (its
 /// shell, not a button) still closes: it is the dialog in front.
 #[gpui_kit::test]
