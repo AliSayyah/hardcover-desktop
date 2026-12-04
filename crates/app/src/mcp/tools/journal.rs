@@ -39,6 +39,7 @@ use crate::dates::day_in;
 use crate::format::status_label;
 use crate::library::model::SyncStatus;
 use crate::resource::Demand;
+use crate::session::SessionScope;
 use crate::text::{indexed_words, search_words};
 
 // ----- reading_log -----
@@ -376,8 +377,11 @@ pub fn search_notes(
                         let library = model.read(cx);
                         // The first sync verifies the account: until then
                         // the entries may be another account's, so nothing
-                        // is asked for while it runs.
-                        if library.verified_user_id().is_none()
+                        // is asked for while it runs. A sync the session's
+                        // end dropped stays "syncing": not waited for.
+                        let alive = SessionScope::current(cx).is_some_and(SessionScope::is_alive);
+                        if alive
+                            && library.verified_user_id().is_none()
                             && *library.sync_status() == SyncStatus::Syncing
                         {
                             return None;
