@@ -636,6 +636,40 @@ fn an_accepted_removal_removes(cx: &mut TestAppContext) {
     assert_eq!(announced(), "Claude Code removed “Dune” from your library");
 }
 
+/// With "Make changes without asking" on, nothing is asked: the change goes
+/// ahead and is announced, and one with nothing left to change still fails.
+#[gpui_kit::test]
+fn changes_go_ahead_without_asking_when_the_reader_says_so(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    cx.update(|_, cx| {
+        crate::preferences::AppPreferences::global(cx)
+            .clone()
+            .update(cx, |p, cx| p.set_ai_changes_without_asking(true, cx));
+    });
+    let dune_read = entry(DUNE, &ws, cx).unwrap().reads[0].id.get();
+    let out = answer(
+        "delete_read",
+        json!({ "book_id": DUNE, "read_id": dune_read }),
+        cx,
+    );
+    assert!(!dialog_open(cx), "nothing was asked");
+    assert!(out.structured["changed"] != false, "{:#}", out.structured);
+    let dune = entry(DUNE, &ws, cx).unwrap();
+    assert!(dune.read(hardcover_core::ReadId::new(dune_read)).is_none());
+    shown::take();
+
+    let slot = start("remove_from_library", json!({ "book_id": DUNE }), None, cx);
+    assert!(!dialog_open(cx), "nothing was asked");
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["removed"], true);
+    assert!(entry(DUNE, &ws, cx).is_none());
+    assert_eq!(announced(), "Claude Code removed “Dune” from your library");
+
+    let (_, message) = error("delete_review", json!({ "book_id": DUNE }), cx);
+    assert!(!dialog_open(cx), "nothing was asked");
+    assert!(!message.is_empty());
+}
+
 /// A question whose time runs out closes, and says so.
 #[gpui_kit::test]
 fn an_unanswered_question_closes_at_the_deadline(cx: &mut TestAppContext) {

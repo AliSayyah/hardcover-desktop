@@ -68,6 +68,10 @@ pub struct Preferences {
     /// Let AI assistants use the library through the app (`crate::mcp`).
     /// Off unless the user turns it on.
     pub ai_assistants: bool,
+    /// Let assistants make the changes the app would otherwise ask the
+    /// reader about first (removing, deleting, starting or finishing a
+    /// read) without asking. Off unless the user turns it on.
+    pub ai_changes_without_asking: bool,
 }
 
 /// A book the user left out of a vibe ("Never recommend…"). Hardcover drops
@@ -119,6 +123,7 @@ impl Default for Preferences {
             automatic_update_checks: true,
             vibe_exclusions: Vec::new(),
             ai_assistants: false,
+            ai_changes_without_asking: false,
         }
     }
 }
@@ -137,6 +142,11 @@ impl<'de> Deserialize<'de> for Preferences {
             ),
             vibe_exclusions: field(&map, "vibe_exclusions", defaults.vibe_exclusions),
             ai_assistants: field(&map, "ai_assistants", defaults.ai_assistants),
+            ai_changes_without_asking: field(
+                &map,
+                "ai_changes_without_asking",
+                defaults.ai_changes_without_asking,
+            ),
         })
     }
 }
@@ -308,6 +318,7 @@ mod tests {
                 at: "2026-11-23T10:00:00Z".parse().unwrap(),
             }],
             ai_assistants: true,
+            ai_changes_without_asking: true,
         };
         prefs.save(&path).unwrap();
         assert_eq!(Preferences::load(&path), prefs);
@@ -396,6 +407,20 @@ mod tests {
         assert_eq!(loaded.theme, ThemePreference::Dark);
         fs::write(&path, br#"{"ai_assistants": true}"#).unwrap();
         assert!(Preferences::load(&path).ai_assistants);
+    }
+
+    /// Assistants ask before what the app would ask about, unless the file
+    /// says, in so many words, that they needn't.
+    #[test]
+    fn assistants_ask_first_unless_told_not_to() {
+        let dir = temp();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, br#"{"ai_assistants": true}"#).unwrap();
+        assert!(!Preferences::load(&path).ai_changes_without_asking);
+        fs::write(&path, br#"{"ai_changes_without_asking": 1}"#).unwrap();
+        assert!(!Preferences::load(&path).ai_changes_without_asking);
+        fs::write(&path, br#"{"ai_changes_without_asking": true}"#).unwrap();
+        assert!(Preferences::load(&path).ai_changes_without_asking);
     }
 
     #[test]
