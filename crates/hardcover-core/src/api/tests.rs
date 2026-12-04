@@ -3102,6 +3102,7 @@ fn writes_send_an_unedited_name_back_as_stored() {
     let (c, http) = client(TestTokens::new(false));
     let mut stored = vibe(4, &[1, 2]);
     stored["title"] = json!(" Cozy   reads ");
+    stored["description"] = json!("<p>Warm &amp; <i>slow</i>.</p>");
     http.push(200, &data(json!({ "vibes_by_pk": stored })));
     http.push(
         200,
@@ -3110,6 +3111,12 @@ fn writes_send_an_unedited_name_back_as_stored() {
     let written = c.exclude_from_vibe(VibeId::new(4), BookId::new(2)).unwrap();
     assert_eq!(written.title, "Cozy reads", "shown tidied");
     assert_eq!(vars(&http, 1)["object"]["title"], " Cozy   reads ");
+    // The description too: Hardcover's markup, not the plain text shown.
+    assert_eq!(written.description.as_deref(), Some("Warm & slow."));
+    assert_eq!(
+        vars(&http, 1)["object"]["description"],
+        "<p>Warm &amp; <i>slow</i>.</p>"
+    );
 
     let shown = RawList {
         id: 50,

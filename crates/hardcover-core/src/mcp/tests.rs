@@ -717,12 +717,13 @@ fn prompt_text(result: &Value) -> &str {
     result["messages"][0]["content"]["text"].as_str().unwrap()
 }
 
-const PROMPT_NAMES: [&str; 5] = [
+const PROMPT_NAMES: [&str; 6] = [
     "what_to_read_next",
     "year_in_review",
     "log_a_book",
     "catch_me_up",
     "plan_my_goal",
+    "import_library",
 ];
 
 #[test]
@@ -883,7 +884,7 @@ fn prompts_put_in_their_arguments_and_today() {
     let next = get("what_to_read_next", json!({ "mood": "something short" }));
     assert!(next.contains("with this in mind: “something short”"));
     assert!(next.contains("`reading_digest`") && next.contains("`recommendations`"));
-    assert!(next.contains("if a `show_books` tool is available"));
+    assert!(next.contains("with `show_books`"));
     let plain = get("what_to_read_next", json!({ "mood": "" }));
     assert!(!plain.contains("in mind"), "a blank argument is left out");
 
@@ -918,6 +919,19 @@ fn prompts_put_in_their_arguments_and_today() {
     assert!(recap.contains("Don't call `book` or `book_reviews`"));
 
     assert!(get("plan_my_goal", json!({})).contains("`stats` with period 2026"));
+
+    let import = get(
+        "import_library",
+        json!({ "file": "~/goodreads_library_export.csv", "source": "goodreads" }),
+    );
+    assert!(import.contains("“~/goodreads_library_export.csv” (from “goodreads”)"));
+    for tool in ["match_books", "propose_changes", "proposal_status"] {
+        assert!(import.contains(tool), "{tool}");
+    }
+    // Unsure matches are the reader's call, and nothing public is imported unasked.
+    assert!(import.contains("Don't guess the rest") && import.contains("no reviews"));
+    assert!(import.contains("never move it back"));
+    assert!(!get("import_library", json!({ "file": "x.csv" })).contains("(from"));
 }
 
 fn args(value: Value) -> Map<String, Value> {
