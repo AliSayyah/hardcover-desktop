@@ -180,7 +180,7 @@ pub struct BookMatch {
 /// What became of one item.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemMatch {
-    Found(BookMatch),
+    Found(Box<BookMatch>),
     /// No book is likely; `alternatives` are the closest search results.
     NotFound {
         alternatives: Vec<BookSummary>,
@@ -189,6 +189,11 @@ pub enum ItemMatch {
     },
     /// Its search would have gone past the budget, or searching stopped.
     NotTried,
+}
+
+/// A book found.
+fn found(m: BookMatch) -> ItemMatch {
+    ItemMatch::Found(Box::new(m))
 }
 
 impl ItemMatch {
@@ -277,7 +282,9 @@ fn isbn13_of(nine: &str) -> String {
     format!("{body}{}", (10 - sum % 10) % 10)
 }
 
-/// The ISBN-10 of an ISBN-13, which only a 978 one has.
+/// The ISBN-10 of an ISBN-13, which only a 978 one has: the demo's
+/// editions list only the ISBN-13.
+#[cfg(any(test, feature = "demo"))]
 pub(crate) fn isbn10(isbn13: &str) -> Option<String> {
     let rest = isbn13.strip_prefix("978")?;
     (rest.len() == 10 && rest.chars().all(|c| c.is_ascii_digit())).then(|| isbn10_of(rest))
@@ -678,7 +685,7 @@ pub(crate) fn decide(
                 .collect();
             ranked.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
             let (chosen, fit) = ranked[0];
-            results.push(ItemMatch::Found(BookMatch {
+            results.push(found(BookMatch {
                 book: chosen.book.clone(),
                 edition: chosen.edition,
                 confidence: if fit >= Confidence::High {
@@ -699,7 +706,7 @@ pub(crate) fn decide(
         if let Some(hit) = id_hit
             && fit_of(&hit.book).is_none_or(|(t, _)| t != TitleFit::Different)
         {
-            results.push(ItemMatch::Found(BookMatch {
+            results.push(found(BookMatch {
                 book: hit.book.clone(),
                 edition: hit.edition,
                 confidence: Confidence::Exact,
@@ -735,7 +742,7 @@ pub(crate) fn decide(
             Some(Searched::Found(books)) => Some(books),
         };
         results.push(match (id_hit, candidates) {
-            (Some(hit), None) => ItemMatch::Found(BookMatch {
+            (Some(hit), None) => found(BookMatch {
                 book: hit.book.clone(),
                 edition: hit.edition,
                 confidence: Confidence::Medium,
@@ -751,7 +758,7 @@ pub(crate) fn decide(
                 Judged {
                     best: Some((book, confidence)),
                     alternatives,
-                } => ItemMatch::Found(BookMatch {
+                } => found(BookMatch {
                     book,
                     edition: None,
                     confidence,
@@ -779,7 +786,7 @@ pub(crate) fn decide(
 fn verified(hit: &IdHit, item: &MatchItem, candidates: &[BookSummary]) -> ItemMatch {
     let judged = judge(item, candidates);
     match judged.best {
-        Some((book, _)) if book.id == hit.book.id => ItemMatch::Found(BookMatch {
+        Some((book, _)) if book.id == hit.book.id => found(BookMatch {
             book: hit.book.clone(),
             edition: hit.edition,
             confidence: Confidence::Exact,
@@ -795,7 +802,7 @@ fn verified(hit: &IdHit, item: &MatchItem, candidates: &[BookSummary]) -> ItemMa
                     .filter(|b| b.id != hit.book.id),
             );
             alternatives.truncate(3);
-            ItemMatch::Found(BookMatch {
+            found(BookMatch {
                 book,
                 edition: None,
                 confidence: Confidence::Medium,
@@ -809,7 +816,7 @@ fn verified(hit: &IdHit, item: &MatchItem, candidates: &[BookSummary]) -> ItemMa
                 .into_iter()
                 .chain(judged.alternatives)
                 .filter(|b| b.id != hit.book.id);
-            ItemMatch::Found(BookMatch {
+            found(BookMatch {
                 book: hit.book.clone(),
                 edition: hit.edition,
                 confidence: Confidence::Medium,

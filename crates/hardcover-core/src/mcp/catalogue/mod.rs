@@ -17,6 +17,7 @@ mod discover;
 mod journal;
 mod library;
 mod lists;
+mod matching;
 mod pages;
 mod reading;
 mod writes_account;
@@ -47,6 +48,7 @@ pub use library::{
     status_name,
 };
 pub use lists::{LIST_BOOKS_PAGE, ListBooksQuery};
+pub use matching::{MATCH_BOOKS_MAX, MatchQuery};
 pub use pages::{BookPageQuery, EDITIONS_PAGE, REVIEWS_PAGE, author_id, series_id};
 pub use reading::{StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort};
 pub use writes_account::{
@@ -150,6 +152,7 @@ pub fn tools() -> &'static [Tool] {
         tools.extend(writes_library::tools());
         tools.extend(writes_account::tools());
         tools.extend(journal::tools());
+        tools.extend(matching::tools());
         tools
     })
 }

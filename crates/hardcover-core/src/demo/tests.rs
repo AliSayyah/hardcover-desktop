@@ -1714,7 +1714,8 @@ fn books_match_by_isbn_outside_ids_and_search() {
         cancelled: Default::default(),
     };
     let results = client.match_books(&items, &budget).unwrap();
-    let found: Vec<Option<(i64, Option<i64>, Confidence, MatchedBy)>> = results
+    type Found = Option<(i64, Option<i64>, Confidence, MatchedBy)>;
+    let found: Vec<Found> = results
         .items
         .iter()
         .map(|m| match m {
@@ -1771,7 +1772,7 @@ fn matching_reports_its_failures() {
     let lookup_fails = client_with(&Faults::parse("op=EditionsByIsbn").unwrap());
     assert!(
         lookup_fails
-            .match_books(&[by_isbn.clone()], &budget)
+            .match_books(std::slice::from_ref(&by_isbn), &budget)
             .is_err()
     );
 

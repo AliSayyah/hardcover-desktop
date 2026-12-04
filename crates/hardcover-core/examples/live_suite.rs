@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Utc};
 use hardcover_core::auth::StaticToken;
+use hardcover_core::matching::{Confidence, ItemMatch, MatchBudget, MatchItem, MatchedBy};
 use hardcover_core::tags::{BROWSE_GENRES, Mood, mood_line};
 use hardcover_core::{
     BookId, Client, Coverage, Date, EditionId, Error, GoalId, GoalMetric, JournalFilter, ListDraft,
@@ -484,6 +485,8 @@ fn catalogue(c: &Client, me: &User, s: &mut Suite) {
                 )
             })
     });
+    match_checks(s, c);
+
     for (period, name) in [
         (TrendingPeriod::Week, "week"),
         (TrendingPeriod::Month, "month"),
@@ -1316,6 +1319,127 @@ impl From<String> for Fail {
     fn from(s: String) -> Self {
         Self::Assert(s)
     }
+}
+
+/// `match_books`' lookups and searches on the pinned books: Hardcover's
+/// Goodreads mappings (read live 2026-12-04: two ids map Dune), each book
+/// found again by an ISBN-13 of one of its own editions, and by its title
+/// and author. Checks that `book_mappings`, `editions` by ISBN and the
+/// `canonical` relation still answer as `match_books` reads them.
+fn match_checks(s: &mut Suite, c: &Client) {
+    const S: &str = "catalogue";
+    let budget = || MatchBudget {
+        stop_by: Instant::now() + Duration::from_secs(120),
+        max_searches: 10,
+        cancelled: Arc::default(),
+    };
+    let found = |m: &ItemMatch| match m {
+        ItemMatch::Found(m) => Some((m.book.id, m.confidence, m.matched_by)),
+        _ => None,
+    };
+
+    s.record(S, "match books by Goodreads id", {
+        let items: Vec<MatchItem> = ["44767458", "54493401", "7235533", "1833102"]
+            .into_iter()
+            .map(|id| MatchItem {
+                goodreads_id: Some(id.into()),
+                ..MatchItem::default()
+            })
+            .collect();
+        c.match_books(&items, &budget())
+            .map_err(Fail::from)
+            .and_then(|results| {
+                let mut books = Vec::new();
+                for m in &results.items {
+                    match found(m) {
+                        Some((book, Confidence::Exact, MatchedBy::Goodreads)) => books.push(book),
+                        other => {
+                            return Err(Fail::Assert(format!(
+                                "every id found exactly by Goodreads: got {other:?}"
+                            )));
+                        }
+                    }
+                }
+                books.sort_unstable();
+                let mut expected = vec![DUNE, DUNE, HAIL_MARY, WAY_OF_KINGS];
+                expected.sort_unstable();
+                ensure(
+                    books == expected,
+                    format!("two Dunes, Project Hail Mary and The Way of Kings: got {books:?}"),
+                )
+            })
+    });
+
+    s.record(S, "match books by ISBN", {
+        let mut items = Vec::new();
+        let mut expected = Vec::new();
+        let mut failure = None;
+        for book in [DUNE, HAIL_MARY, WAY_OF_KINGS] {
+            match c.book_editions(book, 0) {
+                Ok(page) => {
+                    if let Some(isbn) = page.items.iter().find_map(|e| e.isbn_13.clone()) {
+                        items.push(MatchItem {
+                            isbn: Some(isbn),
+                            ..MatchItem::default()
+                        });
+                        expected.push(book);
+                    }
+                }
+                Err(e) => failure = Some(e),
+            }
+        }
+        match failure {
+            Some(e) => Err(Fail::Api(e)),
+            None if items.len() < 3 => Err(Fail::Assert(
+                "each pinned book has an edition with an ISBN-13 on its first page".into(),
+            )),
+            None => c
+                .match_books(&items, &budget())
+                .map_err(Fail::from)
+                .and_then(|results| {
+                    let got: Vec<_> = results.items.iter().map(found).collect();
+                    let want: Vec<_> = expected
+                        .iter()
+                        .map(|b| Some((*b, Confidence::Exact, MatchedBy::Isbn)))
+                        .collect();
+                    ensure(got == want, format!("each book by its ISBN: got {got:?}"))
+                }),
+        }
+    });
+
+    s.record(S, "match books by title and author", {
+        let items: Vec<MatchItem> = [
+            ("Dune (Dune, #1)", "Herbert, Frank"),
+            ("Project Hail Mary", "Andy Weir"),
+            (
+                "The Way of Kings (The Stormlight Archive, #1)",
+                "Brandon Sanderson",
+            ),
+        ]
+        .into_iter()
+        .map(|(title, author)| MatchItem {
+            title: Some(title.into()),
+            author: Some(author.into()),
+            ..MatchItem::default()
+        })
+        .collect();
+        c.match_books(&items, &budget())
+            .map_err(Fail::from)
+            .and_then(|results| {
+                let got: Vec<_> = results.items.iter().map(found).collect();
+                let books: Vec<_> = got.iter().map(|f| f.map(|(b, _, _)| b)).collect();
+                ensure(
+                    books == [Some(DUNE), Some(HAIL_MARY), Some(WAY_OF_KINGS)],
+                    format!("each book found by search: got {got:?}"),
+                )?;
+                ensure(
+                    got.iter()
+                        .flatten()
+                        .all(|(_, conf, _)| *conf >= Confidence::Medium),
+                    format!("at least medium: got {got:?}"),
+                )
+            })
+    });
 }
 
 fn ensure(ok: bool, what: impl Into<String>) -> Result<(), Fail> {
