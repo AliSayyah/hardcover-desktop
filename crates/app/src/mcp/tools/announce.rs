@@ -93,6 +93,16 @@ pub type Undo = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 /// Shows `text` in the app's window, with Undo when `undo` is given.
 pub fn announce(text: String, undo: Option<Undo>, cx: &mut App) {
+    show(text, undo, true, cx);
+}
+
+/// [`announce`], kept until the reader closes it: a proposal's batch,
+/// whose Undo takes back many changes.
+pub fn announce_kept(text: String, undo: Option<Undo>, cx: &mut App) {
+    show(text, undo, false, cx);
+}
+
+fn show(text: String, undo: Option<Undo>, autohide: bool, cx: &mut App) {
     let undo = undo.map(|undo| Rc::new(RefCell::new(Some(undo))));
     #[cfg(test)]
     shown::NOTES.with_borrow_mut(|notes| notes.push((text.clone(), undo.clone())));
@@ -115,7 +125,7 @@ pub fn announce(text: String, undo: Option<Undo>, cx: &mut App) {
         }),
     };
     let _ = window.update(cx, |_, window, cx| {
-        window.push_notification(note.autohide(true), cx);
+        window.push_notification(note.autohide(autohide), cx);
     });
 }
 

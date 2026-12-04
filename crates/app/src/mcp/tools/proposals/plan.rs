@@ -264,7 +264,8 @@ pub fn plan(
         } => {
             let other_edition = edition
                 .filter(|e| entry.and_then(|en| en.edition.as_ref()).map(|ed| ed.id) != Some(*e));
-            let mut plan = status_plan(*status, *date, entry, real, projected, today);
+            let mut plan =
+                status_plan(*status, *date, change.book(), entry, real, projected, today);
             if let (Some(edition), Plan::Already(_) | Plan::Change { .. }) = (other_edition, &plan)
             {
                 plan = match plan {
@@ -288,7 +289,7 @@ pub fn plan(
             plan
         }
         ChangeKind::SetStatus { status, date } => {
-            status_plan(*status, *date, entry, real, projected, today)
+            status_plan(*status, *date, change.book(), entry, real, projected, today)
         }
         ChangeKind::SetRating(rating) => {
             if !projected.in_library {
@@ -388,6 +389,7 @@ fn lowercase_first(text: &str) -> String {
 fn status_plan(
     to: ReadingStatus,
     date: Option<Date>,
+    book: Option<hardcover_core::BookId>,
     entry: Option<&LibraryEntry>,
     real: Option<&LibraryEntry>,
     projected: &Projected,
@@ -401,8 +403,24 @@ fn status_plan(
     if from == to {
         return Plan::Already(format!("Already {}", status_label(to)));
     }
-    let note = real.and_then(|e| status_note(e, to, date, today));
-    let _ = entry;
+    // The question it would ask of the book as the changes before it
+    // leave it: the library's entry with their status, or a new one.
+    let basis = match (real, entry, book) {
+        (Some(real), _, _) => Some(real.clone()),
+        (None, Some(entry), _) => {
+            let mut entry = entry.clone();
+            entry.status = from;
+            Some(entry)
+        }
+        (None, None, Some(book)) => Some(LibraryEntry::new(
+            hardcover_core::UserBookId::new(0),
+            hardcover_core::UserId::new(0),
+            hardcover_core::BookSummary::new(book, ""),
+            from,
+        )),
+        (None, None, None) => None,
+    };
+    let note = basis.and_then(|e| status_note(&e, to, date, today));
     Plan::change(Some(status_label(from).to_owned()), after).noted(note)
 }
 

@@ -30,7 +30,7 @@ use hardcover_core::{
     BookId, Date, LibraryEntry, ProgressChange, ReadingStatus, SeriesId, UserBookId,
 };
 
-use super::super::announce::{announce, announce_failure};
+use super::super::announce::{announce, announce_failure, announce_kept};
 use super::super::writes_account::{
     ThisRun, book_rows_pending, follows_known, follows_model, list_of, list_removal, lists_model,
     not_owned_list, owned_plan, owned_rows, rows_of, this_run,
@@ -71,8 +71,8 @@ struct Step {
 #[derive(Default)]
 struct Batch {
     steps: Vec<Step>,
-    /// What can't be taken back: what each did.
-    lasting: Vec<String>,
+    /// What can't be taken back: the entry each changed, and what it did.
+    lasting: Vec<(Option<UserBookId>, String)>,
     /// The entry each write of the job left, so an added book is removed
     /// only while nobody else has changed it since.
     last_written: Rc<RefCell<HashMap<UserBookId, LibraryEntry>>>,
@@ -184,7 +184,8 @@ fn announce_batch(
         Box::new(move |window: &mut Window, cx: &mut App| undo_batch(assistant, batch, window, cx))
             as super::super::announce::Undo
     });
-    announce(text, undo, cx);
+    // A long job's Undo stays until the reader closes it.
+    announce_kept(text, undo, cx);
 }
 
 fn changes_text(n: usize) -> String {
@@ -208,44 +209,63 @@ pub(super) fn applied_text(assistant: &str, applied: usize, total: usize) -> Str
     }
 }
 
-/// Takes back the batch's steps, the last first, each once the one before
-/// has landed; then says what it couldn't.
+/// Takes back the batch's steps, each once the one before has landed:
+/// first the books it added, the last first, whose removal takes back
+/// everything else it did to them; then the rest, the last first. Then
+/// says what it couldn't.
 fn undo_batch(assistant: String, batch: Batch, window: &mut Window, cx: &mut App) {
-    let Batch {
-        steps, mut lasting, ..
-    } = batch;
-    let added: HashSet<UserBookId> = steps
-        .iter()
-        .filter(|s| s.added)
-        .filter_map(|s| s.entry)
-        .collect();
+    let Batch { steps, lasting, .. } = batch;
+    let (adds, others): (Vec<Step>, Vec<Step>) = steps.into_iter().partition(|s| s.added);
     window
         .spawn(cx, async move |cx| {
             let mut taken = 0;
-            for step in steps.into_iter().rev() {
-                // Removing the entry the batch added takes these back too.
-                if !step.added && step.entry.is_some_and(|e| added.contains(&e)) {
-                    taken += 1;
-                    continue;
-                }
+            let mut couldnt = Vec::new();
+            let mut removed: HashSet<UserBookId> = HashSet::new();
+            let run_step = async |step: Step, cx: &mut gpui_kit::AsyncWindowContext| {
                 let Step { said, run, .. } = step;
                 let task = cx.update(|window, cx| run(window, cx)).ok().flatten();
                 let done = match task {
                     Some(task) => task.await,
                     None => false,
                 };
+                (done, said)
+            };
+            for step in adds.into_iter().rev() {
+                let entry = step.entry;
+                let (done, said) = run_step(step, cx).await;
+                if done {
+                    taken += 1;
+                    removed.extend(entry);
+                } else {
+                    couldnt.push(said);
+                }
+            }
+            let gone = |entry: Option<UserBookId>| entry.is_some_and(|e| removed.contains(&e));
+            for step in others.into_iter().rev() {
+                if gone(step.entry) {
+                    taken += 1;
+                    continue;
+                }
+                let (done, said) = run_step(step, cx).await;
                 if done {
                     taken += 1;
                 } else {
-                    lasting.push(said);
+                    couldnt.push(said);
+                }
+            }
+            for (entry, said) in lasting {
+                if gone(entry) {
+                    taken += 1;
+                } else {
+                    couldnt.push(said);
                 }
             }
             let _ = cx.update(|_, cx| {
                 let title = format!("Took back {} from {assistant}", changes_text(taken));
-                if lasting.is_empty() {
+                if couldnt.is_empty() {
                     announce(title, None, cx);
                 } else {
-                    announce_failure(title, couldnt_text(&lasting), cx);
+                    announce_failure(title, couldnt_text(&couldnt), cx);
                 }
             });
         })
@@ -504,7 +524,7 @@ async fn library_change(
                         }),
                     });
                 } else {
-                    batch.lasting.push(said);
+                    batch.lasting.push((Some(id), said));
                 }
             }
             let written = cx
@@ -589,7 +609,7 @@ async fn library_change(
             remember(&written);
             batch
                 .lasting
-                .push(format!("changed the dates of a read of {title}"));
+                .push((Some(id), format!("changed the dates of a read of {title}")));
             Ok(Applied::Done)
         }
         (ChangeKind::AddPastRead { started, finished }, Some(entry)) => {
@@ -601,7 +621,9 @@ async fn library_change(
                 });
             let written = run_write(&library, write, context, cx).await?;
             remember(&written);
-            batch.lasting.push(format!("added a past read of {title}"));
+            batch
+                .lasting
+                .push((Some(id), format!("added a past read of {title}")));
             Ok(Applied::Done)
         }
         (ChangeKind::UpdateProgress(input), Some(entry)) => {
@@ -649,7 +671,7 @@ async fn library_change(
                 });
                 batch
                     .lasting
-                    .push(format!("moved {title} to Currently reading"));
+                    .push((Some(id), format!("moved {title} to Currently reading")));
                 return Err(CallError::failed(format!(
                     "Moved to Currently reading, but the progress wasn't saved. {why}"
                 )));
@@ -679,7 +701,7 @@ async fn library_change(
                         }),
                     });
                 }
-                None => batch.lasting.push(said),
+                None => batch.lasting.push((Some(id), said)),
             }
             Ok(Applied::Done)
         }
@@ -726,9 +748,9 @@ async fn edition_after(
         .last_written
         .borrow_mut()
         .insert(written.user_book_id, written.clone());
-    batch.lasting.push(format!(
-        "changed the edition of {}",
-        quoted(&written.book.title)
+    batch.lasting.push((
+        Some(written.user_book_id),
+        format!("changed the edition of {}", quoted(&written.book.title)),
     ));
     Ok(())
 }
@@ -788,7 +810,7 @@ async fn list_change(
         format!("took {title} off {name}")
     };
     match &removal {
-        Some(removal) if removal.question.is_some() => batch.lasting.push(said),
+        Some(removal) if removal.question.is_some() => batch.lasting.push((None, said)),
         _ => {
             let row = removal.as_ref().and_then(|r| r.rows.first().copied());
             batch.steps.push(Step {
@@ -890,7 +912,7 @@ async fn owned_change(
                 }),
             });
         }
-        _ => batch.lasting.push(said),
+        _ => batch.lasting.push((None, said)),
     }
     Ok(Applied::Done)
 }

@@ -567,3 +567,75 @@ fn every_row_and_header_is_one_height(cx: &mut TestAppContext) {
     assert!(heads.iter().all(|h| *h == heads[0]), "{heads:?}");
     assert!(rows.iter().all(|h| *h == rows[0]), "{rows:?}");
 }
+
+/// A book added and then moved to Read: the move's question is worked out
+/// from the add, so it goes without Try again.
+#[gpui_kit::test]
+fn a_book_added_then_finished_goes_in_one_apply(cx: &mut TestAppContext) {
+    let (m, cx) = setup(cx);
+    let (id, _) = propose(
+        json!([
+            { "change": "add_to_library", "book_id": CHILDREN },
+            { "change": "set_status", "book_id": CHILDREN, "status": "read", "date": "2024-03-03" },
+            { "change": "add_past_read", "book_id": CHILDREN, "finished": "2020-05-01" },
+        ]),
+        cx,
+    );
+    m.proposals.update(cx, |p, cx| p.apply(&id, cx));
+    settle(cx);
+    assert_eq!(
+        outcomes(&m, &id, cx),
+        [Outcome::Applied, Outcome::Applied, Outcome::Applied]
+    );
+    let children = entry(CHILDREN, &m, cx).unwrap();
+    assert_eq!(children.status, ReadingStatus::Read);
+    assert_eq!(children.reads.len(), 2);
+
+    // Undo removes the book, which takes back its read and its past read:
+    // nothing is left that it couldn't.
+    let (text, undo) = shown::take().pop().unwrap();
+    assert_eq!(text, "Applied 3 changes from Claude Code");
+    let undo = undo.unwrap().borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    assert!(entry(CHILDREN, &m, cx).is_none());
+    assert!(shown::failures().is_empty(), "{:?}", shown::failures());
+    assert_eq!(
+        shown::take().pop().unwrap().0,
+        "Took back 3 changes from Claude Code"
+    );
+}
+
+#[gpui_kit::test]
+fn discarding_asks_first(cx: &mut TestAppContext) {
+    let (m, cx) = setup(cx);
+    let (id, _) = propose(
+        json!([{ "change": "set_rating", "book_id": HAIL_MARY, "rating": 2 }]),
+        cx,
+    );
+    let view = m.view.clone();
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.show(id.clone().into(), window, cx);
+            v.focus(window, cx);
+        });
+    });
+    redraw(cx);
+    // Back from the rows past Select none, Select all and Apply.
+    for _ in 0..4 {
+        cx.update(gpui_kit::Window::focus_prev);
+    }
+    redraw(cx);
+    press(cx, "enter");
+    settle(cx);
+    assert!(cx.update(|window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.has_active_dialog(cx)
+    }));
+    assert_eq!(state(&m, &id, cx), State::AwaitingReview, "not yet");
+    press(cx, "tab");
+    redraw(cx);
+    press(cx, "enter");
+    settle(cx);
+    assert_eq!(state(&m, &id, cx), State::Discarded);
+}

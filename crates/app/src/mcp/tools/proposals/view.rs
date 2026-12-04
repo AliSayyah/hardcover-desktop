@@ -20,7 +20,7 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_kit::component::{Disableable as _, IconName, IndexPath, h_flex, v_flex};
@@ -41,7 +41,7 @@ use crate::format::{authors_text, count_text};
 use crate::library::model::LibraryModel;
 use crate::lists::model::ListsModel;
 use crate::series::follows::FollowsModel;
-use crate::ui::kit::SmallControl as _;
+use crate::ui::kit::{SmallControl as _, open_alert_dialog};
 use crate::ui::{
     EmptyState, ListRow as _, Meter, PageHeader, RowFocus, TextButton, enter_list,
     on_keyboard_entry, select_first_row,
@@ -496,8 +496,10 @@ impl ProposalView {
                         Button::new("proposal-discard")
                             .ghost()
                             .small_control()
-                            .label("Discard")
-                            .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                            .label("Discard…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_discard(window, cx);
+                            })),
                     )
                     .child(
                         Button::new("proposal-apply")
@@ -594,10 +596,30 @@ impl ProposalView {
             .into_any_element()
     }
 
-    fn discard(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.current.clone() {
-            self.model.update(cx, |m, cx| m.discard(&id, cx));
-        }
+    /// Asks before discarding: the assistant would have to propose it all
+    /// again.
+    fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.current.clone() else {
+            return;
+        };
+        let Some(proposal) = self.model.read(cx).get(&id) else {
+            return;
+        };
+        let (title, description) = discard_question(&proposal.assistant, proposal.items.len());
+        let model = self.model.clone();
+        open_alert_dialog(window, cx, move |alert, _, _| {
+            let (model, id) = (model.clone(), id.clone());
+            alert
+                .title(title.clone())
+                .description(description)
+                .confirm()
+                .ok_text("Discard")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    model.update(cx, |m, cx| m.discard(&id, cx));
+                    true
+                })
+        });
     }
 
     fn apply(&mut self, cx: &mut Context<Self>) {
@@ -626,6 +648,15 @@ fn changes_text(n: usize) -> String {
     } else {
         format!("{} changes", count_text(n))
     }
+}
+
+/// Discarding a proposal of `count` changes from `assistant`, asked: its
+/// title and sentence.
+fn discard_question(assistant: &str, count: usize) -> (SharedString, &'static str) {
+    (
+        format!("Discard {assistant}'s {}?", changes_text(count)).into(),
+        "Nothing in your library changes. To make them, the assistant has to propose them again.",
+    )
 }
 
 /// "Apply 40 changes".
@@ -676,7 +707,11 @@ fn shown(model: &Entity<ProposalsModel>, id: &str, cx: &App) -> Shown {
         .plans(id, cx)
         .into_iter()
         .zip(&proposal.items)
-        .map(|(now, item)| item.agreed.clone().unwrap_or(now))
+        .map(|(now, item)| match (&item.outcome, &item.agreed) {
+            // Try again sends it as it is now.
+            (Outcome::Failed(_), _) | (_, None) => now,
+            (_, Some(agreed)) => agreed.clone(),
+        })
         .collect();
     let heads = proposal
         .groups
