@@ -8,6 +8,7 @@
 //! Everything here needs the goal scopes; without `read:goals` the model
 //! stays empty and the views hide the goal section.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Task, WeakEntity};
@@ -34,6 +35,9 @@ pub struct GoalsModel {
     goals: Resource<(), Vec<Goal>>,
     /// A write is in flight; the controls that write are disabled meanwhile.
     writing: bool,
+    /// Goals a write made or changed this run, as its own result says:
+    /// Hardcover's copy of that goal, whatever the rest of the goals are.
+    written: HashSet<GoalId>,
     /// The library revision the goals were last loaded after.
     library: LibraryFollow<u64>,
     reload: Debounce,
@@ -85,6 +89,7 @@ impl GoalsModel {
             }),
             cx.subscribe(library, |this, _, _: &AccountChanged, cx| {
                 this._hydrating = Task::ready(());
+                this.written.clear();
                 this.goals.forget_from_disk();
                 cx.notify();
             }),
@@ -96,6 +101,7 @@ impl GoalsModel {
             session,
             goals,
             writing: false,
+            written: HashSet::new(),
             library: LibraryFollow::default(),
             reload: Debounce::default(),
             _hydrating: hydrating,
@@ -150,6 +156,20 @@ impl GoalsModel {
     /// since is among them.
     pub fn known_this_run(&self) -> bool {
         self.goals.value(&()).is_some() && self.goals.has_fetched(&())
+    }
+
+    /// Goal `id` is known this run: the goals were fetched, or a write made
+    /// or changed it and its result says how Hardcover has it.
+    pub fn goal_known_this_run(&self, id: GoalId) -> bool {
+        self.known_this_run() || (self.written.contains(&id) && self.goal(id).is_some())
+    }
+
+    /// Asks now for the goals, unless they are known this run or on their
+    /// way: an assistant's call waits on them.
+    pub fn fetch_now(&mut self, cx: &mut Context<Self>) {
+        if !self.known_this_run() && !self.goals.is_loading(&()) {
+            self.request(Demand::Now, cx);
+        }
     }
 
     /// Shows `goals` as the last launch's saved copy, as if nothing had been
@@ -224,7 +244,7 @@ impl GoalsModel {
     fn write<T: Send + 'static, R: 'static>(
         &mut self,
         run: impl FnOnce(&hardcover_core::Client) -> Result<T, Error> + Send + 'static,
-        apply: impl FnOnce(&mut Vec<Goal>, T) -> R + 'static,
+        apply: impl FnOnce(&mut Vec<Goal>, &mut HashSet<GoalId>, T) -> R + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Option<Result<R, SharedString>>> {
         if !self.session.is_alive() {
@@ -256,7 +276,7 @@ impl GoalsModel {
                         // A load that started before the write is dropped
                         // when it lands (and loads again then).
                         let mut goals = this.goals().to_vec();
-                        let applied = apply(&mut goals, value);
+                        let applied = apply(&mut goals, &mut this.written, value);
                         sort(&mut goals);
                         this.goals.set((), goals, cx);
                         Ok(applied)
@@ -277,8 +297,9 @@ impl GoalsModel {
     ) -> Task<Option<Result<GoalId, SharedString>>> {
         self.write(
             move |client| client.create_goal(&goal),
-            |goals, created| {
+            |goals, written, created| {
                 let id = created.id;
+                written.insert(id);
                 goals.push(created);
                 id
             },
@@ -297,9 +318,12 @@ impl GoalsModel {
     ) -> Task<Option<Result<(), SharedString>>> {
         self.write(
             move |client| client.update_goal(id, edit),
-            |goals, saved| match goals.iter_mut().find(|g| g.id == saved.id) {
-                Some(g) => *g = saved,
-                None => goals.push(saved),
+            |goals, written, saved| {
+                written.insert(saved.id);
+                match goals.iter_mut().find(|g| g.id == saved.id) {
+                    Some(g) => *g = saved,
+                    None => goals.push(saved),
+                }
             },
             cx,
         )
@@ -312,7 +336,10 @@ impl GoalsModel {
     ) -> Task<Option<Result<(), SharedString>>> {
         self.write(
             move |client| client.delete_goal(id),
-            move |goals, ()| goals.retain(|g| g.id != id),
+            move |goals, written, ()| {
+                written.remove(&id);
+                goals.retain(|g| g.id != id);
+            },
             cx,
         )
     }

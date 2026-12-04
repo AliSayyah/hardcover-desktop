@@ -383,6 +383,22 @@ where
         self.started
     }
 
+    /// Records a failed fetch of `key`, as if one had landed, for the tests:
+    /// beside its value if it has one.
+    #[cfg(test)]
+    pub fn fail_for_tests(&mut self, key: K, message: &str) {
+        let slot = self.slots.entry(key).or_default();
+        let kind = if slot.value.is_some() {
+            FailureKind::Revalidate
+        } else {
+            FailureKind::First
+        };
+        slot.failure = Some(Failure {
+            message: message.to_owned().into(),
+            kind,
+        });
+    }
+
     // ----- fetching -----
 
     /// Fetches `key` with `call` if `demand` calls for it (see the module

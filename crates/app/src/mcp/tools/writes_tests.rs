@@ -1632,3 +1632,169 @@ fn a_write_that_fails_after_its_call_ended_says_so(cx: &mut TestAppContext) {
     assert!(!message.is_empty());
     assert!(shown::failures().is_empty(), "the assistant is told");
 }
+
+/// Offline, with no index saved, the list tools say the lists couldn't
+/// load, rather than waiting out the call.
+#[gpui_kit::test]
+fn list_tools_fail_when_the_index_doesnt_load(cx: &mut TestAppContext) {
+    let faults = hardcover_core::demo::Faults::parse("offline,op=ListMemberships").unwrap();
+    let (ws, cx) = workspace_with(hardcover_core::demo::client_with(&faults), cx);
+    for (tool, args) in [
+        (
+            "add_to_list",
+            json!({ "list_id": BOOK_CLUB, "book_id": HAIL_MARY }),
+        ),
+        (
+            "remove_from_list",
+            json!({ "list_id": BOOK_CLUB, "book_id": DUNE }),
+        ),
+        ("set_owned", json!({ "book_id": DUNE, "owned": false })),
+    ] {
+        let (_, message) = error(tool, args, cx);
+        assert!(
+            message.starts_with("Couldn't load your lists. "),
+            "{tool}: {message}"
+        );
+    }
+    assert!(shown::take().is_empty());
+    assert!(!dialog_open(cx));
+    let book = BookId::new(DUNE);
+    assert!(
+        ws.lists
+            .read_with(cx, |m, _| m.rows_this_run(book).is_none())
+    );
+}
+
+/// An index whose last fetch failed is asked for again, once per call, so
+/// the list tools work again once Hardcover answers, without a Refresh:
+/// with nothing saved, and beside the last launch's saved copy.
+#[gpui_kit::test]
+fn a_failed_index_is_asked_for_again(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    let offline = "Couldn't reach Hardcover.";
+    ws.lists
+        .update(cx, |m, _| m.fail_index_for_tests(None, offline));
+    let out = answer(
+        "add_to_list",
+        json!({ "list_id": BOOK_CLUB, "book_id": HAIL_MARY }),
+        cx,
+    );
+    assert_eq!(out.structured["changed"], true, "{}", out.text);
+    shown::take();
+
+    // The saved copy has nothing on any list; this run's does.
+    let saved = || hardcover_core::ListMemberships {
+        rows: Vec::new(),
+        complete: true,
+    };
+    ws.lists
+        .update(cx, |m, _| m.fail_index_for_tests(Some(saved()), offline));
+    let out = answer(
+        "remove_from_list",
+        json!({ "list_id": BOOK_CLUB, "book_id": HAIL_MARY }),
+        cx,
+    );
+    assert_eq!(out.structured["changed"], true, "{}", out.text);
+    shown::take();
+
+    ws.lists
+        .update(cx, |m, _| m.fail_index_for_tests(Some(saved()), offline));
+    let slot = start(
+        "set_owned",
+        json!({ "book_id": DUNE, "owned": false }),
+        None,
+        cx,
+    );
+    accept(cx);
+    let out = reply(&slot, cx).unwrap();
+    assert_eq!(out.structured["changed"], true, "{}", out.text);
+}
+
+/// A fetch that a parallel write drops is asked for again: `update_goal`
+/// beside `create_goal` waits for this run's goals instead of failing, and
+/// `update_list` beside `create_list` for this run's lists.
+#[gpui_kit::test]
+fn a_fetch_dropped_by_a_write_is_asked_for_again(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    ws.goals.update(cx, |m, _| m.hydrate_for_tests(Vec::new()));
+    let update = begin(
+        "update_goal",
+        json!({ "goal_id": 901, "target": 31 }),
+        None,
+        cx,
+    );
+    let create = begin("create_goal", json!({ "target": 7 }), None, cx);
+    let out = reply(&update, cx).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(out.structured["goal"]["target"], 31, "{}", out.text);
+    let out = reply(&create, cx).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(out.structured["goal"]["target"], 7, "{}", out.text);
+    assert!(ws.goals.read_with(cx, |m, _| m.known_this_run()));
+
+    let nothing = hardcover_core::ListMemberships {
+        rows: Vec::new(),
+        complete: true,
+    };
+    ws.lists
+        .update(cx, |m, _| m.hydrate_for_tests(Vec::new(), nothing));
+    let update = begin(
+        "update_list",
+        json!({ "list_id": BOOK_CLUB, "description": "Ours." }),
+        None,
+        cx,
+    );
+    let create = begin("create_list", json!({ "name": "Summer" }), None, cx);
+    let out = reply(&update, cx).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(
+        out.structured["list"]["description"], "Ours.",
+        "{}",
+        out.text
+    );
+    let out = reply(&create, cx).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(out.structured["list"]["name"], "Summer", "{}", out.text);
+    assert!(ws.lists.read_with(cx, |m, _| m.lists_known_this_run()));
+}
+
+/// A goal a write made or changed this run is known from the write's own
+/// result: changing it again needs no fetch of the goals. Any other goal
+/// still waits for one.
+#[gpui_kit::test]
+fn a_goal_written_this_run_needs_no_fetch(cx: &mut TestAppContext) {
+    let faults = hardcover_core::demo::Faults::parse("500,op=Goals").unwrap();
+    let (ws, cx) = workspace_with(hardcover_core::demo::client_with(&faults), cx);
+    let out = answer("create_goal", json!({ "target": 7 }), cx);
+    let goal = out.structured["goal"]["goal_id"].as_i64().unwrap();
+    let out = answer("update_goal", json!({ "goal_id": goal, "target": 9 }), cx);
+    assert_eq!(out.structured["goal"]["target"], 9, "{}", out.text);
+    let (_, message) = error("update_goal", json!({ "goal_id": 901, "target": 31 }), cx);
+    assert!(
+        message.starts_with("Couldn't load your reading goals. "),
+        "{message}"
+    );
+    assert!(ws.goals.read_with(cx, |m, _| !m.known_this_run()));
+}
+
+/// A list made this run is known from the write: changing it beside a
+/// failed fetch of the lists works.
+#[gpui_kit::test]
+fn a_list_written_this_run_needs_no_fetch(cx: &mut TestAppContext) {
+    let faults = hardcover_core::demo::Faults::parse("500,op=Lists").unwrap();
+    let (ws, cx) = workspace_with(hardcover_core::demo::client_with(&faults), cx);
+    let out = answer("create_list", json!({ "name": "Rainy days" }), cx);
+    let list = out.structured["list"]["list_id"].as_i64().unwrap();
+    let out = answer(
+        "update_list",
+        json!({ "list_id": list, "description": "Cosy ones." }),
+        cx,
+    );
+    assert_eq!(out.structured["list"]["description"], "Cosy ones.");
+    let (_, message) = error(
+        "update_list",
+        json!({ "list_id": BOOK_CLUB, "description": "Ours." }),
+        cx,
+    );
+    assert!(
+        message.starts_with("Couldn't load your lists. "),
+        "{message}"
+    );
+    assert!(ws.lists.read_with(cx, |m, _| !m.lists_known_this_run()));
+}

@@ -103,51 +103,72 @@ fn follows_model(cx: &App) -> Result<Entity<FollowsModel>, CallError> {
 /// (never only the last launch's saved copy, which may miss what was done
 /// on the website since).
 enum ThisRun<T> {
-    /// Fetched this run: what the call decides from.
+    /// Fetched this run (or, for one item, written: its result is
+    /// Hardcover's copy of it): what the call decides from.
     Known(T),
-    /// Something that can tell is on its way.
+    /// A fetch is on its way, or a write whose end would drop one.
     Loading,
-    /// Nothing more is coming; why, if the last fetch said.
-    Failed(Option<String>),
+    /// Nothing is on its way; why the last fetch failed, if it did.
+    Idle(Option<String>),
 }
 
 /// Waits until `check` finds the copy `what` names ("the series you
-/// follow", "your lists") fetched this run, after `request` asked for it
-/// when nobody had; why it can't be, if it can't.
+/// follow", "your lists") known this run; why it can't be, if it can't.
+///
+/// `ask` asks now for what isn't known and isn't on its way. It is called
+/// at the first [`ThisRun::Idle`], so a fetch that failed before the call
+/// is tried again, once per call, and again whenever a fetch ends with
+/// neither a value nor a failure (a write made after it started dropped
+/// it, and the model only reloads later). The call fails on a failure
+/// once it has asked, and when asking sends nothing (no permission, the
+/// session ended), so it never waits for what isn't coming. A failure
+/// recorded before the call that a dropped fetch leaves in place counts
+/// too: the last fetch did fail.
 async fn this_run<T>(
     what: &str,
     context: &CallContext,
     cx: &mut AsyncApp,
-    request: impl FnOnce(&mut App),
+    ask: impl Fn(&mut App),
     check: impl Fn(&App) -> ThisRun<T>,
 ) -> Result<T, CallError> {
-    cx.update(request);
     let mut capitalised = what.chars();
     let what_ = capitalised.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(capitalised).collect()
     });
+    let mut asked = false;
     until(
         context.deadline,
         &format!("{what_} are still loading. Try again in a moment."),
         cx,
-        |cx| match check(cx) {
-            ThisRun::Known(value) => Some(Ok(value)),
-            ThisRun::Loading => None,
-            ThisRun::Failed(why) => Some(Err(CallError::failed(match why {
-                Some(why) => format!("Couldn't load {what}. {why}"),
-                None => format!("Couldn't load {what}. Try again."),
-            }))),
+        |cx| {
+            let mut state = check(cx);
+            if let ThisRun::Idle(why) = &state
+                && (!asked || why.is_none())
+            {
+                ask(cx);
+                asked = true;
+                state = check(cx);
+            }
+            match state {
+                ThisRun::Known(value) => Some(Ok(value)),
+                ThisRun::Loading => None,
+                ThisRun::Idle(why) => Some(Err(CallError::failed(match why {
+                    Some(why) => format!("Couldn't load {what}. {why}"),
+                    None => format!("Couldn't load {what}. Try again."),
+                }))),
+            }
         },
     )
     .await
 }
 
-/// [`ThisRun`] from a model's load status, once its copy isn't known.
+/// [`ThisRun`] from a model's load status, once its copy isn't known and
+/// no write is under way.
 fn by_status<T>(status: LoadStatus) -> ThisRun<T> {
     match status {
         LoadStatus::Loading => ThisRun::Loading,
-        LoadStatus::Failed(why) => ThisRun::Failed(Some(why.to_string())),
-        LoadStatus::Idle | LoadStatus::Loaded => ThisRun::Failed(None),
+        LoadStatus::Failed(why) => ThisRun::Idle(Some(why.to_string())),
+        LoadStatus::Idle | LoadStatus::Loaded => ThisRun::Idle(None),
     }
 }
 
@@ -164,7 +185,7 @@ async fn follows_known(
         |cx| {
             model.update(cx, |m, cx| {
                 if !m.known_this_run() && m.status() != LoadStatus::Loading {
-                    m.request(Demand::Shown, cx);
+                    m.request(Demand::Now, cx);
                 }
             });
         },
@@ -172,6 +193,8 @@ async fn follows_known(
             let model = model.read(cx);
             if model.known_this_run() {
                 ThisRun::Known(())
+            } else if model.is_saving() {
+                ThisRun::Loading
             } else {
                 by_status(model.status())
             }
@@ -319,8 +342,8 @@ fn list_json(list: &UserList) -> Value {
     Value::Object(map)
 }
 
-/// Waits until the lists are known this run; the list `id` then, or why
-/// not.
+/// Waits until list `id` is known this run (the lists fetched, or the list
+/// written); the list then, or why not.
 async fn list_of(
     lists: &Entity<ListsModel>,
     id: ListId,
@@ -331,19 +354,14 @@ async fn list_of(
         "your lists",
         context,
         cx,
-        |cx| {
-            lists.update(cx, |m, cx| {
-                if !m.lists_known_this_run() && m.status() != LoadStatus::Loading {
-                    // Now, unless on its way: a write may have stamped the saved
-                    // copy fresh.
-                    m.retry(cx);
-                }
-            });
-        },
+        // Now: a write may have stamped the saved copy fresh.
+        |cx| lists.update(cx, ListsModel::fetch_lists_now),
         |cx| {
             let model = lists.read(cx);
-            if model.lists_known_this_run() {
+            if model.list_known_this_run(id) {
                 ThisRun::Known(model.list(id).cloned())
+            } else if model.is_saving() {
+                ThisRun::Loading
             } else {
                 by_status(model.status())
             }
@@ -365,7 +383,7 @@ async fn rows_of(
         "your lists",
         context,
         cx,
-        |cx| lists.update(cx, |m, cx| m.ensure_book(book, cx)),
+        |cx| lists.update(cx, |m, cx| m.fetch_book_now(book, cx)),
         |cx| {
             let model = lists.read(cx);
             match model.rows_this_run(book) {
@@ -379,10 +397,10 @@ async fn rows_of(
 
 /// Where `book`'s rows stand while this run's aren't known.
 fn book_rows_pending<T>(model: &ListsModel, book: BookId) -> ThisRun<T> {
-    if model.is_loading_for(book) || model.is_busy(book) {
+    if model.is_loading_for(book) || model.is_saving() {
         ThisRun::Loading
     } else {
-        ThisRun::Failed(model.failure_for(book).map(|why| why.to_string()))
+        ThisRun::Idle(model.failure_for(book).map(|why| why.to_string()))
     }
 }
 
@@ -807,12 +825,8 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
             cx,
             |cx| {
                 lists.update(cx, |m, cx| {
-                    if !m.lists_known_this_run() && m.status() != LoadStatus::Loading {
-                        // Now, unless on its way: a write may have stamped the saved
-                        // copy fresh.
-                        m.retry(cx);
-                    }
-                    m.ensure_book(book, cx);
+                    m.fetch_lists_now(cx);
+                    m.fetch_book_now(book, cx);
                 });
             },
             |cx| {
@@ -1024,8 +1038,8 @@ fn goal_answer(goal: &Goal, changed: bool, said: String) -> ToolOutput {
     }
 }
 
-/// Waits until the goals are known this run; the goal `id` then, or why
-/// not.
+/// Waits until goal `id` is known this run (the goals fetched, or the goal
+/// written); the goal then, or why not.
 async fn goal_of(
     goals: &Entity<GoalsModel>,
     id: GoalId,
@@ -1036,19 +1050,14 @@ async fn goal_of(
         "your reading goals",
         context,
         cx,
-        |cx| {
-            goals.update(cx, |m, cx| {
-                if !m.known_this_run() && m.status() != LoadStatus::Loading {
-                    // Now, unless on its way: a write may have stamped the saved
-                    // copy fresh.
-                    m.retry(cx);
-                }
-            });
-        },
+        // Now: a write may have stamped the saved copy fresh.
+        |cx| goals.update(cx, GoalsModel::fetch_now),
         |cx| {
             let model = goals.read(cx);
-            if model.known_this_run() {
+            if model.goal_known_this_run(id) {
                 ThisRun::Known(model.goal(id).cloned())
+            } else if model.is_writing() {
+                ThisRun::Loading
             } else {
                 by_status(model.status())
             }

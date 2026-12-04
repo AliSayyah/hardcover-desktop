@@ -182,6 +182,12 @@ impl FollowsModel {
         self.writing.contains(&id)
     }
 
+    /// A follow or unfollow is being written: a fetch of the follows that
+    /// is on its way now is dropped when the write lands.
+    pub fn is_saving(&self) -> bool {
+        !self.writing.is_empty()
+    }
+
     /// Books of `id` are being added to Want to read.
     pub fn is_adding(&self, id: SeriesId) -> bool {
         self.adding.contains(&id)
