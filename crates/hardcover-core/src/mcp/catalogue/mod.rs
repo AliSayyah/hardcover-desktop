@@ -125,7 +125,7 @@ impl Tool {
             "title": self.title,
             "description": self.description,
             "inputSchema": self.input_schema,
-            "outputSchema": self.output_schema,
+            "outputSchema": self.advertised_output_schema(),
             "annotations": {
                 "title": self.title,
                 "readOnlyHint": self.annotations.read_only,
@@ -134,6 +134,28 @@ impl Tool {
                 "openWorldHint": self.annotations.open_world,
             },
         })
+    }
+}
+
+impl Tool {
+    /// The output schema as `tools/list` gives it: `output_schema`, but with
+    /// the entry a write answers (`library_entry`'s whole answer, about 2 KB)
+    /// standing in by its required fields and a pointer there, so the list
+    /// doesn't repeat it for every write. The answers keep to the full
+    /// schema: the app's tests check them against `output_schema`.
+    #[must_use]
+    pub fn advertised_output_schema(&self) -> Value {
+        let mut schema = self.output_schema.clone();
+        if let Some(entry) = schema.pointer_mut("/properties/entry")
+            && entry == library::full_entry_schema()
+        {
+            *entry = json!({
+                "type": "object",
+                "description": "The book's library entry after the change, as `library_entry` gives it.",
+                "required": entry["required"],
+            });
+        }
+        schema
     }
 }
 
@@ -362,9 +384,9 @@ pub(crate) mod parts {
         json!({ "type": "array", "items": items })
     }
 
-    /// A day, `YYYY-MM-DD`.
+    /// A day, `YYYY-MM-DD`, in an answer: the values show the format.
     pub fn date() -> Value {
-        json!({ "type": "string", "description": "A day, YYYY-MM-DD." })
+        string()
     }
 
     /// A reading status, by its name in this protocol.
@@ -381,10 +403,7 @@ pub(crate) mod parts {
             json!({
                 "series_id": integer(),
                 "name": string(),
-                "position": json!({
-                    "type": "number",
-                    "description": "The book's place in the series; may be fractional (2.5 for a novella).",
-                }),
+                "position": number(),
             }),
             &["name"],
         )

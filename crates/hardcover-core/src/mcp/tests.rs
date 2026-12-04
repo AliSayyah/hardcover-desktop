@@ -573,6 +573,58 @@ fn every_tool_is_well_formed() {
     }
 }
 
+#[test]
+fn the_list_gives_a_writes_entry_by_reference_and_everything_else_whole() {
+    let full_entry = catalogue::tool("library_entry")
+        .unwrap()
+        .output_schema
+        .clone();
+    let mut by_reference = 0;
+    for tool in catalogue::tools() {
+        let advertised = tool.advertised_output_schema();
+        let mut expected = tool.output_schema.clone();
+        if tool.name != "library_entry" && expected["properties"].get("entry") == Some(&full_entry)
+        {
+            by_reference += 1;
+            let entry = &advertised["properties"]["entry"];
+            assert_eq!(entry["type"], "object", "{}", tool.name);
+            assert!(entry.get("properties").is_none(), "{}", tool.name);
+            assert_eq!(entry["required"], full_entry["required"], "{}", tool.name);
+            assert!(
+                entry["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("library_entry")
+            );
+            // The rest of the schema is the full one.
+            expected["properties"]["entry"] = entry.clone();
+        }
+        assert_eq!(advertised, expected, "{}", tool.name);
+        assert_eq!(tool.to_json()["outputSchema"], advertised);
+    }
+    assert!(by_reference >= 10, "the writes on an entry: {by_reference}");
+    // An answer that keeps to the full schema keeps to the advertised one.
+    let set_rating = catalogue::tool("set_rating").unwrap();
+    let answer = json!({
+        "book_id": 1,
+        "changed": true,
+        "entry": {
+            "book_id": 1, "entry_id": 2, "title": "Dune", "authors": ["Frank Herbert"],
+            "status": "read", "has_notes": false, "reads": [], "rating": 4.5,
+        },
+    });
+    assert!(catalogue::conforms(&set_rating.output_schema, &answer).is_ok());
+    for (name, required) in [("book_id", "book_id"), ("entry", "reads")] {
+        let mut broken = answer.clone();
+        if name == "entry" {
+            broken["entry"].as_object_mut().unwrap().remove(required);
+        } else {
+            broken.as_object_mut().unwrap().remove(required);
+        }
+        assert!(catalogue::conforms(&set_rating.output_schema, &broken).is_err());
+    }
+}
+
 fn args(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
 }
