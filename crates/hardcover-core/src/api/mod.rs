@@ -914,7 +914,24 @@ impl Client {
     /// Returns an error if the library write fails or the updated entry cannot be
     /// retrieved.
     pub fn add_to_library(&self, book: BookId, status: ReadingStatus) -> Result<LibraryEntry> {
-        let mut object = status_fields(status, self.today());
+        self.add_to_library_on(book, status, None)
+    }
+
+    /// [`Client::add_to_library`], the read it starts or finishes dated
+    /// `day` (today when `None`): an import's book read years ago gets one
+    /// read finished then, not one finished today.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the library write fails or the updated entry cannot be
+    /// retrieved.
+    pub fn add_to_library_on(
+        &self,
+        book: BookId,
+        status: ReadingStatus,
+        day: Option<Date>,
+    ) -> Result<LibraryEntry> {
+        let mut object = status_fields(status, day.unwrap_or_else(|| self.today()));
         object.insert("book_id".into(), json!(book.get()));
         self.insert_user_book(&Value::Object(object))
     }
@@ -931,7 +948,25 @@ impl Client {
         status: ReadingStatus,
         privacy: Privacy,
     ) -> Result<LibraryEntry> {
-        let mut object = status_fields(status, self.today());
+        self.add_to_library_with_privacy_on(book, status, privacy, None)
+    }
+
+    /// [`Client::add_to_library_with_privacy`], the read it starts or
+    /// finishes dated `day` (today when `None`), as
+    /// [`Client::add_to_library_on`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the library write fails or the updated entry cannot be
+    /// retrieved.
+    pub fn add_to_library_with_privacy_on(
+        &self,
+        book: BookId,
+        status: ReadingStatus,
+        privacy: Privacy,
+        day: Option<Date>,
+    ) -> Result<LibraryEntry> {
+        let mut object = status_fields(status, day.unwrap_or_else(|| self.today()));
         object.insert("book_id".into(), json!(book.get()));
         object.insert("privacy_setting_id".into(), json!(privacy.id()));
         self.insert_user_book(&Value::Object(object))
@@ -960,7 +995,24 @@ impl Client {
     /// Returns an error if the library write fails or the updated entry cannot be
     /// retrieved.
     pub fn set_status(&self, id: UserBookId, status: ReadingStatus) -> Result<LibraryEntry> {
-        self.update_user_book(id, &Value::Object(status_fields(status, self.today())))
+        self.set_status_on(id, status, None)
+    }
+
+    /// [`Client::set_status`], the read it starts or finishes dated `day`
+    /// (today when `None`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the library write fails or the updated entry cannot be
+    /// retrieved.
+    pub fn set_status_on(
+        &self,
+        id: UserBookId,
+        status: ReadingStatus,
+        day: Option<Date>,
+    ) -> Result<LibraryEntry> {
+        let day = day.unwrap_or_else(|| self.today());
+        self.update_user_book(id, &Value::Object(status_fields(status, day)))
     }
 
     /// Sets or (with `None`) clears the rating, keeping the entry at `keep_status`.

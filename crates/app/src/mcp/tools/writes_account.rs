@@ -67,7 +67,11 @@ fn start<A>(
 
 /// A series' name: from the library, else its page in the catalogue,
 /// fetched if it must be.
-async fn series_name(id: SeriesId, deadline: Instant, cx: &mut AsyncApp) -> Option<String> {
+pub(super) async fn series_name(
+    id: SeriesId,
+    deadline: Instant,
+    cx: &mut AsyncApp,
+) -> Option<String> {
     let known = cx.update(|cx| {
         LibraryModel::global(cx).and_then(|m| {
             m.read(cx)
@@ -95,14 +99,14 @@ async fn series_name(id: SeriesId, deadline: Instant, cx: &mut AsyncApp) -> Opti
     .flatten()
 }
 
-fn follows_model(cx: &App) -> Result<Entity<FollowsModel>, CallError> {
+pub(super) fn follows_model(cx: &App) -> Result<Entity<FollowsModel>, CallError> {
     FollowsModel::global(cx).ok_or_else(not_signed_in)
 }
 
 /// Where a model's copy stands for a call that must decide from this run's
 /// (never only the last launch's saved copy, which may miss what was done
 /// on the website since).
-enum ThisRun<T> {
+pub(super) enum ThisRun<T> {
     /// Fetched this run (or, for one item, written: its result is
     /// Hardcover's copy of it): what the call decides from.
     Known(T),
@@ -124,7 +128,7 @@ enum ThisRun<T> {
 /// session ended), so it never waits for what isn't coming. A failure
 /// recorded before the call that a dropped fetch leaves in place counts
 /// too: the last fetch did fail.
-async fn this_run<T>(
+pub(super) async fn this_run<T>(
     what: &str,
     context: &CallContext,
     cx: &mut AsyncApp,
@@ -173,7 +177,7 @@ fn by_status<T>(status: LoadStatus) -> ThisRun<T> {
 }
 
 /// Waits until the followed series are known this run.
-async fn follows_known(
+pub(super) async fn follows_known(
     model: &Entity<FollowsModel>,
     context: &CallContext,
     cx: &mut AsyncApp,
@@ -321,7 +325,7 @@ fn follow_write(
 
 // ----- lists -----
 
-fn lists_model(cx: &App) -> Result<Entity<ListsModel>, CallError> {
+pub(super) fn lists_model(cx: &App) -> Result<Entity<ListsModel>, CallError> {
     ListsModel::global(cx).ok_or_else(not_signed_in)
 }
 
@@ -344,7 +348,7 @@ fn list_json(list: &UserList) -> Value {
 
 /// Waits until list `id` is known this run (the lists fetched, or the list
 /// written); the list then, or why not.
-async fn list_of(
+pub(super) async fn list_of(
     lists: &Entity<ListsModel>,
     id: ListId,
     context: &CallContext,
@@ -373,7 +377,7 @@ async fn list_of(
 
 /// The lists `book` is on, once known this run
 /// (`ListsModel::rows_this_run`).
-async fn rows_of(
+pub(super) async fn rows_of(
     lists: &Entity<ListsModel>,
     book: BookId,
     context: &CallContext,
@@ -396,7 +400,7 @@ async fn rows_of(
 }
 
 /// Where `book`'s rows stand while this run's aren't known.
-fn book_rows_pending<T>(model: &ListsModel, book: BookId) -> ThisRun<T> {
+pub(super) fn book_rows_pending<T>(model: &ListsModel, book: BookId) -> ThisRun<T> {
     if model.is_loading_for(book) || model.is_saving() {
         ThisRun::Loading
     } else {
@@ -430,7 +434,7 @@ fn list_now(lists: &Entity<ListsModel>, list: &UserList, cx: &App) -> UserList {
         .unwrap_or_else(|| list.clone())
 }
 
-fn not_owned_list(list: &UserList) -> Result<(), CallError> {
+pub(super) fn not_owned_list(list: &UserList) -> Result<(), CallError> {
     if list.is_owned() {
         Err(CallError::failed(
             "That's the Owned list: use set_owned to put a book on it or take it off.",
@@ -581,23 +585,23 @@ fn list_book_write(
 }
 
 /// `rows`' rows on list `list`.
-fn rows_on(rows: &[ListMembership], list: ListId) -> Vec<ListMembership> {
+pub(super) fn rows_on(rows: &[ListMembership], list: ListId) -> Vec<ListMembership> {
     rows.iter().filter(|r| r.list_id == list).copied().collect()
 }
 
 /// What taking a book off a list does, as things are now.
 #[derive(Debug, Clone, PartialEq)]
-struct ListRemoval {
+pub(super) struct ListRemoval {
     /// The book's rows on the list: every one comes off.
-    rows: Vec<ListMembership>,
+    pub(super) rows: Vec<ListMembership>,
     /// What the reader is asked first, when Undo couldn't put it back as it
     /// was: several editions, or a ranked list's place not known.
-    question: Option<Question>,
+    pub(super) question: Option<Question>,
 }
 
 /// What taking `book` off list `list` would do now, or why it can't be told
 /// (the book left the list meanwhile, or this run's rows aren't known).
-fn list_removal(
+pub(super) fn list_removal(
     lists: &Entity<ListsModel>,
     list: ListId,
     book: BookId,
@@ -921,7 +925,10 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
 
 /// The book's rows on the Owned list, once known this run: none when there
 /// is no Owned list yet.
-fn owned_rows(model: &ListsModel, book: BookId) -> Option<Vec<hardcover_core::ListMembership>> {
+pub(super) fn owned_rows(
+    model: &ListsModel,
+    book: BookId,
+) -> Option<Vec<hardcover_core::ListMembership>> {
     match model.owned_rows_this_run(book) {
         Some(rows) => Some(rows),
         None if model.lists_known_this_run() && model.owned_list().is_none() => Some(Vec::new()),
@@ -931,18 +938,18 @@ fn owned_rows(model: &ListsModel, book: BookId) -> Option<Vec<hardcover_core::Li
 
 /// What turning Owned on or off for a book does, as things are now.
 #[derive(Debug, Clone, PartialEq)]
-struct OwnedChange {
+pub(super) struct OwnedChange {
     /// The entry's edition: what is marked owned.
-    edition: Option<EditionId>,
+    pub(super) edition: Option<EditionId>,
     /// The book's rows on the Owned list now: what taking it off takes.
-    rows: Vec<ListMembership>,
+    pub(super) rows: Vec<ListMembership>,
     /// What the reader is asked first, if anything.
-    question: Option<Question>,
+    pub(super) question: Option<Question>,
 }
 
 /// What setting `book` owned (`owned`) would do now: `None` when it already
 /// is so; an error when it can't be done or isn't known yet.
-fn owned_plan(
+pub(super) fn owned_plan(
     lists: &Entity<ListsModel>,
     library: &Entity<LibraryModel>,
     book: BookId,

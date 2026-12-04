@@ -112,6 +112,7 @@ fn bind_keys(cx: &mut App) {
         ),
     ]);
     cx.bind_keys(star_rating::key_bindings());
+    cx.bind_keys(mcp::tools::proposals::view::key_bindings());
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
