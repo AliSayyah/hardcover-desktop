@@ -358,7 +358,8 @@ fn import_library(args: &Arguments, today: Date) -> Result<String, String> {
          `want_to_read`, a did-not-finish shelf → `did_not_finish`. A book not in my library is \
          `add_to_library` with that status; for read, `date` is the day I finished it (Goodreads' \
          Date Read, The StoryGraph's Last Date Read), today when the export has none.\n\
-         - A book already in my library: propose only what differs, and never move it back \
+         - A book already in my library: propose only what differs, as `set_status` (never \
+         `add_to_library`, which leaves a book already there as it is), and never move it back \
          (not from Read to Want to read, not off Currently reading or Paused).\n\
          - Rating: `set_rating` when the export has one (0 means none on Goodreads) and mine \
          differs or is empty; round to the nearest half star.\n\
