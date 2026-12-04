@@ -387,6 +387,55 @@ fn a_book_not_in_the_library_is_added_and_undo_removes_it(cx: &mut TestAppContex
     assert!(entry(book, &ws, cx).is_none(), "Undo removed it");
 }
 
+/// A catalogue book the library doesn't have.
+fn book_outside_the_library(ws: &Workspace, cx: &mut VisualTestContext) -> i64 {
+    let catalogue: Value = serde_json::from_str(include_str!(
+        "../../../../hardcover-core/src/demo/catalogue.json"
+    ))
+    .unwrap();
+    catalogue["books"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["id"].as_i64())
+        .find(|id| entry(*id, ws, cx).is_none())
+        .expect("a catalogue book outside the library")
+}
+
+#[gpui_kit::test]
+fn an_add_of_a_book_hardcover_already_had_offers_no_undo(cx: &mut TestAppContext) {
+    let client = hardcover_core::demo::client();
+    let (ws, cx) = workspace_with(client.clone(), cx);
+    let book = book_outside_the_library(&ws, cx);
+    // Put in the library and rated on the website since the last sync.
+    let there = client
+        .add_to_library(BookId::new(book), ReadingStatus::WantToRead)
+        .unwrap();
+    client
+        .set_rating(
+            there.user_book_id,
+            Rating::new(4.0),
+            ReadingStatus::WantToRead,
+        )
+        .unwrap();
+    assert!(entry(book, &ws, cx).is_none(), "the app hasn't synced it");
+    let out = answer(
+        "set_status",
+        json!({ "book_id": book, "status": "paused" }),
+        cx,
+    );
+    assert_eq!(out.structured["entry"]["status"], "paused");
+    assert!(out.text.contains("already in your library"), "{}", out.text);
+    let (text, undo) = shown::take().pop().unwrap();
+    assert!(
+        text.contains("moved") && text.contains("already in your library on Hardcover"),
+        "{text}"
+    );
+    assert!(undo.is_none(), "removing it would lose the reader's rating");
+    let kept = entry(book, &ws, cx).unwrap();
+    assert_eq!(kept.rating, Rating::new(4.0));
+}
+
 #[gpui_kit::test]
 fn progress_takes_pages_times_and_percentages(cx: &mut TestAppContext) {
     let (ws, cx) = workspace(cx);

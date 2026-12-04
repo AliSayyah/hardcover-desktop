@@ -36,7 +36,8 @@ use super::super::writes_account::{
     not_owned_list, owned_plan, owned_rows, rows_of, this_run,
 };
 use super::super::writes_library::{
-    current_position, edition_of, position, progress_write, quoted, remove_write, reversible,
+    as_left, current_position, edition_of, fresh_add, position, progress_write, quoted,
+    remove_write, reversible,
 };
 use super::super::{CallContext, loaded_library, run_write, run_write_with, when_free};
 use super::model::{Outcome, ProposalsModel};
@@ -165,53 +166,6 @@ pub(super) async fn run(
 
 fn left_meanwhile() -> CallError {
     CallError::failed("The book left your library meanwhile.")
-}
-
-/// Whether `entry`, what adding a book not in the library with `status`
-/// returned, can only be the add's own: Hardcover answers an add of a book
-/// it already has with that entry, its status overwritten (its rating,
-/// review, notes and reads kept), and removing that would lose them.
-pub(super) fn fresh_add(entry: &LibraryEntry, status: ReadingStatus) -> bool {
-    let reads = usize::from(matches!(
-        status,
-        ReadingStatus::CurrentlyReading | ReadingStatus::Read
-    ));
-    entry.rating.is_none()
-        && entry.has_review != Some(true)
-        && entry
-            .private_notes
-            .as_deref()
-            .is_none_or(|n| n.trim().is_empty())
-        && entry.reads.len() <= reads
-}
-
-/// Whether `now` is still the entry the job left (`left`) in all the reader
-/// or the website can change: a sync that only renews its times or the
-/// book's catalogue facts leaves it so.
-pub(super) fn as_left(left: &LibraryEntry, now: &LibraryEntry) -> bool {
-    let reads = |e: &LibraryEntry| {
-        e.reads
-            .iter()
-            .map(|r| {
-                (
-                    r.id,
-                    r.started_at,
-                    r.finished_at,
-                    r.progress_pages,
-                    r.progress_seconds,
-                    r.edition_id,
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    left.user_book_id == now.user_book_id
-        && left.status == now.status
-        && left.rating == now.rating
-        && left.has_review.unwrap_or(false) == now.has_review.unwrap_or(false)
-        && left.private_notes.as_deref().unwrap_or("") == now.private_notes.as_deref().unwrap_or("")
-        && left.edition.as_ref().map(|e| e.id) == now.edition.as_ref().map(|e| e.id)
-        && (left.privacy.is_none() || now.privacy.is_none() || left.privacy == now.privacy)
-        && reads(left) == reads(now)
 }
 
 /// "Applied 40 of 42 changes from Claude Code", with Undo.

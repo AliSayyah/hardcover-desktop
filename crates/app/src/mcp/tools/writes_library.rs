@@ -262,6 +262,10 @@ fn changed_meanwhile() -> CallError {
 }
 
 /// Adds `book` with `status`; Undo removes the entry while it is as added.
+/// Hardcover answers an add of a book it already has (put in the library on
+/// the website since the last sync) with that entry, its status
+/// overwritten: that is a move, which Undo never takes back by removing it
+/// ([`fresh_add`]), and the previous status isn't known to put back.
 fn add(
     book: BookId,
     status: ReadingStatus,
@@ -272,20 +276,26 @@ fn add(
 ) -> Task<CallReply> {
     finishing(cx, async move |cx| {
         let written = run_write(&model, add_write(book, status), &context, cx).await?;
-        let added = written.clone();
-        let id = written.user_book_id;
-        let undo = undo_entry(
-            model.clone(),
-            id,
-            move |e| *e == added,
-            move |_| remove_write(id),
-        );
-        let said = format!(
-            "added {} to your library as {}",
-            quoted(&written.book.title),
-            status_label(status)
-        );
-        cx.update(|cx| announce(format!("{who} {said}"), Some(undo), cx));
+        let title = quoted(&written.book.title);
+        let (said, undo) = if fresh_add(&written, status) {
+            let added = written.clone();
+            let id = written.user_book_id;
+            let undo = undo_entry(
+                model.clone(),
+                id,
+                move |e| as_left(&added, e),
+                move |_| remove_write(id),
+            );
+            let said = format!("added {title} to your library as {}", status_label(status));
+            (said, Some(undo))
+        } else {
+            let said = format!(
+                "moved {title} to {} (it was already in your library on Hardcover)",
+                status_label(status)
+            );
+            (said, None)
+        };
+        cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -297,6 +307,53 @@ pub(super) fn remove_write(id: UserBookId) -> LibraryWrite<Removed> {
         "Couldn't remove the book",
         move |c| c.remove_from_library(id).map(|()| Removed),
     )
+}
+
+/// Whether `entry`, what adding a book not in the library with `status`
+/// returned, can only be the add's own: Hardcover answers an add of a book
+/// it already has with that entry, its status overwritten (its rating,
+/// review, notes and reads kept), and removing that would lose them.
+pub(super) fn fresh_add(entry: &LibraryEntry, status: ReadingStatus) -> bool {
+    let reads = usize::from(matches!(
+        status,
+        ReadingStatus::CurrentlyReading | ReadingStatus::Read
+    ));
+    entry.rating.is_none()
+        && entry.has_review != Some(true)
+        && entry
+            .private_notes
+            .as_deref()
+            .is_none_or(|n| n.trim().is_empty())
+        && entry.reads.len() <= reads
+}
+
+/// Whether `now` is still the entry the job left (`left`) in all the reader
+/// or the website can change: a sync that only renews its times or the
+/// book's catalogue facts leaves it so.
+pub(super) fn as_left(left: &LibraryEntry, now: &LibraryEntry) -> bool {
+    let reads = |e: &LibraryEntry| {
+        e.reads
+            .iter()
+            .map(|r| {
+                (
+                    r.id,
+                    r.started_at,
+                    r.finished_at,
+                    r.progress_pages,
+                    r.progress_seconds,
+                    r.edition_id,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    left.user_book_id == now.user_book_id
+        && left.status == now.status
+        && left.rating == now.rating
+        && left.has_review.unwrap_or(false) == now.has_review.unwrap_or(false)
+        && left.private_notes.as_deref().unwrap_or("") == now.private_notes.as_deref().unwrap_or("")
+        && left.edition.as_ref().map(|e| e.id) == now.edition.as_ref().map(|e| e.id)
+        && (left.privacy.is_none() || now.privacy.is_none() || left.privacy == now.privacy)
+        && reads(left) == reads(now)
 }
 
 // ----- update_progress -----
