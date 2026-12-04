@@ -293,20 +293,23 @@ fn follow_write(
             },
         );
         task.await?;
-        let undo_model = model.clone();
-        let undo: Undo = Box::new(move |window, cx| {
-            if undo_model.read(cx).is_followed(id) != follow {
-                return;
-            }
-            let task = undo_model.update(cx, |m, cx| {
-                if follow {
-                    m.unfollow(id, cx)
-                } else {
-                    m.follow(id, cx)
+        let (undo_model, check) = (model.clone(), model.clone());
+        let undo = Undo::new(
+            move |cx| check.read(cx).is_followed(id) == follow,
+            move |window, cx| {
+                if undo_model.read(cx).is_followed(id) != follow {
+                    return;
                 }
-            });
-            notify_failure(task, "Couldn't undo the follow", window, cx);
-        });
+                let task = undo_model.update(cx, |m, cx| {
+                    if follow {
+                        m.unfollow(id, cx)
+                    } else {
+                        m.follow(id, cx)
+                    }
+                });
+                notify_failure(task, "Couldn't undo the follow", window, cx);
+            },
+        );
         let said = if follow {
             format!("followed {called}")
         } else {
@@ -551,10 +554,11 @@ fn list_book_write(
         let undo = match &agreed {
             Some(removal) if removal.question.is_some() => None,
             _ => {
-                let lists = lists.clone();
+                let (lists, check) = (lists.clone(), lists.clone());
                 let row = agreed.as_ref().and_then(|r| r.rows.first().copied());
-                Some(
-                    Box::new(move |window: &mut gpui_kit::Window, cx: &mut App| {
+                Some(Undo::new(
+                    move |cx| check.read(cx).is_on(id, book) == Some(add),
+                    move |window, cx| {
                         if lists.read(cx).is_on(id, book) != Some(add) {
                             return;
                         }
@@ -563,8 +567,8 @@ fn list_book_write(
                             Some(row) => m.add(id, book, row.edition_id, row.position, cx),
                         });
                         notify_failure(task, "Couldn't change the list", window, cx);
-                    }) as Undo,
-                )
+                    },
+                ))
             }
         };
         let said = if add {
@@ -898,9 +902,10 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         // back as the Owned list's page puts a row back.
         let undo = match agreed.rows.as_slice() {
             [row] if !owned && agreed.question.is_none() => {
-                let (lists, row) = (lists.clone(), *row);
-                Some(
-                    Box::new(move |window: &mut gpui_kit::Window, cx: &mut App| {
+                let (lists, check, row) = (lists.clone(), lists.clone(), *row);
+                Some(Undo::new(
+                    move |cx| check.read(cx).is_on(row.list_id, book) == Some(false),
+                    move |window, cx| {
                         if lists.read(cx).is_on(row.list_id, book) != Some(false) {
                             return;
                         }
@@ -908,8 +913,8 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
                             m.add(row.list_id, book, row.edition_id, row.position, cx)
                         });
                         notify_failure(task, "Couldn't put the book back", window, cx);
-                    }) as Undo,
-                )
+                    },
+                ))
             }
             _ => None,
         };

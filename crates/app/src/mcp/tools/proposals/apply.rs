@@ -30,7 +30,7 @@ use hardcover_core::{
     BookId, Date, LibraryEntry, ProgressChange, ReadingStatus, SeriesId, UserBookId,
 };
 
-use super::super::announce::{announce, announce_failure, announce_kept};
+use super::super::announce::{Undo, announce, announce_failure, announce_kept};
 use super::super::writes_account::{
     ThisRun, book_rows_pending, follows_known, follows_model, list_of, list_removal, lists_model,
     not_owned_list, owned_plan, owned_rows, rows_of, this_run,
@@ -192,10 +192,14 @@ fn announce_batch(
         );
         return;
     }
+    // Each step checks itself as it goes, and the end names those it
+    // couldn't take back, so the batch's Undo stays while it is unused.
     let undo = (!batch.steps.is_empty()).then(|| {
         let assistant = assistant.to_owned();
-        Box::new(move |window: &mut Window, cx: &mut App| undo_batch(assistant, batch, window, cx))
-            as super::super::announce::Undo
+        Undo::new(
+            |_| true,
+            move |window: &mut Window, cx: &mut App| undo_batch(assistant, batch, window, cx),
+        )
     });
     // A long job's Undo stays until the reader closes it.
     announce_kept(text, undo, cx);

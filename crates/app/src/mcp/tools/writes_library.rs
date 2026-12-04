@@ -122,14 +122,19 @@ fn undo_entry<T: crate::library::model::Written>(
     still: impl Fn(&LibraryEntry) -> bool + 'static,
     write: impl FnOnce(&LibraryEntry) -> LibraryWrite<T> + 'static,
 ) -> Undo {
-    Box::new(move |window, cx| {
-        let Some(entry) = model.read(cx).entry(id).cloned() else {
-            return;
-        };
-        if still(&entry) {
-            write_now(&model, write(&entry), window, cx);
-        }
-    })
+    let still = Rc::new(still);
+    let check = (model.clone(), still.clone());
+    Undo::new(
+        move |cx| check.0.read(cx).entry(id).is_some_and(|e| (check.1)(e)),
+        move |window, cx| {
+            let Some(entry) = model.read(cx).entry(id).cloned() else {
+                return;
+            };
+            if still(&entry) {
+                write_now(&model, write(&entry), window, cx);
+            }
+        },
+    )
 }
 
 // ----- set_status -----

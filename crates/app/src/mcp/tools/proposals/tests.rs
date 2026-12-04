@@ -305,8 +305,8 @@ fn a_proposal_is_reviewed_applied_and_undone_as_one(cx: &mut TestAppContext) {
     // One notification for the batch, with Undo taking back all of it.
     let (text, undo) = shown::take().pop().unwrap();
     assert_eq!(text, "Applied 5 of 6 changes from Claude Code");
-    let undo = undo.unwrap().borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     settle(cx);
     assert!(
@@ -344,8 +344,8 @@ fn what_undo_cant_take_back_is_named(cx: &mut TestAppContext) {
     settle(cx);
     let (text, undo) = shown::take().pop().unwrap();
     assert_eq!(text, "Applied 2 changes from Claude Code");
-    let undo = undo.unwrap().borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     assert_eq!(entry(HAIL_MARY, &m, cx).unwrap().rating, None);
     let (title, message) = shown::failures().pop().unwrap();
@@ -604,8 +604,8 @@ fn a_book_added_then_finished_goes_in_one_apply(cx: &mut TestAppContext) {
     // nothing is left that it couldn't.
     let (text, undo) = shown::take().pop().unwrap();
     assert_eq!(text, "Applied 3 changes from Claude Code");
-    let undo = undo.unwrap().borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     assert!(entry(CHILDREN, &m, cx).is_none());
     assert!(shown::failures().is_empty(), "{:?}", shown::failures());
@@ -673,8 +673,8 @@ fn undo_puts_back_what_the_change_replaced_as_it_went_out(cx: &mut TestAppContex
     assert_eq!(entry(HAIL_MARY, &m, cx).unwrap().rating, Rating::new(4.0));
     let (text, undo) = shown::take().pop().unwrap();
     assert_eq!(text, "Applied 1 change from Claude Code");
-    let undo = undo.unwrap().borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     assert_eq!(
         entry(HAIL_MARY, &m, cx).unwrap().rating,

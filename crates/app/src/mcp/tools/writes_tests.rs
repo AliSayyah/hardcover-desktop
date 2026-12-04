@@ -263,12 +263,9 @@ fn a_rating_is_saved_announced_and_undone(cx: &mut TestAppContext) {
     let mut notes = shown::take();
     let (text, undo) = notes.pop().unwrap();
     assert_eq!(text, "Claude Code rated “Project Hail Mary” 4.5 stars");
-    let undo = undo
-        .expect("a rating can be undone")
-        .borrow_mut()
-        .take()
-        .unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.expect("a rating can be undone");
+    assert!(cx.update(|_, cx| undo.available(cx)), "still exact");
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     assert_eq!(entry(HAIL_MARY, &ws, cx).unwrap().rating, before.rating);
 
@@ -312,8 +309,8 @@ fn a_status_that_starts_nothing_goes_at_once_and_can_be_undone(cx: &mut TestAppC
     assert_eq!(out.structured["entry"]["status"], "paused");
     let (text, undo) = shown::take().pop().unwrap();
     assert!(text.ends_with("as Paused"), "{text}");
-    let undo = undo.expect("Undo").borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.expect("Undo");
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     assert_eq!(
         entry(WANT, &ws, cx).unwrap().status,
@@ -381,8 +378,8 @@ fn a_book_not_in_the_library_is_added_and_undo_removes_it(cx: &mut TestAppContex
     assert_eq!(out.structured["entry"]["status"], "want_to_read");
     let (text, undo) = shown::take().pop().unwrap();
     assert!(text.contains("added"), "{text}");
-    let undo = undo.unwrap().borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     assert!(entry(book, &ws, cx).is_none(), "Undo removed it");
 }
@@ -448,8 +445,8 @@ fn progress_takes_pages_times_and_percentages(cx: &mut TestAppContext) {
     assert_eq!(out.structured["entry"]["progress"]["value"], 320);
     let (text, undo) = shown::take().pop().unwrap();
     assert!(text.contains("to page 320"), "{text}");
-    let undo = undo.unwrap().borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     let page = |cx: &mut VisualTestContext| {
         entry(HAIL_MARY, &ws, cx)
@@ -532,17 +529,11 @@ fn notes_reviews_reads_and_editions(cx: &mut TestAppContext) {
         cx,
     );
     assert_eq!(out.structured["entry"]["notes"], "Rocky!");
-    let undo = shown::take()
-        .pop()
-        .unwrap()
-        .1
-        .unwrap()
-        .borrow_mut()
-        .take()
-        .unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = shown::take().pop().unwrap().1.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     assert_eq!(entry(HAIL_MARY, &ws, cx).unwrap().private_notes, before);
+    assert!(!cx.update(|_, cx| undo.available(cx)), "used once");
     let cleared = answer("set_notes", json!({ "book_id": DUNE, "text": "" }), cx);
     assert!(cleared.structured["entry"].get("notes").is_none());
 
@@ -829,8 +820,8 @@ fn follows_lists_and_goals(cx: &mut TestAppContext) {
     assert_eq!(out.structured["followed"], false);
     let (text, undo) = shown::take().pop().unwrap();
     assert!(text.starts_with("Claude Code unfollowed “"), "{text}");
-    let undo = undo.unwrap().borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     let id = hardcover_core::SeriesId::new(followed);
     assert!(ws.follows.read_with(cx, |m, _| m.is_followed(id)));
@@ -846,8 +837,8 @@ fn follows_lists_and_goals(cx: &mut TestAppContext) {
     assert_eq!(out.structured["on_list"], true);
     let (text, undo) = shown::take().pop().unwrap();
     assert_eq!(text, "Claude Code added “Dune” to “Book club picks”");
-    let undo = undo.unwrap().borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.unwrap();
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     let on = ws.lists.read_with(cx, |m, _| {
         m.is_on(ListId::new(BOOK_CLUB), BookId::new(DUNE))
@@ -933,8 +924,8 @@ fn marking_a_book_owned_asks_first(cx: &mut TestAppContext) {
     assert!(!owned_now(cx));
     let (text, undo) = shown::take().pop().unwrap();
     assert!(text.ends_with("off your Owned list"), "{text}");
-    let undo = undo.expect("Undo").borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.expect("Undo");
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     assert!(owned_now(cx), "back on the Owned list");
 
@@ -1159,8 +1150,8 @@ fn a_follow_and_a_ranked_list_change(cx: &mut TestAppContext) {
     assert!(row(cx).is_none());
     let (text, undo) = shown::take().pop().unwrap();
     assert!(text.starts_with("Claude Code took"), "{text}");
-    let undo = undo.expect("Undo").borrow_mut().take().unwrap();
-    cx.update(|window, cx| undo(window, cx));
+    let undo = undo.expect("Undo");
+    cx.update(|window, cx| undo.run(window, cx));
     settle(cx);
     let after = row(cx).expect("back on the ranked list");
     assert_eq!(after.position, before.position, "at its place");
