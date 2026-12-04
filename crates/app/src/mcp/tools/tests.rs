@@ -255,6 +255,43 @@ fn book_gives_the_catalogue_and_the_shelf(cx: &mut TestAppContext) {
     assert!(!message.is_empty());
 }
 
+/// Characters are named, but never one marked as a spoiler: only counted.
+#[gpui_kit::test]
+fn book_names_its_characters_but_no_spoiler(cx: &mut TestAppContext) {
+    let _model = signed_in(cx);
+    let hail_mary = answer("book", json!({ "book_id": HAIL_MARY }), cx);
+    let s = &hail_mary.structured;
+    assert_eq!(
+        s["characters"],
+        json!([{ "name": "Ryland Grace" }, { "name": "Eva Stratt" }])
+    );
+    assert_eq!(s["spoiler_characters"], 1);
+    // Nowhere in the answer, structured or text.
+    assert!(!s.to_string().contains("Rocky"));
+    assert!(!hail_mary.text.contains("Rocky"));
+    assert!(
+        hail_mary
+            .text
+            .contains("Characters: Ryland Grace, Eva Stratt.")
+    );
+    assert!(
+        hail_mary
+            .text
+            .contains("1 more character is marked as spoilers")
+    );
+
+    let hobbit = answer("book", json!({ "book_id": 2_459_845 }), cx);
+    let names = hobbit.structured["characters"].as_array().unwrap();
+    assert_eq!(names[0], json!({ "name": "Bilbo Baggins" }));
+    assert!(names.contains(&json!({ "name": "Elrond", "only_mentioned": true })));
+    assert!(hobbit.structured.get("spoiler_characters").is_none());
+
+    // A book with none listed has neither field.
+    let dune = answer("book", json!({ "book_id": DUNE }), cx);
+    assert!(dune.structured.get("characters").is_none());
+    assert!(dune.structured.get("spoiler_characters").is_none());
+}
+
 #[gpui_kit::test]
 fn open_in_app_opens_books_and_lists(cx: &mut TestAppContext) {
     let _model = signed_in(cx);

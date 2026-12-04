@@ -250,6 +250,19 @@ struct Book {
     /// Real editions, most read first; none means one stand-in edition.
     #[serde(default)]
     editions: Vec<DemoEdition>,
+    /// The book's characters, by real public names; most books have none.
+    #[serde(default)]
+    characters: Vec<DemoCharacter>,
+}
+
+/// A book's character, as `book_characters` lists it.
+#[derive(Deserialize)]
+struct DemoCharacter {
+    name: String,
+    #[serde(default)]
+    only_mentioned: bool,
+    #[serde(default)]
+    spoiler: bool,
 }
 
 impl Book {
@@ -692,6 +705,7 @@ fn upcoming_details(catalogue: &Catalogue, book: &Upcoming) -> Value {
             "series": upcoming_series(catalogue, book),
         }],
         "taggable_counts": [],
+        "book_characters": [],
     });
     if let (Some(map), Value::Object(extra)) = (details.as_object_mut(), extra) {
         map.extend(extra);
@@ -816,6 +830,11 @@ fn book_details(book: &Book, vars: &Value) -> Value {
         "cached_similar_book_ids": CATALOGUE.similar(book),
         "book_series": series,
         "taggable_counts": tags::taggable_counts(book, vars),
+        "book_characters": book.characters.iter().map(|c| json!({
+            "spoiler": c.spoiler,
+            "only_mentioned": c.only_mentioned,
+            "character": { "name": c.name },
+        })).collect::<Vec<_>>(),
     });
     if let (Some(map), Value::Object(extra)) = (details.as_object_mut(), extra) {
         map.extend(extra);

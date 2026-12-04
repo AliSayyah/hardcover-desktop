@@ -45,7 +45,7 @@ pub use api::{
     User, UserBookId, UserId, UserList,
 };
 pub use api::{BOOK_TAGS_BATCH, BookTags, BookTagsLoad, TAG_BOOKS_PER_PAGE, TagBook, TagId};
-pub use api::{CommunityReview, REVIEWS_PER_PAGE, Reviewer, ReviewsPage};
+pub use api::{BookCharacter, CommunityReview, REVIEWS_PER_PAGE, Reviewer, ReviewsPage};
 pub use api::{
     Coverage, FollowedSeries, LibrarySync, ListEdit, OffsetPage, Priority, ProgressChange,
     TrackedSeriesLoad,

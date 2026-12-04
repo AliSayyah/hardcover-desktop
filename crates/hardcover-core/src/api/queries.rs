@@ -164,6 +164,8 @@ pub(crate) const BOOKS_TRENDING: &str =
 /// A book page's facts, with the exact votes for the tags in `$tags` (the
 /// moods, paces and character tags of [`crate::tags::VOTE_TAG_IDS`]): the
 /// exact counts behind the mood line; `cached_tags` keeps only the top few. `cached_tags` stays for the genres, warnings and tags.
+/// The characters are a relation of the book, so they cost no rate-limit
+/// token of their own (Hardcover charges one per top-level field).
 pub(crate) const BOOK_DETAILS: &str = concat!(
     "query BookDetails($id: Int!, $tags: [Int!]!) {
   books_by_pk(id: $id) {
@@ -174,6 +176,9 @@ pub(crate) const BOOK_DETAILS: &str = concat!(
       position featured series { id name slug }
     }
     taggable_counts(where: {tag_id: {_in: $tags}}) { tag_id count }
+    book_characters(order_by: [{position: asc}, {id: asc}], limit: 100) {
+      spoiler only_mentioned character { name }
+    }
   }
 }
 ",

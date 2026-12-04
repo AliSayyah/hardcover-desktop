@@ -3155,6 +3155,39 @@ fn book_details_carry_the_exact_votes() {
     assert!(c.book_details(BookId::new(8)).unwrap().votes.is_empty());
 }
 
+/// Characters come in Hardcover's order, each name once; a row without a
+/// name is left out, and a response without them has none.
+#[test]
+fn book_details_list_the_characters() {
+    let (c, http) = client(TestTokens::new(false));
+    let mut b = book(7, "Peopled");
+    b["book_characters"] = json!([
+        {"spoiler": false, "only_mentioned": false, "character": {"name": "Ada Quill"}},
+        {"spoiler": true, "only_mentioned": false, "character": {"name": "The Twist"}},
+        {"spoiler": false, "only_mentioned": true, "character": {"name": "Old Bram"}},
+        {"spoiler": false, "only_mentioned": false, "character": {"name": "  "}},
+        {"spoiler": null, "only_mentioned": null, "character": null},
+        {"character": {"name": "Ada Quill"}}
+    ]);
+    http.push(200, &data(json!({ "books_by_pk": b })));
+    let d = c.book_details(BookId::new(7)).unwrap();
+    assert_eq!(
+        d.characters,
+        [
+            BookCharacter::new("Ada Quill", false, false),
+            BookCharacter::new("The Twist", false, true),
+            BookCharacter::new("Old Bram", true, false),
+        ]
+    );
+    http.push(200, &data(json!({ "books_by_pk": book(8, "Alone") })));
+    assert!(
+        c.book_details(BookId::new(8))
+            .unwrap()
+            .characters
+            .is_empty()
+    );
+}
+
 #[test]
 fn a_tag_page_is_paged_by_offset_with_each_books_votes() {
     let (c, http) = client(TestTokens::new(false));

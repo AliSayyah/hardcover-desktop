@@ -95,6 +95,18 @@
             "width": 2400
           }
         }
+      ],
+      "characters": [
+        {
+          "name": "Ryland Grace"
+        },
+        {
+          "name": "Eva Stratt"
+        },
+        {
+          "name": "Rocky",
+          "spoiler": true
+        }
       ]
     },
     {
@@ -789,7 +801,28 @@
         "height": 2400,
         "url": "https://assets.hardcover.app/edition/17456445/d34448a9-bf3f-441d-93f2-1cd32dd3867c.jpg",
         "width": 1600
-      }
+      },
+      "characters": [
+        {
+          "name": "Bilbo Baggins"
+        },
+        {
+          "name": "Gandalf"
+        },
+        {
+          "name": "Thorin Oakenshield"
+        },
+        {
+          "name": "Smaug"
+        },
+        {
+          "name": "Gollum"
+        },
+        {
+          "name": "Elrond",
+          "only_mentioned": true
+        }
+      ]
     },
     {
       "id": 379760,

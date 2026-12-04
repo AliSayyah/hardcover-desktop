@@ -29,7 +29,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value, json};
 
 pub use app::OpenTarget;
-pub use catalog::{SearchKind, SearchQuery, book_id};
+pub use catalog::{CHARACTERS_SHOWN, SearchKind, SearchQuery, book_id};
 pub use discover::{
     RECOMMENDATIONS_SHOWN, TAG_BOOKS_PAGE, TRENDING_LIMIT, TagName, TagQuery, TrendingQuery,
     VIBE_BOOKS_PAGE, VibeBooksQuery, period_name,

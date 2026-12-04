@@ -54,6 +54,8 @@ const DUNE: BookId = BookId::new(312_460);
 const HAIL_MARY: BookId = BookId::new(427_578);
 /// The Way of Kings: many community reviews; Stormlight's first book.
 const WAY_OF_KINGS: BookId = BookId::new(386_446);
+/// A Harry Potter book: it lists its characters, which most books don't.
+const HARRY_POTTER: BookId = BookId::new(328_491);
 
 /// The most a run of this suite leaves behind if it is killed: the guard
 /// refuses an account holding more (a reader's real account).
@@ -251,6 +253,20 @@ fn catalogue(c: &Client, me: &User, s: &mut Suite) {
             )?;
             Ok(d)
         })
+    });
+    s.record(S, "book characters (Harry Potter)", {
+        c.book_details(HARRY_POTTER)
+            .map_err(Fail::from)
+            .and_then(|d| {
+                ensure(
+                    d.characters.iter().any(|c| c.name == "Harry Potter"),
+                    "Harry Potter is among its characters (book_characters)",
+                )?;
+                ensure(
+                    d.characters.iter().filter(|c| !c.spoiler).count() >= 3,
+                    "it lists at least three characters that aren't spoilers",
+                )
+            })
     });
     s.record(S, "book details of a book that doesn't exist", {
         match c.book_details(BookId::new(i64::from(i32::MAX))) {
