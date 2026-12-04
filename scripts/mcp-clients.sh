@@ -73,12 +73,17 @@ command -v jq >/dev/null || {
 
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+# The clients run in a directory of their own, away from the server's FIFO,
+# which a client looking through its directory would block on.
+work=$tmp/work
+mkdir "$work"
 
 # What the server answers when asked directly: the title to look for.
 expected_title() {
     local in=$tmp/server.in out=$tmp/server.out pid reply
     mkfifo "$in"
-    "$bin" mcp <"$in" >"$out" 2>"$tmp/server.err" &
+    # Bounded, so a server that never ends can't hold the script.
+    timeout -k 5 60 "$bin" mcp <"$in" >"$out" 2>"$tmp/server.err" &
     pid=$!
     exec 3>"$in"
     printf '%s\n' \
@@ -119,21 +124,25 @@ run_client() {
     local client=$1
     case $client in
         claude)
-            timeout "$timeout_secs" claude -p --strict-mcp-config --mcp-config "$tmp/claude.json" \
-                --no-session-persistence --allowedTools mcp__hardcover__reading_digest -- "$PROMPT"
+            (cd "$work" && timeout -k 10 "$timeout_secs" claude -p --strict-mcp-config \
+                --mcp-config "$tmp/claude.json" --no-session-persistence \
+                --allowedTools mcp__hardcover__reading_digest -- "$PROMPT")
             ;;
         codex)
             local model=()
             if [[ -n ${MCP_CLIENTS_CODEX_MODEL:-} ]]; then
                 model=(-m "$MCP_CLIENTS_CODEX_MODEL")
             fi
-            timeout "$timeout_secs" codex exec --skip-git-repo-check --ephemeral --ignore-user-config \
-                -C "$tmp" "${model[@]}" \
-                -c "mcp_servers.hardcover.command=\"$bin\"" -c 'mcp_servers.hardcover.args=["mcp"]' \
+            # A TOML string: JSON's quoting is valid TOML for a path.
+            local command
+            command=$(jq -rn --arg bin "$bin" '$bin | tojson')
+            timeout -k 10 "$timeout_secs" codex exec --skip-git-repo-check --ephemeral --ignore-user-config \
+                -C "$work" "${model[@]}" \
+                -c "mcp_servers.hardcover.command=$command" -c 'mcp_servers.hardcover.args=["mcp"]' \
                 -c 'model_reasoning_effort="low"' -c 'approval_policy="never"' "$PROMPT"
             ;;
         opencode)
-            (cd "$tmp" && OPENCODE_CONFIG=$tmp/opencode.json timeout "$timeout_secs" \
+            (cd "$work" && OPENCODE_CONFIG=$tmp/opencode.json timeout -k 10 "$timeout_secs" \
                 opencode run --standalone --auto --archived "$PROMPT")
             ;;
     esac
@@ -146,7 +155,7 @@ for client in "${wanted[@]}"; do
         rows+=("$client|-|skip|not installed")
         continue
     fi
-    version=$(timeout 20 "$client" --version </dev/null 2>/dev/null | head -1 || true)
+    version=$(timeout -k 5 20 "$client" --version </dev/null 2>/dev/null | head -1 || true)
     echo "Running $client…" >&2
     started=$SECONDS
     status=0
@@ -156,11 +165,14 @@ for client in "${wanted[@]}"; do
     sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g' "$tmp/$client.out" >"$tmp/$client.txt"
     if grep -qF -- "$title" "$tmp/$client.txt"; then
         rows+=("$client|$version|pass|$took")
-    elif [[ $status -eq 124 ]]; then
+    elif [[ $status -eq 124 || $status -eq 137 ]]; then
         failed=1
         hint=
+        # Its default model, when busy, can also go silent without saying so.
         if [[ $client == codex ]] && grep -qi 'at capacity' "$tmp/$client.txt"; then
             hint=", the model at capacity: try MCP_CLIENTS_CODEX_MODEL"
+        elif [[ $client == codex && -z ${MCP_CLIENTS_CODEX_MODEL:-} ]]; then
+            hint=" (the default model may be busy: try MCP_CLIENTS_CODEX_MODEL)"
         fi
         rows+=("$client|$version|fail|timed out after ${timeout_secs}s$hint")
     elif grep -qiE 'not logged in|log in to|login required|authentication|api key|unauthori[sz]ed' "$tmp/$client.txt"; then
