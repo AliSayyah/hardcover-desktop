@@ -500,7 +500,7 @@ async fn library_change(
             let written = run_write(&library, write, context, cx).await?;
             remember(&written);
             let id = written.user_book_id;
-            if fresh_add(&written, status) {
+            if fresh_add(&written, status, date, crate::dates::today()) {
                 let (model, last) = (library.clone(), batch.last_written.clone());
                 batch.steps.push(Step {
                     entry: Some(id),
@@ -1052,8 +1052,10 @@ mod tests {
 
     #[test]
     fn only_an_entry_the_add_made_counts_as_added() {
-        assert!(fresh_add(&added(ReadingStatus::Read), ReadingStatus::Read));
-        assert!(fresh_add(
+        let today: Date = "2026-12-05".parse().unwrap();
+        let fresh = |entry: &LibraryEntry, status| fresh_add(entry, status, None, today);
+        assert!(fresh(&added(ReadingStatus::Read), ReadingStatus::Read));
+        assert!(fresh(
             &added(ReadingStatus::WantToRead),
             ReadingStatus::WantToRead
         ));
@@ -1061,19 +1063,40 @@ mod tests {
         // overwritten: removing it would lose these.
         let mut rated = added(ReadingStatus::WantToRead);
         rated.rating = Rating::new(4.0);
-        assert!(!fresh_add(&rated, ReadingStatus::WantToRead));
+        assert!(!fresh(&rated, ReadingStatus::WantToRead));
         let mut reviewed = added(ReadingStatus::Read);
         reviewed.has_review = Some(true);
-        assert!(!fresh_add(&reviewed, ReadingStatus::Read));
+        assert!(!fresh(&reviewed, ReadingStatus::Read));
         let mut noted = added(ReadingStatus::WantToRead);
         noted.private_notes = Some("Lent to Sam".into());
-        assert!(!fresh_add(&noted, ReadingStatus::WantToRead));
+        assert!(!fresh(&noted, ReadingStatus::WantToRead));
         let mut read_before = added(ReadingStatus::Read);
         read_before.reads.push(ReadSession::new(ReadId::new(2)));
-        assert!(!fresh_add(&read_before, ReadingStatus::Read));
-        assert!(!fresh_add(
+        assert!(!fresh(&read_before, ReadingStatus::Read));
+        assert!(!fresh(
             &added(ReadingStatus::Read),
             ReadingStatus::WantToRead
+        ));
+        // Added today, or yesterday in an account's time zone behind this
+        // computer's: the add's. Added a week ago: the reader's, bare as it
+        // is, unless the add itself sent that day.
+        let on = |day: &str| {
+            let mut entry = added(ReadingStatus::WantToRead);
+            entry.date_added = Some(day.parse().unwrap());
+            entry
+        };
+        assert!(fresh(&on("2026-12-05"), ReadingStatus::WantToRead));
+        assert!(fresh(&on("2026-12-04"), ReadingStatus::WantToRead));
+        assert!(fresh(&on("2026-12-06"), ReadingStatus::WantToRead));
+        assert!(!fresh(&on("2026-11-28"), ReadingStatus::WantToRead));
+        let mut dated = on("2024-03-03");
+        dated.status = ReadingStatus::Read;
+        dated.reads.push(ReadSession::new(ReadId::new(1)));
+        assert!(fresh_add(
+            &dated,
+            ReadingStatus::Read,
+            Some("2024-03-03".parse().unwrap()),
+            today
         ));
     }
 

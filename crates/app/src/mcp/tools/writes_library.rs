@@ -17,8 +17,8 @@ use hardcover_core::mcp::catalogue::{
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
 use hardcover_core::{
-    BookId, EditionId, Error, Length, LibraryEntry, ProgressUpdate, Rating, ReadingStatus, Review,
-    UserBookId,
+    BookId, Date, EditionId, Error, Length, LibraryEntry, ProgressUpdate, Rating, ReadingStatus,
+    Review, UserBookId,
 };
 use serde_json::{Value, json};
 
@@ -281,7 +281,7 @@ fn add(
     finishing(cx, async move |cx| {
         let written = run_write(&model, add_write(book, status), &context, cx).await?;
         let title = quoted(&written.book.title);
-        let (said, undo) = if fresh_add(&written, status) {
+        let (said, undo) = if fresh_add(&written, status, None, crate::dates::today()) {
             let added = written.clone();
             let id = written.user_book_id;
             let undo = undo_entry(
@@ -317,11 +317,25 @@ pub(super) fn remove_write(id: UserBookId) -> LibraryWrite<Removed> {
 /// returned, can only be the add's own: Hardcover answers an add of a book
 /// it already has with that entry, its status overwritten (its rating,
 /// review, notes and reads kept), and removing that would lose them.
-pub(super) fn fresh_add(entry: &LibraryEntry, status: ReadingStatus) -> bool {
+///
+/// It is the add's only with no rating, review, notes or read beyond the
+/// one the add makes, and when it was added today (`today`, here) or the
+/// day before (Hardcover dates `date_added` in the account's time zone,
+/// which needn't be this computer's) or on `sent`, the day the add sent
+/// for its read (unverified whether a new entry's `date_added` follows it).
+/// An entry added on the website today with nothing on it still passes;
+/// removing it loses only its being there.
+pub(super) fn fresh_add(
+    entry: &LibraryEntry,
+    status: ReadingStatus,
+    sent: Option<Date>,
+    today: Date,
+) -> bool {
     let reads = usize::from(matches!(
         status,
         ReadingStatus::CurrentlyReading | ReadingStatus::Read
     ));
+    let recent = |day: Date| day.succ_opt().is_some_and(|next| next >= today) || Some(day) == sent;
     entry.rating.is_none()
         && entry.has_review != Some(true)
         && entry
@@ -329,6 +343,7 @@ pub(super) fn fresh_add(entry: &LibraryEntry, status: ReadingStatus) -> bool {
             .as_deref()
             .is_none_or(|n| n.trim().is_empty())
         && entry.reads.len() <= reads
+        && entry.date_added.is_none_or(recent)
 }
 
 /// Whether `now` is still the entry the job left (`left`) in all the reader

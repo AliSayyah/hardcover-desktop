@@ -50,9 +50,17 @@ struct Models {
 
 /// Signed in to the demo, every model loaded, the review page in a window.
 fn setup(cx: &mut TestAppContext) -> (Models, &mut VisualTestContext) {
+    setup_with(hardcover_core::demo::client(), cx)
+}
+
+/// [`setup`] on `client`.
+fn setup_with(
+    client: hardcover_core::Client,
+    cx: &mut TestAppContext,
+) -> (Models, &mut VisualTestContext) {
     shown::take();
     shown::failures();
-    let session = SessionScope::for_tests(hardcover_core::demo::client(), None);
+    let session = SessionScope::for_tests(client, None);
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::ui::kit::bind_keys(cx);
@@ -612,6 +620,57 @@ fn a_book_added_then_finished_goes_in_one_apply(cx: &mut TestAppContext) {
     assert_eq!(
         shown::take().pop().unwrap().0,
         "Took back 3 changes from Claude Code"
+    );
+}
+
+/// A book put in the library on the website since the last sync: the add
+/// comes back as the reader's own entry, its status overwritten, which is
+/// a move the batch's Undo never takes back by removing the book.
+#[gpui_kit::test]
+fn an_add_of_a_book_hardcover_already_had_is_never_undone_by_removing_it(cx: &mut TestAppContext) {
+    let client = hardcover_core::demo::client();
+    let (m, cx) = setup_with(client.clone(), cx);
+    let there = client
+        .add_to_library(BookId::new(CHILDREN), ReadingStatus::WantToRead)
+        .unwrap();
+    client
+        .set_rating(
+            there.user_book_id,
+            Rating::new(4.0),
+            ReadingStatus::WantToRead,
+        )
+        .unwrap();
+    assert!(
+        entry(CHILDREN, &m, cx).is_none(),
+        "the app hasn't synced it"
+    );
+    let (id, _) = propose(
+        json!([
+            { "change": "add_to_library", "book_id": CHILDREN, "status": "read", "date": "2024-03-03" },
+            { "change": "set_rating", "book_id": HAIL_MARY, "rating": 2 },
+        ]),
+        cx,
+    );
+    m.proposals.update(cx, |p, cx| p.apply(&id, cx));
+    settle(cx);
+    assert_eq!(outcomes(&m, &id, cx), [Outcome::Applied, Outcome::Applied]);
+    let children = entry(CHILDREN, &m, cx).unwrap();
+    assert_eq!(children.status, ReadingStatus::Read);
+    assert_eq!(children.rating, Rating::new(4.0));
+    let (_, undo) = shown::take().pop().unwrap();
+    cx.update(|window, cx| undo.unwrap().run(window, cx));
+    settle(cx);
+    // The rating is taken back; the book stays, with the reader's rating,
+    // and the end names it as a move Undo couldn't take back.
+    assert!(entry(HAIL_MARY, &m, cx).unwrap().rating != Rating::new(2.0));
+    let kept = entry(CHILDREN, &m, cx).expect("the reader's entry stays");
+    assert_eq!(kept.rating, Rating::new(4.0));
+    let failures = shown::failures();
+    assert!(
+        failures
+            .iter()
+            .any(|(_, message)| message.contains("Children of Dune")),
+        "{failures:?}"
     );
 }
 
