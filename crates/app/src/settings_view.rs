@@ -68,8 +68,12 @@ const PRIVACY: &str = "Assistants can read and change your library, notes and re
 const WITHOUT_ASKING: &str = "Make changes without asking";
 
 /// What skipping the questions means.
-const WITHOUT_ASKING_HELP: &str = "Assistants remove, delete, and start or finish reads without \
-    asking here first. Each change still shows in a notification.";
+const WITHOUT_ASKING_HELP: &str = "Assistants don't ask here first, even to remove or delete \
+    something or make a change you can't undo. Each change still shows in a notification.";
+
+/// [`PRIVACY`] once assistants no longer ask first.
+const PRIVACY_WITHOUT_ASKING: &str = "Assistants can read and change your library, notes and \
+    reviews. What they read goes to their model provider.";
 
 /// Puts `text` on the clipboard and says so.
 fn copy(text: &str, said: &'static str, window: &mut Window, cx: &mut gpui_kit::App) {
@@ -258,12 +262,18 @@ impl SettingsView {
             .on_change(move |checked, _, cx| {
                 preferences.update(cx, |p, cx| p.set_ai_assistants(*checked, cx));
             });
-        let row = setting_row(LABEL, Some(PRIVACY.into()), switch, cx);
+        let unasked = self.preferences.read(cx).ai_changes_without_asking();
+        let privacy = if on && unasked {
+            PRIVACY_WITHOUT_ASKING
+        } else {
+            PRIVACY
+        };
+        let row = setting_row(LABEL, Some(privacy.into()), switch, cx);
         let without_asking = on.then(|| {
             let preferences = self.preferences.clone();
             let switch = Switch::new("ai-without-asking")
                 .small()
-                .checked(self.preferences.read(cx).ai_changes_without_asking())
+                .checked(unasked)
                 .accessibility_label(WITHOUT_ASKING)
                 .on_change(move |checked, _, cx| {
                     preferences.update(cx, |p, cx| p.set_ai_changes_without_asking(*checked, cx));

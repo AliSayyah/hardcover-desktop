@@ -27,8 +27,9 @@ macro_rules! asks {
     ($what:literal $(,)?) => {
         concat!(
             $what,
-            " The reader is asked in Hardcover Desktop's window first; if they decline, \
-             nothing changes and the call fails saying so."
+            " The reader is asked in Hardcover Desktop's window first (unless they turned \
+             that off in its Settings); if they decline, nothing changes and the call fails \
+             saying so."
         )
     };
 }

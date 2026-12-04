@@ -636,8 +636,8 @@ fn an_accepted_removal_removes(cx: &mut TestAppContext) {
     assert_eq!(announced(), "Claude Code removed “Dune” from your library");
 }
 
-/// With "Make changes without asking" on, nothing is asked: the change goes
-/// ahead and is announced, and one with nothing left to change still fails.
+/// With "Make changes without asking" on, nothing is asked: every change
+/// that would ask goes ahead and is announced.
 #[gpui_kit::test]
 fn changes_go_ahead_without_asking_when_the_reader_says_so(cx: &mut TestAppContext) {
     let (ws, cx) = workspace(cx);
@@ -647,27 +647,60 @@ fn changes_go_ahead_without_asking_when_the_reader_says_so(cx: &mut TestAppConte
             .update(cx, |p, cx| p.set_ai_changes_without_asking(true, cx));
     });
     let dune_read = entry(DUNE, &ws, cx).unwrap().reads[0].id.get();
-    let out = answer(
-        "delete_read",
-        json!({ "book_id": DUNE, "read_id": dune_read }),
-        cx,
+    let vibe_book = cx.update(|_, cx| {
+        let vibes = VibesModel::global(cx).unwrap();
+        let vibe = vibes
+            .read(cx)
+            .system_vibe(hardcover_core::VibeKind::Recommendations)
+            .cloned()
+            .unwrap();
+        VibesModel::shown_books(&vibe, cx)[0].get()
+    });
+    let total = match entry(HAIL_MARY, &ws, cx).unwrap().length() {
+        Some(Length::Pages(total)) => total,
+        other => panic!("Hail Mary counts pages: {other:?}"),
+    };
+    for (tool, args) in [
+        (
+            "set_status",
+            json!({ "book_id": PAUSED, "status": "currently_reading" }),
+        ),
+        (
+            "update_progress",
+            json!({ "book_id": HAIL_MARY, "page": total }),
+        ),
+        ("set_owned", json!({ "book_id": DUNE, "owned": false })),
+        ("delete_review", json!({ "book_id": DUNE })),
+        (
+            "delete_read",
+            json!({ "book_id": DUNE, "read_id": dune_read }),
+        ),
+        ("remove_from_library", json!({ "book_id": DUNE })),
+        ("delete_list", json!({ "list_id": BOOK_CLUB })),
+        ("delete_goal", json!({ "goal_id": 901 })),
+        ("never_recommend", json!({ "book_id": vibe_book })),
+    ] {
+        let slot = begin(tool, args, None, cx);
+        cx.run_until_parked();
+        assert!(!dialog_open(cx), "{tool}: nothing was asked");
+        let out = reply(&slot, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
+        assert_ne!(out.structured["changed"], false, "{tool}");
+        assert!(!shown::take().is_empty(), "{tool}: announced");
+    }
+    assert_eq!(
+        entry(PAUSED, &ws, cx).unwrap().status,
+        ReadingStatus::CurrentlyReading
     );
-    assert!(!dialog_open(cx), "nothing was asked");
-    assert!(out.structured["changed"] != false, "{:#}", out.structured);
-    let dune = entry(DUNE, &ws, cx).unwrap();
-    assert!(dune.read(hardcover_core::ReadId::new(dune_read)).is_none());
-    shown::take();
-
-    let slot = start("remove_from_library", json!({ "book_id": DUNE }), None, cx);
-    assert!(!dialog_open(cx), "nothing was asked");
-    let out = reply(&slot, cx).unwrap();
-    assert_eq!(out.structured["removed"], true);
+    assert_eq!(
+        entry(HAIL_MARY, &ws, cx).unwrap().status,
+        ReadingStatus::Read
+    );
     assert!(entry(DUNE, &ws, cx).is_none());
-    assert_eq!(announced(), "Claude Code removed “Dune” from your library");
-
-    let (_, message) = error("delete_review", json!({ "book_id": DUNE }), cx);
-    assert!(!dialog_open(cx), "nothing was asked");
-    assert!(!message.is_empty());
+    assert!(
+        ws.lists
+            .read_with(cx, |m, _| m.list(ListId::new(BOOK_CLUB)).is_none())
+    );
+    assert!(ws.goals.read_with(cx, |m, _| m.goals().is_empty()));
 }
 
 /// A question whose time runs out closes, and says so.
