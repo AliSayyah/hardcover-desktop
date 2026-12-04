@@ -234,7 +234,11 @@ impl PicksView {
                 .child(empty_state(
                     IconName::BookOpen,
                     "This page is gone".into(),
-                    "Hardcover Desktop keeps the last 10 pages an assistant opened.".into(),
+                    format!(
+                        "Hardcover Desktop keeps the last {} pages an assistant opened.",
+                        super::KEPT
+                    )
+                    .into(),
                 ))
                 .into_any_element();
         };
