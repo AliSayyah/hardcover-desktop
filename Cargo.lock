@@ -3169,6 +3169,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "ureq",
  "url",
 ]
@@ -3191,7 +3192,6 @@ dependencies = [
  "tempfile",
  "unicode-bidi",
  "unicode-bidi-mirroring",
- "unicode-normalization",
  "unicode-segmentation",
  "uuid",
  "wayland-client",

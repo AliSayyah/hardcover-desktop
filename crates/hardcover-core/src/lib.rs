@@ -27,6 +27,7 @@ pub mod mcp;
 pub mod prefs;
 pub mod store;
 pub mod tags;
+pub mod text;
 pub mod update;
 
 mod http;
