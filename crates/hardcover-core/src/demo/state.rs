@@ -176,7 +176,7 @@ impl State {
             super::vibes::SystemVibes::Built,
         );
         let follows = super::follows::seed(catalogue, now.with_timezone(&Utc));
-        let journal = super::journal::seed_journal(catalogue, today);
+        let journal = super::journal::seed_journal(catalogue, now);
         Self {
             clock,
             library,

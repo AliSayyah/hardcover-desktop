@@ -1131,6 +1131,18 @@ fn search_notes_finds_words_in_notes_and_reviews(cx: &mut TestAppContext) {
     let started = model.read_with(cx, |m, _| m.reviews().started());
     answer("search_notes", json!({ "query": "magic" }), cx);
     assert_eq!(model.read_with(cx, |m, _| m.reviews().started()), started);
+    // A sync makes them stale; a call during the next one asks again, the
+    // account being verified, rather than answering without asking.
+    model.update(cx, LibraryModel::sync);
+    cx.run_until_parked();
+    model.update(cx, |m, _| {
+        m.set_sync_status_for_tests(crate::library::model::SyncStatus::Syncing);
+    });
+    answer("search_notes", json!({ "query": "magic" }), cx);
+    assert!(model.read_with(cx, |m, _| m.reviews().started()) > started);
+    model.update(cx, |m, _| {
+        m.set_sync_status_for_tests(crate::library::model::SyncStatus::Synced);
+    });
 
     let (kind, _) = error("search_notes", json!({ "query": "!!" }), cx);
     assert_eq!(kind, ErrorKind::InvalidArguments);

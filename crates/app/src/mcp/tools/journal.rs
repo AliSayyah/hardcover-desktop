@@ -37,7 +37,7 @@ use super::{
 };
 use crate::dates::day_in;
 use crate::format::status_label;
-use crate::library::model::{LibraryModel, SyncStatus};
+use crate::library::model::SyncStatus;
 use crate::resource::Demand;
 use crate::text::{indexed_words, search_words};
 
@@ -373,23 +373,13 @@ pub fn search_notes(
                     cx,
                     |cx| {
                         let library = model.read(cx);
-                        let syncing = *library.sync_status() == SyncStatus::Syncing;
-                        let unverified = library.verified_user_id().is_none();
-                        let without_copy = |library: &LibraryModel| {
-                            let reviews = library.reviews();
-                            library
-                                .reviewed_entries()
-                                .into_iter()
-                                .filter(|id| reviews.value(id).is_none())
-                                .collect::<Vec<_>>()
-                        };
-                        // A running sync verifies the account and makes
-                        // every review stale as it ends: the reviews are
-                        // asked for after it, and waited for only when
-                        // some have no copy to answer from.
-                        if syncing {
-                            return (!unverified && without_copy(library).is_empty())
-                                .then_some(Ok(()));
+                        // The first sync verifies the account: until then
+                        // the entries may be another account's, so nothing
+                        // is asked for while it runs.
+                        if library.verified_user_id().is_none()
+                            && *library.sync_status() == SyncStatus::Syncing
+                        {
+                            return None;
                         }
                         if !asked {
                             asked = true;
@@ -402,9 +392,10 @@ pub fn search_notes(
                         // fetched for next time.
                         let library = model.read(cx);
                         let reviews = library.reviews();
-                        let waiting = without_copy(library)
+                        let waiting = library
+                            .reviewed_entries()
                             .iter()
-                            .any(|id| reviews.is_loading(id));
+                            .any(|id| reviews.value(id).is_none() && reviews.is_loading(id));
                         (!waiting).then_some(Ok(()))
                     },
                     &slow("your reviews"),

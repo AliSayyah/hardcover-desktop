@@ -1,8 +1,9 @@
 //! The demo reader's reading journal: progress over the last two weeks on
 //! the books being read, the reads started and finished that the library
 //! records, a few ratings, a note, a quote, the shelf moves and the lists a
-//! book joined. Every row is a number of days from today, at midday UTC
-//! (so it falls on the same local day east and west of UTC), numbered in
+//! book joined. Every row is a number of days from today, at midday in the
+//! clock's time zone (so it falls on that local day wherever the demo
+//! runs, even 13 hours east of UTC), numbered in
 //! the order it happened, as Hardcover's rows are. The text of the note and
 //! the quote is invented. The journal is seeded once: the demo's writes
 //! don't add to it.
@@ -12,7 +13,7 @@
 //! with `action_at` in `[$since, $until)`, for `$book` and `$events` when
 //! the document asks, newest first, at most `$limit`.
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveTime, Utc};
 use serde_json::{Value, json};
 
 use super::Catalogue;
@@ -33,7 +34,7 @@ pub(super) struct Row {
 const FIRST_ROW_ID: i64 = 70_000;
 
 /// What happened, before ids and times: a day from today and the minutes
-/// past midday UTC, so rows on one day keep their order.
+/// past local midday, so rows on one day keep their order.
 struct Seed {
     day: i64,
     minute: i64,
@@ -309,9 +310,12 @@ fn seeds(catalogue: &Catalogue) -> Vec<Seed> {
     all
 }
 
-/// The journal as of `today`, with one row of another reader's among it.
-pub(super) fn seed_journal(catalogue: &Catalogue, today: NaiveDate) -> Vec<Row> {
+/// The journal as of `now` (its day and time zone), with one row of
+/// another reader's among it.
+pub(super) fn seed_journal(catalogue: &Catalogue, now: DateTime<FixedOffset>) -> Vec<Row> {
     let noon = NaiveTime::from_hms_opt(12, 0, 0).expect("a time");
+    let today = now.date_naive();
+    let zone = *now.offset();
     let mut seeds = seeds(catalogue);
     seeds.sort_by_key(|s| (s.day, s.minute));
     let mut rows: Vec<Row> = seeds
@@ -319,7 +323,7 @@ pub(super) fn seed_journal(catalogue: &Catalogue, today: NaiveDate) -> Vec<Row> 
         .map(|s| Row {
             id: 0,
             user: catalogue.user.id,
-            at: (today + Duration::days(s.day)).and_time(noon).and_utc()
+            at: ((today + Duration::days(s.day)).and_time(noon) - zone).and_utc()
                 + Duration::minutes(s.minute),
             event: s.event,
             book: s.book,

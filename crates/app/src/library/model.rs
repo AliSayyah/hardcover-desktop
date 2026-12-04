@@ -262,6 +262,13 @@ impl LibraryModel {
         self.revision
     }
 
+    /// Holds the model as if a sync were running, for the tests: a sync in
+    /// the tests lands before anything asked meanwhile looks at it.
+    #[cfg(test)]
+    pub fn set_sync_status_for_tests(&mut self, status: SyncStatus) {
+        self.sync = status;
+    }
+
     pub fn sync_status(&self) -> &SyncStatus {
         &self.sync
     }
