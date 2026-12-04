@@ -1068,18 +1068,31 @@ async fn goal_of(
 }
 
 /// A new goal's dates, as the new-goal form's: a calendar year, this one
-/// unless one date is given, then that date's year.
+/// unless one date is given, then that date's year. An end on Jan 1 alone
+/// ends the year before it, as Hardcover dates its year goals (Jan 1 to
+/// Jan 1). Refused, with the message for the assistant, when the end isn't
+/// after the start.
 fn goal_dates(
     start: Option<hardcover_core::Date>,
     end: Option<hardcover_core::Date>,
     today: hardcover_core::Date,
-) -> (Option<hardcover_core::Date>, Option<hardcover_core::Date>) {
+) -> Result<(hardcover_core::Date, hardcover_core::Date), String> {
     use chrono::Datelike as _;
-    let year = |date: Option<hardcover_core::Date>| date.unwrap_or(today).year();
-    (
-        start.or_else(|| hardcover_core::Date::from_ymd_opt(year(end), 1, 1)),
-        end.or_else(|| hardcover_core::Date::from_ymd_opt(year(start), 12, 31)),
-    )
+    let jan_1 = |year| hardcover_core::Date::from_ymd_opt(year, 1, 1);
+    let start = match (start, end) {
+        (Some(start), _) => Some(start),
+        (None, Some(end)) if end.ordinal() == 1 => jan_1(end.year() - 1),
+        (None, end) => jan_1(end.unwrap_or(today).year()),
+    };
+    let end =
+        end.or_else(|| hardcover_core::Date::from_ymd_opt(start.unwrap_or(today).year(), 12, 31));
+    let (Some(start), Some(end)) = (start, end) else {
+        return Err("Give `start` and `end`.".into());
+    };
+    if end <= start {
+        return Err("`end` must be after `start`.".into());
+    }
+    Ok((start, end))
 }
 
 pub fn create_goal(
@@ -1090,12 +1103,10 @@ pub fn create_goal(
     let (args, _) = started!(start("create_goal", || NewGoalArgs::parse(&args), cx));
     let goals = started!(goals_model(cx));
     let who = assistant_name(&context.client);
-    let (Some(start), Some(end)) = goal_dates(args.start, args.end, today()) else {
-        return ready(Err(invalid("Give `start` and `end`.".into())));
+    let (start, end) = match goal_dates(args.start, args.end, today()) {
+        Ok(dates) => dates,
+        Err(message) => return ready(Err(invalid(message))),
     };
-    if end < start {
-        return ready(Err(invalid("`end` can't be before `start`.".into())));
-    }
     let description = goal_description(&args.metric, args.target, start, end);
     let goal = NewGoal {
         description: description.clone(),
@@ -1371,17 +1382,46 @@ mod tests {
         let today = day(2026, 12, 4);
         assert_eq!(
             goal_dates(None, None, today),
-            (Some(day(2026, 1, 1)), Some(day(2026, 12, 31)))
+            Ok((day(2026, 1, 1), day(2026, 12, 31)))
         );
         assert_eq!(
             goal_dates(Some(day(2027, 3, 1)), None, today),
-            (Some(day(2027, 3, 1)), Some(day(2027, 12, 31)))
+            Ok((day(2027, 3, 1), day(2027, 12, 31)))
         );
         assert_eq!(
             goal_dates(None, Some(day(2025, 6, 30)), today),
-            (Some(day(2025, 1, 1)), Some(day(2025, 6, 30)))
+            Ok((day(2025, 1, 1), day(2025, 6, 30)))
         );
-        let both = (Some(day(2027, 2, 1)), Some(day(2027, 5, 1)));
-        assert_eq!(goal_dates(both.0, both.1, today), both);
+        let both = (day(2027, 2, 1), day(2027, 5, 1));
+        assert_eq!(goal_dates(Some(both.0), Some(both.1), today), Ok(both));
+    }
+
+    /// Hardcover dates its year goals Jan 1 to Jan 1: an end on Jan 1 alone
+    /// ends the year before, not a one-day goal.
+    #[test]
+    fn an_end_on_jan_1_alone_ends_the_year_before() {
+        let today = day(2026, 12, 4);
+        assert_eq!(
+            goal_dates(None, Some(day(2027, 1, 1)), today),
+            Ok((day(2026, 1, 1), day(2027, 1, 1)))
+        );
+        assert_eq!(
+            goal_dates(None, Some(day(2026, 12, 31)), today),
+            Ok((day(2026, 1, 1), day(2026, 12, 31)))
+        );
+    }
+
+    #[test]
+    fn a_goal_must_end_after_it_starts() {
+        let today = day(2026, 12, 4);
+        let refused = Err("`end` must be after `start`.".to_owned());
+        let same = day(2027, 3, 1);
+        assert_eq!(goal_dates(Some(same), Some(same), today), refused);
+        assert_eq!(
+            goal_dates(Some(same), Some(day(2027, 2, 1)), today),
+            refused
+        );
+        // A start on Dec 31 alone would end the same day.
+        assert_eq!(goal_dates(Some(day(2027, 12, 31)), None, today), refused);
     }
 }

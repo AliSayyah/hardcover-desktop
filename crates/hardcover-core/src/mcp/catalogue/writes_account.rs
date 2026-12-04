@@ -198,9 +198,10 @@ fn target(args: &Map<String, Value>) -> Result<u32, String> {
 pub struct NewGoalArgs {
     pub metric: GoalMetric,
     pub target: u32,
-    /// `None`: Jan 1 of this year.
+    /// `None`: Jan 1 of `end`'s year (of the year before, for an end on
+    /// Jan 1), else of this year.
     pub start: Option<Date>,
-    /// `None`: Dec 31 of this year.
+    /// `None`: Dec 31 of `start`'s year, else of this year.
     pub end: Option<Date>,
 }
 
@@ -227,9 +228,9 @@ impl NewGoalArgs {
         };
         let (start, end) = (day("start")?, day("end")?);
         if let (Some(start), Some(end)) = (start, end)
-            && end < start
+            && end <= start
         {
-            return Err("`end` can't be before `start`.".into());
+            return Err("`end` must be after `start`.".into());
         }
         Ok(Self {
             metric,
@@ -524,7 +525,9 @@ pub(super) fn tools() -> Vec<Tool> {
             title: "Create a reading goal",
             description: "Creates a reading goal: `target` books (or pages, or hours, by \
                 `metric`) between `start` and `end`, which default to this calendar year, or \
-                to the calendar year of the one given. Hardcover counts progress itself as the reader reads.",
+                to the calendar year of the one given (an `end` on Jan 1 alone ends the year \
+                before it, as Hardcover dates its year goals Jan 1 to Jan 1). `end` must be after \
+                `start`. Hardcover counts progress itself as the reader reads.",
             input_schema: input(
                 json!({
                     "metric": json!({ "type": "string", "enum": METRIC_NAMES, "default": "books" }),
