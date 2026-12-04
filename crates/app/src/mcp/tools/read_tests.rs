@@ -187,6 +187,39 @@ fn reading_digest_is_homes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn reading_digest_lists_as_many_want_to_read_books_as_asked(cx: &mut TestAppContext) {
+    workspace(cx);
+    let all = answer("reading_digest", json!({ "want_to_read_limit": 100 }), cx);
+    let every = ids(array(&all.structured, "want_to_read"), "book_id");
+    let count = all.structured["want_to_read_count"].as_u64().unwrap();
+    assert!(every.len() > catalogue::WANT_TO_READ_SHOWN, "{every:?}");
+    assert!(count as usize >= every.len());
+
+    let default = answer("reading_digest", json!({}), cx);
+    let shown = ids(array(&default.structured, "want_to_read"), "book_id");
+    assert_eq!(shown, every[..catalogue::WANT_TO_READ_SHOWN]);
+    assert_eq!(
+        default.structured["want_to_read_count"], count,
+        "the whole shelf"
+    );
+
+    let two = answer("reading_digest", json!({ "want_to_read_limit": "2" }), cx);
+    assert_eq!(
+        ids(array(&two.structured, "want_to_read"), "book_id"),
+        every[..2]
+    );
+    let section = two.text.split("Newest on Want to read").nth(1).unwrap();
+    assert_eq!(section.lines().count(), 1 + 2, "{}", two.text);
+
+    let none = answer("reading_digest", json!({ "want_to_read_limit": 0 }), cx);
+    assert!(array(&none.structured, "want_to_read").is_empty());
+    assert!(!none.text.contains("Newest on Want to read"));
+
+    let refused = call("reading_digest", json!({ "want_to_read_limit": -1 }), cx);
+    assert!(refused.unwrap_err().message.contains("negative"));
+}
+
+#[gpui_kit::test]
 fn goals_say_how_they_stand(cx: &mut TestAppContext) {
     workspace(cx);
     let goals = answer("goals", json!({}), cx);

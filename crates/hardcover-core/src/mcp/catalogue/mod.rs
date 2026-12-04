@@ -50,7 +50,10 @@ pub use library::{
 pub use lists::{LIST_BOOKS_PAGE, ListBooksQuery};
 pub use matching::{MATCH_BOOKS_MAX, MatchQuery};
 pub use pages::{BookPageQuery, EDITIONS_PAGE, REVIEWS_PAGE, author_id, series_id};
-pub use reading::{StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort};
+pub use reading::{
+    StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort, WANT_TO_READ_MAX, WANT_TO_READ_SHOWN,
+    want_to_read_limit,
+};
 pub use writes_account::{
     GoalTargetArgs, ListBookArgs, ListEditArgs, NeverRecommendArgs, NewGoalArgs, NewListArgs,
     OwnedArgs, goal_only, list_only, metric_name, privacy_name, series_only, vibe_name,
