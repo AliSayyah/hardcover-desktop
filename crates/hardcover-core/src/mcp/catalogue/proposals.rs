@@ -42,8 +42,9 @@ const REASON_MAX: usize = 200;
 /// What one change does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangeKind {
-    /// Puts the book in the library with `status` (or moves it there, if it
-    /// is in the library already), on `edition` when given. `date` dates the
+    /// Puts the book in the library with `status`, on `edition` when given;
+    /// a book already in the library stays as it is (moving it is
+    /// `SetStatus`). `date` dates the
     /// read Currently reading starts or Read finishes (else today).
     AddToLibrary {
         status: ReadingStatus,
@@ -489,8 +490,9 @@ pub(super) fn tools() -> Vec<Tool> {
                 `proposal_id` while the reader reviews; follow it with proposal_status. Each \
                 change is an object with `change`, an optional one-line `reason` the reader sees, \
                 and the arguments of the write tool it mirrors: add_to_library (book_id, status: \
-                default want_to_read, optional edition_id; on a book already in the library it \
-                moves it to that status), set_status (book_id, status), set_rating, \
+                default want_to_read, optional edition_id; a book already in the library, \
+                ignored included, stays as it is), set_status (book_id, status: moves a book \
+                already in the library, or adds it), set_rating, \
                 set_read_dates, add_past_read, update_progress, add_to_list, remove_from_list, \
                 set_owned, follow_series (series_id). add_to_library and set_status take an \
                 optional `date` for the read that currently_reading starts or read finishes, so \

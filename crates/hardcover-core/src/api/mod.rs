@@ -948,7 +948,25 @@ impl Client {
         status: ReadingStatus,
         privacy: Privacy,
     ) -> Result<LibraryEntry> {
-        let mut object = status_fields(status, self.today());
+        self.add_to_library_with_privacy_on(book, status, privacy, None)
+    }
+
+    /// [`Client::add_to_library_with_privacy`], the read it starts or
+    /// finishes dated `day` (today when `None`), as
+    /// [`Client::add_to_library_on`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the library write fails or the updated entry cannot be
+    /// retrieved.
+    pub fn add_to_library_with_privacy_on(
+        &self,
+        book: BookId,
+        status: ReadingStatus,
+        privacy: Privacy,
+        day: Option<Date>,
+    ) -> Result<LibraryEntry> {
+        let mut object = status_fields(status, day.unwrap_or_else(|| self.today()));
         object.insert("book_id".into(), json!(book.get()));
         object.insert("privacy_setting_id".into(), json!(privacy.id()));
         self.insert_user_book(&Value::Object(object))

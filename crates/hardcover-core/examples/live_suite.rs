@@ -962,6 +962,30 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                 checked
             })
     });
+    // The same through the add a proposal's import makes of a book not in
+    // the library: `insert_user_book` with a past `user_date`.
+    s.record(S, "an add as read dated in the past", {
+        let day = Date::from_ymd_opt(2021, 3, 3).expect("a date");
+        c.add_to_library_with_privacy_on(
+            HAIL_MARY,
+            ReadingStatus::Read,
+            Privacy::Private,
+            Some(day),
+        )
+        .map_err(Fail::from)
+        .and_then(|e| {
+            let id = e.user_book_id;
+            let checked = settle(|| {
+                let e = c.library_entry(id)?.ok_or("the entry")?;
+                Ok(match e.reads.as_slice() {
+                    [r] if r.finished_at == Some(day) && e.status == ReadingStatus::Read => Ok(()),
+                    reads => Err(format!("Read, one read finished {day}: {reads:?}")),
+                })
+            });
+            c.remove_from_library(id)?;
+            checked
+        })
+    });
 }
 
 fn lists(c: &Client, s: &mut Suite) {
