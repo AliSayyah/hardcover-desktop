@@ -1525,10 +1525,15 @@ assistants ("Show activity", which closes Settings).
 
 Settings → AI assistants lists, under "Make changes without asking", each
 assistant that has used the library (and any given a mode before), as
-setting rows: the name, a caption saying what its mode lets it do (or that
-it follows the switch), and a select on the trailing edge: "Read only",
-"Ask first", "Without asking". Then the "Activity" row with "Show
-activity".
+setting rows: the name, a caption saying what its mode lets it do, and a
+select on the trailing edge: "As set above" (no mode of its own: the
+caption says "Follows the switch above." and what the switch lets it do;
+the select is too narrow to say it), "Read only", "Ask first", "Without
+asking". A row stays while Settings is open, even once its assistant has
+no mode and no calls. Then the "Activity" row with "Show activity".
+
+Settings' body scrolls itself inside the dialog and keeps keyboard focus
+in view; its scrollbar sits at the dialog's edge.
 
 ### Screens not in the mockup
 

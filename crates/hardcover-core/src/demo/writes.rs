@@ -11,10 +11,11 @@
 //! description clears it; `delete_goal` answers with `id: null`.
 //!
 //! Adding a book already in the library answers with its entry, its status
-//! overwritten, as Hardcover does (verified live).
+//! overwritten, as Hardcover does (verified live: no error, no second row).
 //!
-//! Assumed where it is unverified: moving to Read with no open read adds a read finished
-//! today; a new read without an edition takes the entry's; a goal counts
+//! Assumed where it is unverified: that overwrite starts or finishes a read
+//! as a status change does; moving to Read with no open read adds a read
+//! finished today; a new read without an edition takes the entry's; a goal counts
 //! the reads finished within its dates, both included; a book put on a
 //! ranked list at a `position` takes it, and no other row moves; a book
 //! left out of a vibe ("Never recommend…") goes from its books at once,
