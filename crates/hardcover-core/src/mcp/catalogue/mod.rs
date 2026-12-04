@@ -29,7 +29,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value, json};
 
-pub use app::OpenTarget;
+pub use app::{
+    OpenTarget, Pick, SHOW_BOOKS_INTRO_MAX, SHOW_BOOKS_MAX, SHOW_BOOKS_REASON_MAX,
+    SHOW_BOOKS_TITLE_MAX, ShowBooksArgs,
+};
 pub use catalog::{CHARACTERS_SHOWN, SearchKind, SearchQuery, book_id};
 pub use discover::{
     RECOMMENDATIONS_SHOWN, TAG_BOOKS_PAGE, TRENDING_LIMIT, TagName, TagQuery, TrendingQuery,
