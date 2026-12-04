@@ -49,20 +49,26 @@ impl Phrase {
 /// isolate (the marks and the zero-width non-joiner stay), as
 /// `show_books` takes an assistant's text.
 pub fn one_line(text: &str) -> String {
-    let line: String = text
-        .chars()
-        .filter(|c| !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let line = plain_line(text);
     if line.chars().count() > QUOTED_MAX {
         let cut: String = line.chars().take(QUOTED_MAX - 1).collect();
         format!("{}…", cut.trim_end())
     } else {
         line
     }
+}
+
+/// [`one_line`] without the cut: a write's notification text, which names
+/// a title or list as the catalogue or the assistant wrote it, as a row's
+/// one line (the row cuts it at its edge).
+pub fn plain_line(text: &str) -> String {
+    text.chars()
+        .filter(|c| !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// “text”, one line.
@@ -481,6 +487,10 @@ mod tests {
         assert!(searched.done.chars().count() < 100, "{}", searched.done);
         assert!(searched.done.ends_with("…”"));
         assert_eq!(one_line("a\u{202e}b\nc"), "ab c");
+        let long = format!("created the list “{}\n\u{2067}x”", "w".repeat(80));
+        let line = plain_line(&long);
+        assert!(!line.contains('\n') && !line.contains('\u{2067}'), "{line}");
+        assert!(line.ends_with("x”"), "a notification's text isn't cut");
     }
 
     #[test]

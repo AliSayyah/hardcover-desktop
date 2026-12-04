@@ -34,7 +34,7 @@ use super::tools::announce::{UndoHandle, assistant_key, assistant_name, key_of};
 use crate::library::model::{AccountChanged, LibraryModel};
 use crate::resource::Catalog;
 use crate::session::SessionScope;
-use summary::{capitalised, phrase, touched_private};
+use summary::{capitalised, phrase, plain_line, touched_private};
 
 /// The companions' kind the rows are kept under.
 pub const KIND: &str = "assistant_activity";
@@ -395,7 +395,7 @@ impl CallRecord {
             Err(e) => match e.kind {
                 ErrorKind::Declined => Outcome::Declined,
                 ErrorKind::Timeout => Outcome::TimedOut,
-                _ => Outcome::Failed(e.message.clone()),
+                _ => Outcome::Failed(plain_line(&e.message)),
             },
         };
         let output = reply.as_ref().ok().map(|o| &o.structured);
@@ -429,7 +429,7 @@ impl CallRecord {
             let phrase = phrase(&r.tool, &r.arguments, output, title.as_deref());
             let summary = match (&outcome, &r.said) {
                 // The notification says exactly what changed.
-                (_, Some(said)) => capitalised(said),
+                (_, Some(said)) => capitalised(&plain_line(said)),
                 (Outcome::Done, None) => phrase.done,
                 _ => phrase.asked_text(),
             };
@@ -472,7 +472,14 @@ impl CallRecord {
         if model.read(cx).has_ended(row) {
             let book = record.borrow().book.clone();
             model.update(cx, |m, cx| {
-                m.amend(row, capitalised(said), Outcome::Done, book, undo, cx);
+                m.amend(
+                    row,
+                    capitalised(&plain_line(said)),
+                    Outcome::Done,
+                    book,
+                    undo,
+                    cx,
+                );
             });
         }
     }
@@ -496,7 +503,7 @@ impl CallRecord {
                 m.amend(
                     row,
                     summary,
-                    Outcome::Failed(message.to_owned()),
+                    Outcome::Failed(plain_line(message)),
                     None,
                     None,
                     cx,

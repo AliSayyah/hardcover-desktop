@@ -178,7 +178,7 @@ pub fn outcome_words(outcome: &Outcome) -> Option<(String, bool)> {
 /// A failure's reason on one line; the caption cuts it at the row's edge,
 /// and the row's accessible name has it whole.
 fn one_line_long(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    super::summary::plain_line(text)
 }
 
 /// "2:32 PM".
