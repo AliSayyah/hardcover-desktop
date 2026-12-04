@@ -537,7 +537,9 @@ pub(super) fn tools() -> Vec<Tool> {
             description: "Where a proposal from propose_changes stands: awaiting_review, \
                 applying, done, discarded (the reader turned it down) or expired (nobody \
                 reviewed it in 24 hours), with counts and each change's outcome (pending, \
-                applied, failed with its error, skipped by the reader, or already so). \
+                applied, failed with its error, skipped by the reader, or already so). `approved` \
+                counts the changes checked on the review page: every one until the reader \
+                unticks some, and nothing is applied before they press Apply. \
                 `wait_seconds` (up to 50) waits until the state or the progress moves, so poll \
                 with it rather than quickly. Proposals last until the app quits or the reader \
                 signs out. Lists 100 changes at a time: pass `next_cursor` for the next.",

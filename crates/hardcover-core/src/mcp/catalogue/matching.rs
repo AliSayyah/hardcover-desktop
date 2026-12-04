@@ -131,8 +131,9 @@ pub(super) fn tools() -> Vec<Tool> {
             have of `title`, `author`, `isbn` (10 or 13), `goodreads_id`, `storygraph_id` and \
             `openlibrary_id`, and your own `key` to tell them apart. ISBNs and outside ids are \
             looked up in a few requests and are `exact`; the rest are searched by title and \
-            author, `high` to `low`, or `none`. Each result says whether the book is in the \
-            reader's library. Use `high` and `exact` matches; show `medium` and `low` ones to \
+            author, `high` to `low`, or `none`. A result with `in_library` is a book on one of \
+            the reader's shelves (its status and entry); one without it isn't in their library, \
+            unless `library_unknown` says the library hasn't loaded. Use `high` and `exact` matches; show `medium` and `low` ones to \
             the reader, with their `alternatives`, rather than act on them. Searches are \
             limited per call: when `remaining` is above 0, call again with the same `items` \
             and `cursor` set to `next_cursor` for the items `not_tried`; but when `search_stopped` \
@@ -211,10 +212,12 @@ pub(super) fn tools() -> Vec<Tool> {
                             "enum": ["isbn", "goodreads", "storygraph", "openlibrary", "search"],
                         }),
                         "alternatives": array(candidate()),
-                        "in_library": object(
-                            json!({ "status": status(), "entry_id": integer() }),
-                            &["status", "entry_id"],
-                        ),
+                        "in_library": json!({
+                            "type": "object",
+                            "description": "The reader's entry when the book is in their library; left out when it isn't.",
+                            "properties": { "status": status(), "entry_id": integer() },
+                            "required": ["status", "entry_id"],
+                        }),
                         "search_failed": boolean(),
                     }),
                     &["index", "confidence"],
