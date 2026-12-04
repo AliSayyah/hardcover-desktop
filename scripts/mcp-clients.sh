@@ -163,8 +163,8 @@ for client in "${wanted[@]}"; do
             hint=", the model at capacity: try MCP_CLIENTS_CODEX_MODEL"
         fi
         rows+=("$client|$version|fail|timed out after ${timeout_secs}s$hint")
-    elif grep -qiE 'not logged in|log ?in|authentication|api key|unauthori[sz]ed' "$tmp/$client.txt"; then
-        rows+=("$client|$version|skip|not signed in to a model: $(grep -iE -m1 'not logged in|log ?in|authentication|api key|unauthori[sz]ed' "$tmp/$client.txt" | cut -c1-80)")
+    elif grep -qiE 'not logged in|log in to|login required|authentication|api key|unauthori[sz]ed' "$tmp/$client.txt"; then
+        rows+=("$client|$version|skip|not signed in to a model: $(grep -iE -m1 'not logged in|log in to|login required|authentication|api key|unauthori[sz]ed' "$tmp/$client.txt" | cut -c1-80)")
     else
         failed=1
         rows+=("$client|$version|fail|exit $status, $took: $(tail -3 "$tmp/$client.txt" | tr '\n' ' ' | cut -c1-120)")
