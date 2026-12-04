@@ -1815,15 +1815,24 @@ impl Client {
         struct Data {
             update_list: Option<ListPayload>,
         }
-        let list = self
-            .list_by_id(id.get())?
+        let raw = self
+            .raw_list_by_id(id.get())?
             .ok_or_else(|| Error::Api(format!("list {id} not found")))?;
+        // An unedited name goes back as Hardcover has it, not as the app
+        // shows it (`wire::tidy_name`), so saving changes nothing else.
+        let stored_name = raw.name.clone().filter(|n| !n.trim().is_empty());
+        let list = raw.into_list();
         if list.is_owned() {
             return Err(Error::InvalidInput(
                 "the Owned list can't be changed".into(),
             ));
         }
-        let name = list_name(edit.name.as_deref().unwrap_or(&list.name))?;
+        let name = list_name(
+            edit.name
+                .as_deref()
+                .or(stored_name.as_deref())
+                .unwrap_or(&list.name),
+        )?;
         let description = edit
             .description
             .as_deref()
@@ -2003,6 +2012,12 @@ impl Client {
     }
 
     fn list_by_id(&self, id: i64) -> Result<Option<UserList>> {
+        Ok(self.raw_list_by_id(id)?.map(RawList::into_list))
+    }
+
+    /// List `id` as Hardcover sends it, for a write that sends some of it
+    /// back as it was.
+    fn raw_list_by_id(&self, id: i64) -> Result<Option<RawList>> {
         #[derive(Deserialize)]
         struct Data {
             lists_by_pk: Option<RawList>,
@@ -2013,7 +2028,7 @@ impl Client {
             json!({ "id": id }),
             QUERY_TIMEOUT,
         )?;
-        Ok(data.lists_by_pk.map(RawList::into_list))
+        Ok(data.lists_by_pk)
     }
 
     // ----- other readers' reviews -----
@@ -2130,6 +2145,12 @@ impl Client {
     ///
     /// Returns an error if the request fails or its response cannot be decoded.
     pub fn vibe(&self, id: VibeId) -> Result<Option<Vibe>> {
+        Ok(self.raw_vibe(id)?.map(RawVibe::into_vibe))
+    }
+
+    /// Vibe `id` as Hardcover sends it, for a write that sends some of it
+    /// back as it was.
+    fn raw_vibe(&self, id: VibeId) -> Result<Option<RawVibe>> {
         #[derive(Deserialize)]
         struct Data {
             vibes_by_pk: Option<RawVibe>,
@@ -2140,7 +2161,7 @@ impl Client {
             json!({ "id": id.get() }),
             QUERY_TIMEOUT,
         )?;
-        Ok(data.vibes_by_pk.map(RawVibe::into_vibe))
+        Ok(data.vibes_by_pk)
     }
 
     /// Makes the user's system vibes if they have none, and returns their
@@ -2290,11 +2311,15 @@ impl Client {
         struct Data {
             update_vibe: Option<VibePayload>,
         }
-        let vibe = self
-            .vibe(id)?
+        let raw = self
+            .raw_vibe(id)?
             .ok_or_else(|| Error::Api(format!("vibe {id} not found")))?;
+        // The title goes back as Hardcover has it, not as the app shows it
+        // (`wire::tidy_name`).
+        let stored_title = raw.title.clone().filter(|t| !t.trim().is_empty());
+        let vibe = raw.into_vibe();
         let mut object = json!({
-            "title": vibe.title,
+            "title": stored_title.as_deref().unwrap_or(&vibe.title),
             "description": vibe.description,
             "vibe_exclusions_attributes": [
                 { "excluded_type": "Book", "excluded_id": book.get() }

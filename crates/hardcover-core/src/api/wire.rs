@@ -72,6 +72,31 @@ fn non_empty(s: Option<String>) -> Option<String> {
     s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
+/// A name or title from the catalogue (a book's title and subtitle, an
+/// author, series, list, vibe or reviewer's name) as the app shows it:
+/// trimmed, each run of whitespace one space. Hardcover has some with
+/// several spaces in a row ("Brian     Potter"). `None` when blank.
+pub(crate) fn tidy_name(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    for word in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// [`tidy_name`] of an optional field.
+fn name(s: Option<String>) -> Option<String> {
+    s.as_deref().and_then(tidy_name)
+}
+
+/// [`tidy_name`] of a JSON string.
+fn name_value(v: &Value) -> Option<String> {
+    v.as_str().and_then(tidy_name)
+}
+
 /// A description or bio, as plain text: Hardcover sends some as HTML.
 fn catalogue_text(s: Option<String>) -> Option<String> {
     non_empty(s.map(|s| super::markup::plain_text(&s)))
@@ -117,7 +142,7 @@ pub(crate) fn authors_from_contributors(v: &Value) -> Vec<String> {
             let name = c
                 .get("author")
                 .and_then(|a| a.get("name"))
-                .and_then(as_string)?;
+                .and_then(name_value)?;
             Some((c.get("contribution").and_then(as_string), name))
         })
         .collect();
@@ -144,7 +169,7 @@ pub(crate) fn contributors_from_cached(v: &Value) -> Vec<Contributor> {
     let mut out: Vec<Contributor> = Vec::new();
     for c in list {
         let author = c.get("author");
-        let Some(name) = author.and_then(|a| a.get("name")).and_then(as_string) else {
+        let Some(name) = author.and_then(|a| a.get("name")).and_then(name_value) else {
             continue;
         };
         let mut contributor = Contributor::new(name);
@@ -218,7 +243,7 @@ fn alternative_titles(v: &Value, own: &str) -> Vec<String> {
     let mut titles: Vec<String> = Vec::new();
     for title in list
         .iter()
-        .filter_map(|t| as_string(t).or_else(|| t.get("title").and_then(as_string)))
+        .filter_map(|t| name_value(t).or_else(|| t.get("title").and_then(name_value)))
     {
         let repeat = title.eq_ignore_ascii_case(own)
             || titles.iter().any(|t| t.eq_ignore_ascii_case(&title));
@@ -256,9 +281,10 @@ fn dedup(items: Vec<String>) -> Vec<String> {
     out
 }
 
-fn string_list(v: Option<&Value>) -> Vec<String> {
+/// A list of names, each through [`tidy_name`].
+fn name_list(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array)
-        .map_or_default(|a| a.iter().filter_map(as_string).collect())
+        .map_or_default(|a| a.iter().filter_map(name_value).collect())
 }
 
 /// `(name, votes)` per tag of one category of `cached_tags`, which is
@@ -304,9 +330,9 @@ impl RawBook {
     pub fn into_summary(self) -> BookSummary {
         let mut b = BookSummary::new(
             BookId::new(self.id),
-            non_empty(self.title).unwrap_or_else(|| "Untitled".to_owned()),
+            name(self.title).unwrap_or_else(|| "Untitled".to_owned()),
         );
-        b.subtitle = non_empty(self.subtitle);
+        b.subtitle = name(self.subtitle);
         b.authors = authors_from_contributors(&self.cached_contributors);
         b.cover = cover_from_value(&self.cached_image);
         b.pages = opt_u32(self.pages).filter(|p| *p > 0);
@@ -527,7 +553,7 @@ fn series_refs(rows: Vec<RawBookSeries>) -> Vec<SeriesRef> {
     let mut refs: Vec<SeriesRef> = Vec::new();
     for bs in rows {
         let Some(series) = bs.series else { continue };
-        let Some(name) = non_empty(series.name) else {
+        let Some(name) = name(series.name) else {
             continue;
         };
         if refs.iter().any(|s| s.name == name) {
@@ -585,7 +611,7 @@ impl RawSeriesPage {
     pub fn into_details(self) -> SeriesDetails {
         let mut d = SeriesDetails::new(
             SeriesId::new(self.id),
-            non_empty(self.name).unwrap_or_else(|| "Untitled series".to_owned()),
+            name(self.name).unwrap_or_else(|| "Untitled series".to_owned()),
         );
         d.slug = non_empty(self.slug);
         d.description = catalogue_text(self.description);
@@ -593,7 +619,7 @@ impl RawSeriesPage {
         d.is_completed = self.is_completed;
         d.author = self
             .author
-            .and_then(|a| Some(AuthorRef::new(AuthorId::new(a.id), non_empty(a.name)?)));
+            .and_then(|a| Some(AuthorRef::new(AuthorId::new(a.id), name(a.name)?)));
         let entries = self.book_series.into_iter().filter_map(|e| {
             let book = e.book?;
             if e.compilation || book.is_partial_book == Some(true) {
@@ -703,7 +729,7 @@ impl RawAuthorPage {
         let year = |y: Option<i64>| y.and_then(|y| i32::try_from(y).ok()).filter(|y| *y != 0);
         let mut d = AuthorDetails::new(
             AuthorId::new(self.id),
-            non_empty(self.name).unwrap_or_else(|| "Unknown author".to_owned()),
+            name(self.name).unwrap_or_else(|| "Unknown author".to_owned()),
         );
         d.slug = non_empty(self.slug);
         d.bio = catalogue_text(self.bio);
@@ -781,7 +807,7 @@ fn author_series(
                 t.readers += readers;
                 continue;
             }
-            let Some(name) = non_empty(s.name) else {
+            let Some(name) = name(s.name) else {
                 continue;
             };
             let mut series = AuthorSeries::new(SeriesId::new(id), name, book.book.clone());
@@ -839,7 +865,7 @@ pub(crate) struct RawLanguage {
 impl RawEdition {
     pub(crate) fn into_summary(self) -> EditionSummary {
         let mut e = EditionSummary::new(EditionId::new(self.id));
-        e.title = non_empty(self.title);
+        e.title = name(self.title);
         e.pages = opt_u32(self.pages).filter(|p| *p > 0);
         e.audio_seconds = opt_u32(self.audio_seconds).filter(|s| *s > 0);
         e.cover = cover_from_value(&self.cached_image);
@@ -848,7 +874,7 @@ impl RawEdition {
         e.reading_format_id = self.reading_format_id;
         e.release_date = self.release_date.as_deref().and_then(parse_date);
         e.isbn_13 = non_empty(self.isbn_13);
-        e.publisher = self.publisher.and_then(|p| non_empty(p.name));
+        e.publisher = self.publisher.and_then(|p| name(p.name));
         e.language = self.language.and_then(|l| non_empty(l.language));
         e
     }
@@ -983,7 +1009,7 @@ pub(crate) struct RawUser {
 impl RawUser {
     pub fn into_user(self) -> User {
         let mut u = User::new(UserId::new(self.id), self.username.unwrap_or_default());
-        u.name = non_empty(self.name);
+        u.name = name(self.name);
         u.avatar = cover_from_value(&self.image);
         u
     }
@@ -1035,10 +1061,10 @@ pub(crate) fn search_page(raw: &RawSearch, page: u32, per_page: u32) -> SearchPa
 
 fn book_from_search_document(doc: &Value) -> Option<BookSummary> {
     let id = doc.get("id").and_then(as_i64)?;
-    let title = doc.get("title").and_then(as_string)?;
+    let title = doc.get("title").and_then(name_value)?;
     let mut b = BookSummary::new(BookId::new(id), title);
-    b.subtitle = doc.get("subtitle").and_then(as_string);
-    b.authors = dedup(string_list(doc.get("author_names")));
+    b.subtitle = doc.get("subtitle").and_then(name_value);
+    b.authors = dedup(name_list(doc.get("author_names")));
     if b.authors.is_empty() {
         b.authors = doc
             .get("contributions")
@@ -1161,7 +1187,7 @@ pub(crate) fn search_hits<T>(
 fn titles(v: Option<&Value>) -> Vec<String> {
     v.and_then(Value::as_array).map_or_default(|a| {
         a.iter()
-            .filter_map(|t| as_string(t).or_else(|| t.get("title").and_then(as_string)))
+            .filter_map(|t| name_value(t).or_else(|| t.get("title").and_then(name_value)))
             .collect()
     })
 }
@@ -1169,7 +1195,7 @@ fn titles(v: Option<&Value>) -> Vec<String> {
 /// An author search document: `name`, `slug`, `image`, `books_count` and
 /// `books` (titles of the top five books).
 pub(crate) fn author_from_search_document(doc: &Value, id: Option<i64>) -> Option<AuthorHit> {
-    let name = doc.get("name").and_then(as_string)?;
+    let name = doc.get("name").and_then(name_value)?;
     let mut a = AuthorHit::new(AuthorId::new(id?), name);
     a.slug = doc.get("slug").and_then(as_string);
     a.photo = doc.get("image").and_then(cover_from_value);
@@ -1181,13 +1207,13 @@ pub(crate) fn author_from_search_document(doc: &Value, id: Option<i64>) -> Optio
 /// A series search document: `name`, `slug`, `author_name` (or an `author`
 /// object), `books_count`, `primary_books_count` and `books`.
 pub(crate) fn series_from_search_document(doc: &Value, id: Option<i64>) -> Option<SeriesHit> {
-    let name = doc.get("name").and_then(as_string)?;
+    let name = doc.get("name").and_then(name_value)?;
     let mut s = SeriesHit::new(SeriesId::new(id?), name);
     s.slug = doc.get("slug").and_then(as_string);
-    s.author = doc.get("author_name").and_then(as_string).or_else(|| {
+    s.author = doc.get("author_name").and_then(name_value).or_else(|| {
         doc.get("author")
             .and_then(|a| a.get("name"))
-            .and_then(as_string)
+            .and_then(name_value)
     });
     s.books_count = doc.get("books_count").and_then(as_u32);
     s.primary_books_count = doc.get("primary_books_count").and_then(as_u32);
@@ -1238,7 +1264,7 @@ impl RawList {
     pub fn into_list(self) -> UserList {
         let mut l = UserList::new(
             ListId::new(self.id),
-            non_empty(self.name).unwrap_or_else(|| "Untitled list".to_owned()),
+            name(self.name).unwrap_or_else(|| "Untitled list".to_owned()),
         );
         l.slug = non_empty(self.slug);
         l.description = non_empty(self.description);
@@ -1549,7 +1575,7 @@ impl RawCommunityReview {
         let user = self.user?;
         let mut reviewer = Reviewer::new(UserId::new(user.id));
         reviewer.username = non_empty(user.username);
-        reviewer.name = non_empty(user.name);
+        reviewer.name = name(user.name);
         reviewer.avatar = cover_from_value(&user.cached_image);
         reviewer.color = user
             .cached_image
@@ -1614,7 +1640,7 @@ impl RawVibe {
         let mut v = Vibe::new(
             VibeId::new(self.id),
             kind,
-            non_empty(self.title).unwrap_or_else(|| "Untitled vibe".to_owned()),
+            name(self.title).unwrap_or_else(|| "Untitled vibe".to_owned()),
         );
         v.description = catalogue_text(self.description);
         v.slug = non_empty(self.slug);
@@ -1983,14 +2009,14 @@ impl RawTrackedSeries {
     pub fn into_tracked(self) -> TrackedSeries {
         let mut s = TrackedSeries::new(
             SeriesId::new(self.id),
-            non_empty(self.name).unwrap_or_else(|| "Untitled series".to_owned()),
+            name(self.name).unwrap_or_else(|| "Untitled series".to_owned()),
         );
         s.slug = non_empty(self.slug);
         s.primary_books_count = opt_u32(self.primary_books_count);
         s.is_completed = self.is_completed;
         s.author = self
             .author
-            .and_then(|a| Some(AuthorRef::new(AuthorId::new(a.id), non_empty(a.name)?)));
+            .and_then(|a| Some(AuthorRef::new(AuthorId::new(a.id), name(a.name)?)));
         for row in self.book_series {
             let Some(raw) = row.book else { continue };
             if row.compilation || raw.canonical_id.is_some() {
@@ -2048,6 +2074,79 @@ mod tests {
         )
         .unwrap();
         assert_eq!((c.width, c.height), (Some(10), Some(20)));
+    }
+
+    #[test]
+    fn names_are_trimmed_with_one_space_between_words() {
+        assert_eq!(
+            tidy_name("Brian     Potter").as_deref(),
+            Some("Brian Potter")
+        );
+        assert_eq!(
+            tidy_name("  The\tWay \n of  Kings ").as_deref(),
+            Some("The Way of Kings")
+        );
+        assert_eq!(
+            tidy_name("A\u{a0}\u{a0}B").as_deref(),
+            Some("A B"),
+            "no-break spaces too"
+        );
+        // A zero-width non-joiner is part of a Persian word, not a space.
+        assert_eq!(tidy_name("کتاب‌ها   من").as_deref(), Some("کتاب‌ها من"));
+        assert_eq!(tidy_name(" \t "), None);
+        assert_eq!(tidy_name("Dune").as_deref(), Some("Dune"));
+    }
+
+    #[test]
+    fn catalogue_names_come_tidied_and_text_as_written() {
+        let book: RawBook = serde_json::from_value(json!({
+            "id": 1,
+            "title": " Breaking   the  Chain ",
+            "subtitle": "A  history",
+            "cached_contributors": [
+                {"author": {"name": "Brian     Potter"}, "contribution": null},
+                {"author": {"name": "Brian Potter"}, "contribution": "Author"},
+                {"author": {"name": "Tom   Translator"}, "contribution": "Translator"},
+            ],
+        }))
+        .unwrap();
+        let summary = book.into_summary();
+        assert_eq!(summary.title, "Breaking the Chain");
+        assert_eq!(summary.subtitle.as_deref(), Some("A history"));
+        assert_eq!(summary.authors, ["Brian Potter"], "one author, once");
+        let contributors = contributors_from_cached(&json!([
+            {"author": {"name": "Tom   Translator"}, "contribution": "Translator"},
+        ]));
+        assert_eq!(contributors[0].name, "Tom Translator");
+
+        let series = series_refs(vec![RawBookSeries {
+            position: Some(1.0),
+            featured: true,
+            compilation: false,
+            series: serde_json::from_value(json!({"id": 9, "name": "The  Saga"})).unwrap(),
+        }]);
+        assert_eq!(series[0].name, "The Saga");
+
+        let list: RawList = serde_json::from_value(json!({
+            "id": 5, "name": "To  read", "description": "Line one.\n\nLine   two.",
+        }))
+        .unwrap();
+        let list = list.into_list();
+        assert_eq!(list.name, "To read");
+        assert_eq!(
+            list.description.as_deref(),
+            Some("Line one.\n\nLine   two."),
+            "descriptions keep their own spacing"
+        );
+
+        let hit = author_from_search_document(&json!({"name": "Brian     Potter"}), Some(3));
+        assert_eq!(hit.unwrap().name, "Brian Potter");
+        let doc = json!({"id": 2, "title": "Dune ", "author_names": ["Frank   Herbert"]});
+        let found = book_from_search_document(&doc).unwrap();
+        assert_eq!(
+            (found.title.as_str(), found.authors.as_slice()),
+            ("Dune", &["Frank Herbert".to_owned()][..])
+        );
     }
 
     #[test]
