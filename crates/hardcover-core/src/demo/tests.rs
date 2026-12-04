@@ -788,7 +788,7 @@ fn faults_parse() {
         "scope=read:everything",
         "offline=yes",
         "op=",
-        "op=Update UserBook",
+        "op=UpdateUserBookReads",
     ] {
         assert!(Faults::parse(bad).is_err(), "{bad}");
     }
@@ -833,6 +833,8 @@ fn op_faults_fail_only_those_operations() {
         faults.to_string(),
         "500,op=UpdateUserBookRead,op=InsertUserBookRead"
     );
+    // Without a failure listed, the operation fails with a server error.
+    assert_eq!(Faults::parse("op=Me").unwrap().to_string(), "500,op=Me");
     let client = client_with(&faults);
     let id = UserBookId::new(511);
     let change = client

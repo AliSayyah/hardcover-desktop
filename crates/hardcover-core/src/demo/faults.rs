@@ -13,9 +13,9 @@
 //!   `500`; without a rate, every request fails.
 //! - `writes`: only mutations fail; reads work.
 //! - `op=UpdateUserBookRead`: only that operation fails (a document's
-//!   operation name); repeat it for several. A write made of two requests
-//!   (progress that first moves the book to Currently reading) can then
-//!   fail halfway.
+//!   operation name; without a failure listed, with `500`); repeat it for
+//!   several. A write made of two requests (progress that first moves the
+//!   book to Currently reading) can then fail halfway.
 //! - `scope=read:goals`: the demo's grant lacks that scope (the app then
 //!   hides or disables what needs it), and Hardcover refuses with
 //!   `insufficient_scope` every request that needs it. `refuse=read:goals`
@@ -112,11 +112,7 @@ impl Faults {
                 ("401", None) => faults.failures.push(Failure::Unauthorized),
                 ("500", None) => faults.failures.push(Failure::ServerError),
                 ("writes", None) => faults.writes_only = true,
-                ("op", Some(v))
-                    if !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric()) =>
-                {
-                    faults.ops.push(v.to_owned());
-                }
+                ("op", Some(v)) => faults.ops.push(known_operation(v)?),
                 ("latency", Some(v)) => faults.latency = parse_duration(v)?,
                 ("error-rate", Some(v)) => {
                     let rate: f64 = v
@@ -133,7 +129,7 @@ impl Faults {
                 _ => return Err(format!("unknown fault {item:?}")),
             }
         }
-        if faults.rate.is_some() && faults.failures.is_empty() {
+        if (faults.rate.is_some() || !faults.ops.is_empty()) && faults.failures.is_empty() {
             faults.failures.push(Failure::ServerError);
         }
         faults.failures.dedup();
@@ -239,6 +235,22 @@ impl fmt::Display for Faults {
             SystemVibes::Missing => parts.push("vibes=none".to_owned()),
         }
         f.write_str(&parts.join(","))
+    }
+}
+
+/// `name` if it is the operation name of one of the client's documents.
+fn known_operation(name: &str) -> Result<String, String> {
+    let known = crate::api::DOCUMENTS.iter().any(|(_, document)| {
+        document
+            .split_whitespace()
+            .nth(1)
+            .and_then(|head| head.split(['(', '{']).next())
+            == Some(name)
+    });
+    if known {
+        Ok(name.to_owned())
+    } else {
+        Err(format!("unknown operation {name:?}"))
     }
 }
 
