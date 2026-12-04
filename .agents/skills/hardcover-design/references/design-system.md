@@ -1473,8 +1473,9 @@ question of its own, so each row says what its question would have said.
   have said ("It moves to your Read shelf, finished Mar 3, 2024.") and the
   assistant's reason, joined by " · ". A change already so is muted with
   "Nothing to change" and can't be checked; one that can't be made reads
-  "Can't be applied" with why in `danger`. Once applied, the caption says
-  what became of it ("Applied", "Failed: …" in `danger`, "Skipped").
+  "Can't be applied" with why in `danger`, unchecked and not checkable.
+  Once applied, a row keeps the change as it was agreed, and the caption
+  says what became of it ("Applied", "Failed: …" in `danger`, "Skipped").
 - **Keys:** the list is one Tab stop after the header's controls; Up and
   Down move, Enter or Space checks and unchecks the row (a click too).
   Every section header is one height and every row another: the kit's list
