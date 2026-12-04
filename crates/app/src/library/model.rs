@@ -321,43 +321,42 @@ impl LibraryModel {
     /// per 100 reviews), at background priority. An entry the answer leaves
     /// out has no review, when the answer reached the end; otherwise it
     /// counts as failed. How many reviews were asked for.
+    ///
+    /// Nothing is asked before a sync has verified the account
+    /// ([`Self::verified_user_id`]): until then the entries may be another
+    /// account's cached ones, and the sync that verifies it makes every
+    /// review stale as it ends, so the answer would be fetched again.
     pub fn request_all_reviews(&mut self, demand: Demand, cx: &mut Context<Self>) -> usize {
-        let me = self.verified_user_id();
+        let Some(me) = self.verified_user_id() else {
+            return 0;
+        };
         let keys = self.reviewed_entries();
         let asked = self.reviews.request_many_at(
             Priority::Background,
             keys,
             demand,
-            move |client, keys| {
-                let own = match me {
-                    Some(me) => Ok(me),
-                    None => client.me().map(|u| u.id),
-                }
-                .and_then(|me| client.own_reviews(me));
-                match own {
-                    Ok(own) => {
-                        let mut found: HashMap<UserBookId, Review> =
-                            own.reviews.into_iter().collect();
-                        let mut batch = Batch {
-                            found: Vec::new(),
-                            failed: Vec::new(),
-                            error: None,
-                        };
-                        for key in keys {
-                            match found.remove(key) {
-                                Some(review) => batch.found.push((*key, review)),
-                                None if own.complete => batch.found.push((*key, Review::default())),
-                                None => batch.failed.push(*key),
-                            }
-                        }
-                        batch
-                    }
-                    Err(e) => Batch {
+            move |client, keys| match client.own_reviews(me) {
+                Ok(own) => {
+                    let mut found: HashMap<UserBookId, Review> = own.reviews.into_iter().collect();
+                    let mut batch = Batch {
                         found: Vec::new(),
-                        failed: keys.to_vec(),
-                        error: Some(e),
-                    },
+                        failed: Vec::new(),
+                        error: None,
+                    };
+                    for key in keys {
+                        match found.remove(key) {
+                            Some(review) => batch.found.push((*key, review)),
+                            None if own.complete => batch.found.push((*key, Review::default())),
+                            None => batch.failed.push(*key),
+                        }
+                    }
+                    batch
                 }
+                Err(e) => Batch {
+                    found: Vec::new(),
+                    failed: keys.to_vec(),
+                    error: Some(e),
+                },
             },
             Binding {
                 get: |m: &mut Self| &mut m.reviews,
@@ -1068,6 +1067,67 @@ mod tests {
         model.read_with(cx, |m, _| {
             let shown = m.reviews().value(&id).map(|r| (**r).clone());
             assert_eq!(shown, Some(review("Written here")));
+        });
+    }
+
+    /// The reader's reviews, all at once, wait for a sync to verify the
+    /// account, and aren't asked for again while the copies are fresh.
+    #[gpui_kit::test]
+    fn all_reviews_wait_for_the_account_and_go_once(cx: &mut gpui_kit::TestAppContext) {
+        let (model, _, _) = demo_model(cx);
+        let asked = model.update(cx, |m, cx| m.request_all_reviews(Demand::Shown, cx));
+        assert_eq!(asked, 0, "nothing before the account is verified");
+        model.update(cx, LibraryModel::start);
+        cx.run_until_parked();
+        let asked = model.update(cx, |m, cx| m.request_all_reviews(Demand::Shown, cx));
+        assert!(asked > 0);
+        cx.run_until_parked();
+        let (started, reviewed) = model.read_with(cx, |m, _| {
+            let reviewed = m
+                .entries()
+                .iter()
+                .filter(|e| {
+                    m.reviews()
+                        .value(&e.user_book_id)
+                        .is_some_and(|r| r.text().is_some())
+                })
+                .count();
+            (m.reviews.started(), reviewed)
+        });
+        assert!(reviewed > 0);
+        let asked = model.update(cx, |m, cx| m.request_all_reviews(Demand::Shown, cx));
+        assert_eq!(asked, 0, "fresh copies aren't fetched again");
+        model.read_with(cx, |m, _| assert_eq!(m.reviews.started(), started));
+    }
+
+    /// A write of a review drops what a fetch of all the reviews, started
+    /// before it, brings for that entry; the others land.
+    #[gpui_kit::test]
+    fn all_reviews_older_than_a_write_leave_it_alone(cx: &mut gpui_kit::TestAppContext) {
+        let (model, _, _) = demo_model(cx);
+        model.update(cx, LibraryModel::start);
+        cx.run_until_parked();
+        let (written, other) = model.read_with(cx, |m, _| {
+            let mut reviewed = m
+                .entries()
+                .iter()
+                .filter(|e| e.has_review == Some(true))
+                .map(|e| e.user_book_id);
+            (reviewed.next().unwrap(), reviewed.next().unwrap())
+        });
+        model.update(cx, |m, cx| {
+            assert!(m.request_all_reviews(Demand::Shown, cx) > 0);
+            m.apply_review(written, review("Written here"), cx);
+        });
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            let shown = m.reviews().value(&written).map(|r| (**r).clone());
+            assert_eq!(shown, Some(review("Written here")));
+            assert!(
+                m.reviews()
+                    .value(&other)
+                    .is_some_and(|r| r.text().is_some())
+            );
         });
     }
 

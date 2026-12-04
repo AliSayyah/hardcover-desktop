@@ -37,6 +37,7 @@ use super::{
 };
 use crate::dates::day_in;
 use crate::format::status_label;
+use crate::library::model::{LibraryModel, SyncStatus};
 use crate::resource::Demand;
 use crate::text::{indexed_words, search_words};
 
@@ -355,11 +356,6 @@ pub fn search_notes(
         }
         session_for(tool("search_notes"), cx)?;
         let model = loaded_library(cx)?;
-        if query.scope.reviews() {
-            model.update(cx, |m, cx| {
-                m.request_all_reviews(Demand::Shown, cx);
-            });
-        }
         Ok((query, words, model))
     })();
     let (query, words, model) = match started {
@@ -370,19 +366,45 @@ pub fn search_notes(
         let mut waited = Ok(());
         if query.scope.reviews() {
             let watch = cx.update(|cx| Watch::new().model(&model, cx));
-            // Settled once no review without a copy is on its way: a copy
-            // held answers now, while a stale one is fetched for next time.
+            let mut asked = false;
             waited = watch
                 .until(
                     context.deadline,
                     cx,
                     |cx| {
                         let library = model.read(cx);
+                        let syncing = *library.sync_status() == SyncStatus::Syncing;
+                        let unverified = library.verified_user_id().is_none();
+                        let without_copy = |library: &LibraryModel| {
+                            let reviews = library.reviews();
+                            library
+                                .reviewed_entries()
+                                .into_iter()
+                                .filter(|id| reviews.value(id).is_none())
+                                .collect::<Vec<_>>()
+                        };
+                        // A running sync verifies the account and makes
+                        // every review stale as it ends: the reviews are
+                        // asked for after it, and waited for only when
+                        // some have no copy to answer from.
+                        if syncing {
+                            return (!unverified && without_copy(library).is_empty())
+                                .then_some(Ok(()));
+                        }
+                        if !asked {
+                            asked = true;
+                            model.update(cx, |m, cx| {
+                                m.request_all_reviews(Demand::Shown, cx);
+                            });
+                        }
+                        // Settled once no review without a copy is on its
+                        // way: a copy held answers now, while a stale one is
+                        // fetched for next time.
+                        let library = model.read(cx);
                         let reviews = library.reviews();
-                        let waiting = library
-                            .reviewed_entries()
+                        let waiting = without_copy(library)
                             .iter()
-                            .any(|id| reviews.value(id).is_none() && reviews.is_loading(id));
+                            .any(|id| reviews.is_loading(id));
                         (!waiting).then_some(Ok(()))
                     },
                     &slow("your reviews"),
@@ -394,7 +416,11 @@ pub fn search_notes(
             let reviews = library.reviews();
             let mut texts = Vec::new();
             let mut missing = 0_usize;
-            let mut failure = None;
+            // Never verified: the last sync failed, and said why.
+            let mut failure = match (library.verified_user_id(), library.sync_status()) {
+                (None, SyncStatus::Failed { message, .. }) => Some(message.to_string()),
+                _ => None,
+            };
             for entry in library.entries() {
                 let review = if query.scope.reviews() {
                     match reviews.value(&entry.user_book_id) {

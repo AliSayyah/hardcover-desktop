@@ -1127,6 +1127,10 @@ fn search_notes_finds_words_in_notes_and_reviews(cx: &mut TestAppContext) {
             .is_some()
     });
     assert!(held);
+    // Every call above asked for the reviews; they went out once.
+    let started = model.read_with(cx, |m, _| m.reviews().started());
+    answer("search_notes", json!({ "query": "magic" }), cx);
+    assert_eq!(model.read_with(cx, |m, _| m.reviews().started()), started);
 
     let (kind, _) = error("search_notes", json!({ "query": "!!" }), cx);
     assert_eq!(kind, ErrorKind::InvalidArguments);
