@@ -23,10 +23,12 @@ pub mod demo;
 pub mod error;
 pub mod instance;
 pub mod lock;
+pub mod matching;
 pub mod mcp;
 pub mod prefs;
 pub mod store;
 pub mod tags;
+pub mod text;
 pub mod update;
 
 mod http;

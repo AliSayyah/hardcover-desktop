@@ -1157,3 +1157,139 @@ fn search_notes_without_the_reviews_still_searches_the_notes(cx: &mut TestAppCon
     assert!(zoe.structured["reviews_unavailable"].is_string());
     assert!(zoe.text.contains("Not every review could be searched"));
 }
+
+// ----- match_books -----
+
+#[gpui_kit::test]
+fn match_books_finds_books_by_id_and_title_and_marks_the_library(cx: &mut TestAppContext) {
+    workspace(cx);
+    let out = answer(
+        "match_books",
+        json!({ "items": [
+            { "key": "gr-1", "goodreads_id": 44767458, "title": "Dune (Dune, #1)", "author": "Herbert, Frank" },
+            { "key": "gr-2", "isbn": "=\"0593135202\"", "title": "Project Hail Mary" },
+            { "key": "gr-3", "title": "Circe", "author": "Madeline Miller" },
+            { "key": "gr-4", "title": "Dune Messiah" },
+            { "key": "gr-5", "title": "A Book Nobody Wrote", "author": "Nobody" },
+        ]}),
+        cx,
+    );
+    let results = array(&out.structured, "results");
+    let field = |i: usize, key: &str| results[i][key].clone();
+    assert_eq!(ids(results, "index"), [0, 1, 2, 3, 4]);
+    assert_eq!(field(0, "key"), "gr-1");
+    assert_eq!(field(0, "book_id"), DUNE);
+    assert_eq!(field(0, "confidence"), "exact");
+    assert_eq!(field(0, "matched_by"), "goodreads");
+    assert_eq!(field(0, "in_library")["status"], "read");
+    assert_eq!(field(1, "book_id"), HAIL_MARY);
+    assert_eq!(field(1, "edition_id"), 3_274_049);
+    assert_eq!(field(1, "matched_by"), "isbn");
+    assert_eq!(field(2, "confidence"), "high");
+    assert_eq!(field(2, "matched_by"), "search");
+    // No author: medium, to show the reader.
+    assert_eq!(field(3, "confidence"), "medium");
+    assert_eq!(field(4, "confidence"), "none");
+    assert!(field(4, "book_id").is_null());
+    assert_eq!(out.structured["remaining"], 0);
+    assert!(out.structured.get("next_cursor").is_none());
+    assert_eq!(
+        out.structured["counts"],
+        json!({ "exact": 2, "high": 1, "medium": 1, "low": 0, "none": 1, "not_tried": 0 })
+    );
+    assert!(
+        out.text
+            .contains("[gr-1] “Dune (Dune, #1)”: “Dune” by Frank Herbert")
+    );
+}
+
+/// Past the searches one call may send, the rest are not tried, and the
+/// cursor goes on from the first of them: every item ends with one answer.
+#[gpui_kit::test]
+fn match_books_goes_on_from_its_cursor(cx: &mut TestAppContext) {
+    use hardcover_core::matching::MATCH_SEARCHES_PER_CALL;
+    workspace(cx);
+    let total = MATCH_SEARCHES_PER_CALL + 3;
+    let mut items: Vec<Value> = (0..total)
+        .map(|i| json!({ "key": i.to_string(), "title": "Circe", "author": "Madeline Miller" }))
+        .collect();
+    // Past the cut, an id still resolves.
+    items[MATCH_SEARCHES_PER_CALL + 1] = json!({ "goodreads_id": "7235533" });
+    let first = answer("match_books", json!({ "items": items }), cx);
+    let results = array(&first.structured, "results");
+    assert_eq!(results.len(), total);
+    let confidence = |r: &Value| r["confidence"].as_str().unwrap().to_owned();
+    let not_tried: Vec<usize> = results
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| confidence(r) == "not_tried")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        not_tried,
+        [MATCH_SEARCHES_PER_CALL, MATCH_SEARCHES_PER_CALL + 2]
+    );
+    assert_eq!(confidence(&results[MATCH_SEARCHES_PER_CALL + 1]), "exact");
+    assert_eq!(first.structured["remaining"], 2);
+    let cursor = first.structured["next_cursor"].as_str().unwrap();
+    assert_eq!(decode_cursor(cursor).unwrap(), MATCH_SEARCHES_PER_CALL);
+
+    let second = answer(
+        "match_books",
+        json!({ "items": items, "cursor": cursor }),
+        cx,
+    );
+    let rest = array(&second.structured, "results");
+    assert_eq!(
+        ids(rest, "index"),
+        (MATCH_SEARCHES_PER_CALL..total)
+            .map(|i| i as i64)
+            .collect::<Vec<_>>()
+    );
+    assert!(rest.iter().all(|r| confidence(r) != "not_tried"));
+    assert_eq!(second.structured["remaining"], 0);
+}
+
+#[gpui_kit::test]
+fn match_books_says_why_it_cant(cx: &mut TestAppContext) {
+    workspace_faulty("offline", cx);
+    let (kind, message) = error(
+        "match_books",
+        json!({ "items": [{ "isbn": "9780593135204" }] }),
+        cx,
+    );
+    assert_eq!(kind, ErrorKind::Failed);
+    assert!(!message.is_empty());
+}
+
+#[gpui_kit::test]
+fn match_books_needs_the_catalogue(cx: &mut TestAppContext) {
+    workspace_faulty("scope=read:catalog", cx);
+    let (kind, message) = error("match_books", json!({ "items": [{ "title": "Dune" }] }), cx);
+    assert_eq!(kind, ErrorKind::Failed);
+    assert!(
+        message.contains("permission") || message.contains("Sign in"),
+        "{message}"
+    );
+}
+
+/// Searching that stops for good keeps what the ids found, and says to try
+/// the rest later rather than at once, where it would stop again.
+#[gpui_kit::test]
+fn match_books_keeps_the_ids_when_searching_stops(cx: &mut TestAppContext) {
+    workspace_faulty("offline,op=SearchBooks", cx);
+    let out = answer(
+        "match_books",
+        json!({ "items": [{ "title": "Circe" }, { "goodreads_id": "7235533" }] }),
+        cx,
+    );
+    let results = array(&out.structured, "results");
+    assert_eq!(results[0]["confidence"], "not_tried");
+    assert_eq!(results[1]["confidence"], "exact");
+    assert_eq!(
+        decode_cursor(out.structured["next_cursor"].as_str().unwrap()).unwrap(),
+        0
+    );
+    assert!(out.structured["search_stopped"].is_string());
+    assert!(out.text.contains("try them later"), "{}", out.text);
+}

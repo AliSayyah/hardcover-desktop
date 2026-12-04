@@ -296,9 +296,8 @@ pub(super) fn required_scopes(op: &str) -> &'static [&'static str] {
         | "OwnReviews" => &[READ_LIBRARY],
         "SearchBooks" | "SearchAuthors" | "SearchSeries" | "BooksTrending" | "BookDetails"
         | "SeriesPage" | "AuthorPage" | "BooksByIds" | "TrendingBooks" | "BookEditions"
-        | "UpcomingInSeries" | "SeriesOverview" | "BooksByTag" | "BooksByTagWith" | "BookTags" => {
-            &[READ_CATALOG]
-        }
+        | "UpcomingInSeries" | "SeriesOverview" | "BooksByTag" | "BooksByTagWith" | "BookTags"
+        | "EditionsByIsbn" | "BookMappings" => &[READ_CATALOG],
         "InsertUserBook" | "UpdateUserBook" | "DeleteUserBook" | "InsertUserBookRead"
         | "UpdateUserBookRead" | "DeleteUserBookRead" | "EditionOwned" => &[WRITE_LIBRARY],
         "UpdateUserBookReview" | "DeleteUserBookReview" => &[WRITE_LIBRARY, WRITE_REVIEWS],

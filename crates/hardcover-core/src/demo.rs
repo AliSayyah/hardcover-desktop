@@ -64,6 +64,7 @@ use crate::{Error, Result};
 mod faults;
 mod follows;
 mod journal;
+mod mappings;
 mod reviews;
 mod state;
 mod tags;
@@ -1282,6 +1283,8 @@ fn answer(state: &mut State, op: &str, vars: &Value) -> Value {
         | "ReadingJournalForBook"
         | "ReadingJournalOfKinds"
         | "ReadingJournalForBookOfKinds" => journal::page(&state.journal, catalogue, vars),
+        "EditionsByIsbn" => mappings::editions_by_isbn(catalogue, vars),
+        "BookMappings" => mappings::book_mappings(catalogue, vars),
         other => return error(format!("The demo has no answer for {other}.")),
     };
     json!({ "data": data })

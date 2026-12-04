@@ -204,14 +204,53 @@ impl SessionScope {
         R: Send + 'static,
         F: FnOnce(&Client) -> R + Send + 'static,
     {
+        self.run_in(priority, None, call)
+    }
+
+    /// [`Self::background`] on a thread of its own (`name`), not one of the
+    /// I/O threads: for a call that may spend most of a minute waiting on
+    /// the rate limit (an assistant's `match_books`), so a few at once can't
+    /// hold every thread background jobs may use. It starts at once.
+    pub fn background_on_own_thread<R, F>(
+        &self,
+        name: &'static str,
+        call: F,
+    ) -> impl Future<Output = Option<R>> + use<R, F>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Client) -> R + Send + 'static,
+    {
+        self.run_in(Priority::Background, Some(name), call)
+    }
+
+    /// [`Self::run`] on the I/O threads, or on a thread of its own named
+    /// `own_thread`.
+    fn run_in<R, F>(
+        &self,
+        priority: Priority,
+        own_thread: Option<&'static str>,
+        call: F,
+    ) -> impl Future<Output = Option<R>> + use<R, F>
+    where
+        R: Send + 'static,
+        F: FnOnce(&Client) -> R + Send + 'static,
+    {
         let alive = self.inner.alive.clone();
         let client = self.inner.client.with_priority(priority);
         let result = self.is_alive().then(|| match self.inner.io {
             Io::Threads => {
                 let alive = alive.clone();
-                io::submit(IoPool::global(), priority, move || {
-                    alive.load(Ordering::Acquire).then(|| call(&client))
-                })
+                let job = move || alive.load(Ordering::Acquire).then(|| call(&client));
+                match own_thread {
+                    None => io::submit(IoPool::global(), priority, job),
+                    Some(name) => {
+                        let (tx, rx) = async_channel::bounded(1);
+                        drop(io::run_on_own_thread(name, move || {
+                            let _ = tx.try_send(job());
+                        }));
+                        rx
+                    }
+                }
             }
             #[cfg(test)]
             Io::Inline => {

@@ -3169,6 +3169,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "ureq",
  "url",
 ]

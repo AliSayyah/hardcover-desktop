@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Utc};
 use hardcover_core::auth::StaticToken;
+use hardcover_core::matching::{Confidence, ItemMatch, MatchBudget, MatchItem, MatchedBy};
 use hardcover_core::tags::{BROWSE_GENRES, Mood, mood_line};
 use hardcover_core::{
     BookId, Client, Coverage, Date, EditionId, Error, GoalId, GoalMetric, JournalFilter, ListDraft,
@@ -484,6 +485,8 @@ fn catalogue(c: &Client, me: &User, s: &mut Suite) {
                 )
             })
     });
+    match_checks(s, c);
+
     for (period, name) in [
         (TrendingPeriod::Week, "week"),
         (TrendingPeriod::Month, "month"),
@@ -1316,6 +1319,82 @@ impl From<String> for Fail {
     fn from(s: String) -> Self {
         Self::Assert(s)
     }
+}
+
+/// `match_books`' lookups on the pinned books, each id and ISBN to the book
+/// and edition Hardcover mapped it to when read live (2026-12-04): checks
+/// that `book_mappings`, `editions` by ISBN (both forms, an ISBN-10 here)
+/// and the `canonical` relation still answer as `match_books` reads them,
+/// and that the mappings haven't moved.
+fn match_checks(s: &mut Suite, c: &Client) {
+    const S: &str = "catalogue";
+    type Pair = (BookId, Option<EditionId>, Confidence, MatchedBy);
+    let budget = || MatchBudget {
+        stop_by: Instant::now() + Duration::from_secs(120),
+        max_searches: 0,
+        cancelled: Arc::default(),
+    };
+    let check = |items: Vec<MatchItem>, want: Vec<Pair>| {
+        c.match_books(&items, &budget())
+            .map_err(Fail::from)
+            .and_then(|results| {
+                let got: Vec<Option<Pair>> = results
+                    .items
+                    .iter()
+                    .map(|m| match m {
+                        ItemMatch::Found(m) => {
+                            Some((m.book.id, m.edition, m.confidence, m.matched_by))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let want: Vec<Option<Pair>> = want.into_iter().map(Some).collect();
+                ensure(
+                    got == want,
+                    format!("each to its book and edition: got {got:?}, want {want:?}"),
+                )
+            })
+    };
+    let edition = |id| Some(EditionId::new(id));
+
+    s.record(S, "match books by Goodreads id", {
+        let items = ["1833102", "44767458", "7235533", "54493401"]
+            .into_iter()
+            .map(|id| MatchItem {
+                goodreads_id: Some(id.into()),
+                ..MatchItem::default()
+            })
+            .collect();
+        let by = (Confidence::Exact, MatchedBy::Goodreads);
+        check(
+            items,
+            vec![
+                (DUNE, edition(18_915_121), by.0, by.1),
+                (DUNE, edition(30_426_294), by.0, by.1),
+                (WAY_OF_KINGS, edition(3_134_360), by.0, by.1),
+                (HAIL_MARY, edition(3_274_049), by.0, by.1),
+            ],
+        )
+    });
+
+    s.record(S, "match books by ISBN", {
+        let items = ["9780441172719", "9780593135204", "0765326353"]
+            .into_iter()
+            .map(|isbn| MatchItem {
+                isbn: Some(isbn.into()),
+                ..MatchItem::default()
+            })
+            .collect();
+        let by = (Confidence::Exact, MatchedBy::Isbn);
+        check(
+            items,
+            vec![
+                (DUNE, edition(32_171_448), by.0, by.1),
+                (HAIL_MARY, edition(3_274_049), by.0, by.1),
+                (WAY_OF_KINGS, edition(3_134_360), by.0, by.1),
+            ],
+        )
+    });
 }
 
 fn ensure(ok: bool, what: impl Into<String>) -> Result<(), Fail> {
