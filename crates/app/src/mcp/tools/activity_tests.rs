@@ -415,25 +415,39 @@ fn settings_lists_each_assistant_with_its_mode(cx: &mut TestAppContext) {
     });
     settings.read_with(cx, |s, cx| {
         assert_eq!(s.assistant_names(), ["Codex", "Claude Code", "Zed"]);
-        assert_eq!(s.shown_mode("codex", cx), Some(AssistantMode::AskFirst));
-        assert_eq!(s.shown_mode("zed", cx), Some(AssistantMode::WithoutAsking));
+        // Codex follows the switch: "As set above".
+        assert_eq!(s.shown_mode("codex", cx), Some(None));
+        assert_eq!(
+            s.shown_mode("zed", cx),
+            Some(Some(AssistantMode::WithoutAsking))
+        );
     });
+    let own = |key: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            AppPreferences::global(cx)
+                .read(cx)
+                .assistant_settings()
+                .get(key)
+                .cloned()
+        })
+    };
     // Choosing a mode keeps it, by the assistant's key and name.
     settings.update(cx, |s, cx| {
-        s.choose_mode("codex", AssistantMode::ReadOnly, cx)
-    });
-    let kept = cx.update(|_, cx| {
-        AppPreferences::global(cx)
-            .read(cx)
-            .assistant_settings()
-            .get("codex")
-            .cloned()
+        s.choose_mode("codex", Some(AssistantMode::ReadOnly), cx)
     });
     assert_eq!(
-        kept.map(|s| (s.name, s.mode)),
+        own("codex", cx).map(|s| (s.name, s.mode)),
         Some(("Codex".to_owned(), AssistantMode::ReadOnly))
     );
-    // The switch moves those not set: Claude Code's select follows it.
+    // Choosing the mode the switch gives is a mode of its own too.
+    settings.update(cx, |s, cx| {
+        s.choose_mode("claude code", Some(AssistantMode::AskFirst), cx)
+    });
+    assert_eq!(
+        own("claude code", cx).map(|s| s.mode),
+        Some(AssistantMode::AskFirst)
+    );
+    // The switch moves those not set, and says so in their first choice.
     cx.update(|_, cx| {
         let prefs = AppPreferences::global(cx).clone();
         prefs.update(cx, |p, cx| p.set_ai_changes_without_asking(true, cx));
@@ -442,10 +456,78 @@ fn settings_lists_each_assistant_with_its_mode(cx: &mut TestAppContext) {
     settings.read_with(cx, |s, cx| {
         assert_eq!(
             s.shown_mode("claude code", cx),
-            Some(AssistantMode::WithoutAsking)
+            Some(Some(AssistantMode::AskFirst))
         );
-        assert_eq!(s.shown_mode("codex", cx), Some(AssistantMode::ReadOnly));
+        assert_eq!(
+            s.shown_mode("codex", cx),
+            Some(Some(AssistantMode::ReadOnly))
+        );
     });
+    // "As set above" takes the mode away: no entry, and Claude Code
+    // follows the switch again.
+    settings.update(cx, |s, cx| s.choose_mode("claude code", None, cx));
+    assert_eq!(own("claude code", cx), None);
+    let mode = cx.update(|_, cx| {
+        AppPreferences::global(cx)
+            .read(cx)
+            .assistant_mode("claude code")
+    });
+    assert_eq!(mode, AssistantMode::WithoutAsking);
+    // Zed, found only by its mode, stays listed once it has none, so the
+    // row under the reader's focus doesn't go.
+    settings.update(cx, |s, cx| s.choose_mode("zed", None, cx));
+    redraw(cx);
+    assert_eq!(own("zed", cx), None);
+    settings.read_with(cx, |s, cx| {
+        assert_eq!(s.assistant_names(), ["Codex", "Claude Code", "Zed"]);
+        assert_eq!(s.shown_mode("zed", cx), Some(None));
+        assert_eq!(s.shown_mode("claude code", cx), Some(None));
+    });
+}
+
+/// Settings at the window's smallest: Tab reaches the account section at
+/// the bottom, below the fold, and the dialog's body scrolls it into view.
+#[gpui_kit::test]
+fn settings_scrolls_to_keyboard_focus(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    cx.update(|_, cx| {
+        let prefs = AppPreferences::global(cx).clone();
+        prefs.update(cx, |p, cx| {
+            p.set_automatic_update_checks(false, cx);
+            p.set_ai_assistants(true, cx);
+        });
+        crate::update::init(None, cx);
+    });
+    reply(&call("library", json!({}), cx), cx).unwrap();
+    reply(&call_as("codex", "goals", json!({}), cx), cx).unwrap();
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(800.), gpui_kit::px(560.)));
+    let library = ws.library.clone();
+    cx.update(|window, cx| {
+        let view = cx.new(|cx| SettingsView::new(library, window, cx));
+        crate::settings_view::open_settings_dialog(view, window, cx);
+    });
+    redraw(cx);
+    let height = cx.update(|window, _| window.viewport_size().height);
+    let account = |cx: &mut VisualTestContext| {
+        cx.debug_bounds("settings-account")
+            .expect("the account section is drawn")
+    };
+    assert!(
+        account(cx).bottom() > height,
+        "the account section starts below the fold"
+    );
+    let mut shown = false;
+    for _ in 0..40 {
+        press(cx, "tab");
+        redraw(cx);
+        redraw(cx);
+        let bounds = account(cx);
+        if bounds.top() >= gpui_kit::px(0.) && bounds.bottom() <= height {
+            shown = true;
+            break;
+        }
+    }
+    assert!(shown, "Tab to Sign out scrolls it into view");
 }
 
 #[gpui_kit::test]

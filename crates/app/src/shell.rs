@@ -65,9 +65,7 @@ use crate::sign_in::sign_in_view::{SignInView, SignedIn};
 use crate::stats::stats_view::StatsView;
 use crate::ui::focus::{remember_focus, return_focus};
 use crate::ui::kit::SmallControl as _;
-use crate::ui::kit::{
-    gutter_scrollbar, open_alert_dialog, open_alert_dialog_on_result, open_dialog,
-};
+use crate::ui::kit::{gutter_scrollbar, open_alert_dialog, open_alert_dialog_on_result};
 use crate::ui::reveal::RevealScroll as _;
 use crate::ui::{
     AccountRow, Avatar, BackTo, ExternalLink, NavRow, ObjectBar, back_label, brand_row,
@@ -947,12 +945,7 @@ impl Workspace {
                 navigation::open(Page::AssistantActivity, cx);
             }),
         ];
-        open_dialog(window, cx, move |dialog, window, _| {
-            dialog
-                .title("Settings")
-                .w(size::DIALOG_FORM.to_pixels(window.rem_size()))
-                .child(view.clone())
-        });
+        crate::settings_view::open_settings_dialog(view, window, cx);
     }
 
     fn confirm_sign_out(window: &mut Window, cx: &mut Context<Self>) {

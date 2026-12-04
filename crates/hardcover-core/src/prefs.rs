@@ -167,10 +167,19 @@ impl Preferences {
     /// that "Make changes without asking" sets.
     #[must_use]
     pub fn assistant_mode(&self, key: &str) -> AssistantMode {
-        match self.ai_assistant_modes.get(key) {
-            Some(setting) => setting.mode,
-            None if self.ai_changes_without_asking => AssistantMode::WithoutAsking,
-            None => AssistantMode::AskFirst,
+        self.ai_assistant_modes
+            .get(key)
+            .map_or_else(|| self.assistant_mode_default(), |setting| setting.mode)
+    }
+
+    /// The mode of an assistant without one of its own: the one "Make
+    /// changes without asking" sets.
+    #[must_use]
+    pub fn assistant_mode_default(&self) -> AssistantMode {
+        if self.ai_changes_without_asking {
+            AssistantMode::WithoutAsking
+        } else {
+            AssistantMode::AskFirst
         }
     }
 }

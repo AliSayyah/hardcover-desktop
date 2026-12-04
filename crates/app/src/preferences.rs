@@ -106,6 +106,12 @@ impl PreferencesModel {
         self.preferences.assistant_mode(key)
     }
 
+    /// The mode of an assistant without one of its own, which "Make
+    /// changes without asking" sets.
+    pub fn assistant_mode_default(&self) -> AssistantMode {
+        self.preferences.assistant_mode_default()
+    }
+
     /// The assistants given a mode of their own, by key.
     pub fn assistant_settings(&self) -> &BTreeMap<String, AssistantSetting> {
         &self.preferences.ai_assistant_modes
@@ -122,6 +128,14 @@ impl PreferencesModel {
         self.update(cx, |p| {
             p.ai_assistant_modes
                 .insert(key, AssistantSetting { name, mode });
+        });
+    }
+
+    /// Takes the assistant keyed `key`'s own mode away, so it follows "Make
+    /// changes without asking" again.
+    pub fn clear_assistant_mode(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.update(cx, |p| {
+            p.ai_assistant_modes.remove(key);
         });
     }
 

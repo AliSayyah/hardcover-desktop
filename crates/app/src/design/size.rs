@@ -178,6 +178,10 @@ pub const DIALOG_NOTES_MAX: Rems = rems(18.);
 pub const DIALOG_CONFIRM: Rems = rems(24.);
 /// A dialog with a form (30 rem).
 pub const DIALOG_FORM: Rems = rems(30.);
+/// The kit dialog's own side padding (16 px, not scaled with the rem): a
+/// body that scrolls itself to its edges (Settings) puts it back inside, so
+/// its content lines up with the dialog's title at every interface scale.
+pub const DIALOG_KIT_INSET: Pixels = px(16.);
 /// A theme tile's miniature of the app (84 high; Settings).
 pub const THEME_ART: Rems = rems(5.25);
 
