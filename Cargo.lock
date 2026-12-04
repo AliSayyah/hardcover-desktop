@@ -3192,6 +3192,7 @@ dependencies = [
  "tempfile",
  "unicode-bidi",
  "unicode-bidi-mirroring",
+ "unicode-normalization",
  "unicode-segmentation",
  "uuid",
  "wayland-client",
