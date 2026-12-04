@@ -1321,92 +1321,79 @@ impl From<String> for Fail {
     }
 }
 
-/// `match_books`' lookups and searches on the pinned books: Hardcover's
-/// Goodreads mappings (read live 2026-12-04: two ids map Dune), each book
-/// found again by an ISBN-13 of one of its own editions. Checks that `book_mappings`, `editions` by ISBN and the
-/// `canonical` relation still answer as `match_books` reads them.
+/// `match_books`' lookups on the pinned books, each id and ISBN to the book
+/// and edition Hardcover mapped it to when read live (2026-12-04): checks
+/// that `book_mappings`, `editions` by ISBN (both forms, an ISBN-10 here)
+/// and the `canonical` relation still answer as `match_books` reads them,
+/// and that the mappings haven't moved.
 fn match_checks(s: &mut Suite, c: &Client) {
     const S: &str = "catalogue";
+    type Pair = (BookId, Option<EditionId>, Confidence, MatchedBy);
     let budget = || MatchBudget {
         stop_by: Instant::now() + Duration::from_secs(120),
-        max_searches: 10,
+        max_searches: 0,
         cancelled: Arc::default(),
     };
-    let found = |m: &ItemMatch| match m {
-        ItemMatch::Found(m) => Some((m.book.id, m.confidence, m.matched_by)),
-        _ => None,
+    let check = |items: Vec<MatchItem>, want: Vec<Pair>| {
+        c.match_books(&items, &budget())
+            .map_err(Fail::from)
+            .and_then(|results| {
+                let got: Vec<Option<Pair>> = results
+                    .items
+                    .iter()
+                    .map(|m| match m {
+                        ItemMatch::Found(m) => {
+                            Some((m.book.id, m.edition, m.confidence, m.matched_by))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let want: Vec<Option<Pair>> = want.into_iter().map(Some).collect();
+                ensure(
+                    got == want,
+                    format!("each to its book and edition: got {got:?}, want {want:?}"),
+                )
+            })
     };
+    let edition = |id| Some(EditionId::new(id));
 
     s.record(S, "match books by Goodreads id", {
-        let items: Vec<MatchItem> = ["44767458", "54493401", "7235533", "1833102"]
+        let items = ["1833102", "44767458", "7235533", "54493401"]
             .into_iter()
             .map(|id| MatchItem {
                 goodreads_id: Some(id.into()),
                 ..MatchItem::default()
             })
             .collect();
-        c.match_books(&items, &budget())
-            .map_err(Fail::from)
-            .and_then(|results| {
-                let mut books = Vec::new();
-                for m in &results.items {
-                    match found(m) {
-                        Some((book, Confidence::Exact, MatchedBy::Goodreads)) => books.push(book),
-                        other => {
-                            return Err(Fail::Assert(format!(
-                                "every id found exactly by Goodreads: got {other:?}"
-                            )));
-                        }
-                    }
-                }
-                books.sort_unstable();
-                let mut expected = vec![DUNE, DUNE, HAIL_MARY, WAY_OF_KINGS];
-                expected.sort_unstable();
-                ensure(
-                    books == expected,
-                    format!("two Dunes, Project Hail Mary and The Way of Kings: got {books:?}"),
-                )
-            })
+        let by = (Confidence::Exact, MatchedBy::Goodreads);
+        check(
+            items,
+            vec![
+                (DUNE, edition(18_915_121), by.0, by.1),
+                (DUNE, edition(30_426_294), by.0, by.1),
+                (WAY_OF_KINGS, edition(3_134_360), by.0, by.1),
+                (HAIL_MARY, edition(3_274_049), by.0, by.1),
+            ],
+        )
     });
 
     s.record(S, "match books by ISBN", {
-        let mut items = Vec::new();
-        let mut expected = Vec::new();
-        let mut failure = None;
-        for book in [DUNE, HAIL_MARY, WAY_OF_KINGS] {
-            match c.book_editions(book, 0) {
-                Ok(page) => {
-                    if let Some(isbn) = page.items.iter().find_map(|e| e.isbn_13.clone()) {
-                        items.push(MatchItem {
-                            isbn: Some(isbn),
-                            ..MatchItem::default()
-                        });
-                        expected.push(book);
-                    }
-                }
-                Err(e) => failure = Some(e),
-            }
-        }
-        match failure {
-            Some(e) => Err(Fail::Api(e)),
-            None if items.len() < 3 => Err(Fail::Assert(
-                "each pinned book has an edition with an ISBN-13 on its first page".into(),
-            )),
-            None => c
-                .match_books(&items, &budget())
-                .map_err(Fail::from)
-                .and_then(|results| {
-                    let got: Vec<_> = results.items.iter().map(found).collect();
-                    // Two books sharing an ISBN would make a match medium:
-                    // only the book and how it was found are asserted.
-                    let books: Vec<_> = got.iter().map(|f| f.map(|(b, _, by)| (b, by))).collect();
-                    let want: Vec<_> = expected
-                        .iter()
-                        .map(|b| Some((*b, MatchedBy::Isbn)))
-                        .collect();
-                    ensure(books == want, format!("each book by its ISBN: got {got:?}"))
-                }),
-        }
+        let items = ["9780441172719", "9780593135204", "0765326353"]
+            .into_iter()
+            .map(|isbn| MatchItem {
+                isbn: Some(isbn.into()),
+                ..MatchItem::default()
+            })
+            .collect();
+        let by = (Confidence::Exact, MatchedBy::Isbn);
+        check(
+            items,
+            vec![
+                (DUNE, edition(32_171_448), by.0, by.1),
+                (HAIL_MARY, edition(3_274_049), by.0, by.1),
+                (WAY_OF_KINGS, edition(3_134_360), by.0, by.1),
+            ],
+        )
     });
 }
 

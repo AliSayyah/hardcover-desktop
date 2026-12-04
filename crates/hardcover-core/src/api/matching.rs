@@ -19,9 +19,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::wire::RawBook;
-use super::{
-    Client, MAX_AUTO_RETRY_WAIT, Priority, SEARCH_TIMEOUT, queries, search_page,
-};
+use super::{Client, MAX_AUTO_RETRY_WAIT, Priority, SEARCH_TIMEOUT, queries, search_page};
 use crate::matching::{
     IdHit, MATCH_CANDIDATES, MATCH_LOOKUP_BATCH, MatchBudget, MatchItem, MatchResults, MatchedBy,
     Platform, Searched, decide, isbn_forms,

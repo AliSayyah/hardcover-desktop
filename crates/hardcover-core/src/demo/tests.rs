@@ -1692,7 +1692,7 @@ fn books_match_by_isbn_outside_ids_and_search() {
     let items = [
         // Project Hail Mary's hardcover, as an ISBN-10 with hyphens.
         item(&|i| {
-            i.isbn = Some("0-593-13520-0".into());
+            i.isbn = Some("0-593-13520-2".into());
             i.title = Some("Project Hail Mary".into());
         }),
         item(&|i| i.goodreads_id = Some("44767458".into())),
@@ -1707,6 +1707,11 @@ fn books_match_by_isbn_outside_ids_and_search() {
             i.title = Some("No Such Book".into());
             i.isbn = Some("not an isbn".into());
         }),
+        // Dune's and The Way of Kings' editions, which the catalogue
+        // doesn't list, by ISBN-13 and ISBN-10.
+        item(&|i| i.isbn = Some("9780441172719".into())),
+        item(&|i| i.isbn = Some("0765326353".into())),
+        item(&|i| i.goodreads_id = Some("7235533".into())),
     ];
     let budget = MatchBudget {
         stop_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
@@ -1737,12 +1742,35 @@ fn books_match_by_isbn_outside_ids_and_search() {
                 Confidence::Exact,
                 MatchedBy::Isbn
             )),
-            Some((312_460, None, Confidence::Exact, MatchedBy::Goodreads)),
-            Some((312_460, None, Confidence::Exact, MatchedBy::Goodreads)),
+            Some((
+                312_460,
+                Some(30_426_294),
+                Confidence::Exact,
+                MatchedBy::Goodreads
+            )),
+            Some((
+                312_460,
+                Some(18_915_121),
+                Confidence::Exact,
+                MatchedBy::Goodreads
+            )),
             Some((2_459_845, None, Confidence::Exact, MatchedBy::OpenLibrary)),
             Some((292_354, None, Confidence::Exact, MatchedBy::StoryGraph)),
             Some((383_598, None, Confidence::High, MatchedBy::Search)),
             None,
+            Some((
+                312_460,
+                Some(32_171_448),
+                Confidence::Exact,
+                MatchedBy::Isbn
+            )),
+            Some((386_446, Some(3_134_360), Confidence::Exact, MatchedBy::Isbn)),
+            Some((
+                386_446,
+                Some(3_134_360),
+                Confidence::Exact,
+                MatchedBy::Goodreads
+            )),
         ]
     );
     assert!(matches!(

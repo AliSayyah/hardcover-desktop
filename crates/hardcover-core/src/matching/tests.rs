@@ -55,6 +55,9 @@ fn an_isbn_10_is_also_looked_up_as_its_isbn_13_and_back() {
     // zero to a spreadsheet.
     assert_eq!(isbn_forms("=\"0441013597\"").unwrap()[0], "0441013597");
     assert_eq!(isbn_forms("441013597").unwrap()[0], "0441013597");
+    // An ISBN-10's check digit isn't checked: its ISBN-13 is built from the
+    // first nine digits, so a mistyped last digit still finds the book.
+    assert_eq!(isbn_forms("0441013590").unwrap()[1], "9780441013593");
     // A 979 ISBN has no ISBN-10.
     assert_eq!(
         isbn_forms("979-10-90636-07-1"),

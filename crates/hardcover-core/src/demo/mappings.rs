@@ -2,25 +2,37 @@
 //! other platforms' ids, over the catalogue.
 //!
 //! The ISBNs are the catalogue editions' own (`isbn_13`, from Hardcover),
-//! with the ISBN-10 a 978 one has. The mappings: the four Goodreads ids for
-//! Dune, Project Hail Mary and The Way of Kings are the ones Hardcover maps
-//! to those books (read live, 2026-12-04, two of them to Dune; which id is
-//! which book is ours, not checked); the rest are made up but shaped as
-//! Hardcover stores them (Goodreads digits, an Open Library `/books/OL…M`
-//! path; StoryGraph's form is unverified). One row has no edition, as the
-//! schema allows. No book is a merged duplicate: `canonical_id` is null.
+//! with the ISBN-10 a 978 one has, and [`ISBNS`]: Dune's and The Way of
+//! Kings' (the catalogue lists no editions for either). The mappings: the
+//! four Goodreads ids Hardcover maps to Dune (two), Project Hail Mary and The
+//! Way of Kings, each with its book and edition as read live (2026-12-04);
+//! the rest are made up but shaped as Hardcover stores them (Goodreads
+//! digits, an Open Library `/books/OL…M` path; StoryGraph's form is
+//! unverified). One row has no edition, as the schema allows. No book is a
+//! merged duplicate: `canonical_id` is null.
+//!
+//! The editions of Dune and The Way of Kings named here are Hardcover's, not
+//! among the demo's editions of those books (one stand-in each), so the
+//! demo's edition tools don't know them.
 
 use serde_json::{Value, json};
 
 use super::{Book, Catalogue, book_summary};
 use crate::matching::isbn10;
 
+/// `(edition_id, isbn_13, isbn_10, book_id)`: editions by ISBN of books the
+/// catalogue lists none for, as Hardcover has them (read live, 2026-12-04).
+const ISBNS: &[(i64, &str, Option<&str>, i64)] = &[
+    (32_171_448, "9780441172719", None, 312_460),
+    (3_134_360, "9780765326355", Some("0765326353"), 386_446),
+];
+
 /// `(id, platform_id, external_id, book_id, edition_id)`.
 const MAPPINGS: &[(i64, i64, &str, i64, Option<i64>)] = &[
-    (1, 1, "44767458", 312_460, None),
-    (2, 1, "1833102", 312_460, None),
+    (1, 1, "44767458", 312_460, Some(30_426_294)),
+    (2, 1, "1833102", 312_460, Some(18_915_121)),
     (3, 1, "54493401", 427_578, Some(3_274_049)),
-    (4, 1, "7235533", 386_446, None),
+    (4, 1, "7235533", 386_446, Some(3_134_360)),
     (5, 1, "90000001", 428_023, Some(12_605_395)),
     (6, 1, "90000002", 98_065, Some(30_399_824)),
     (7, 27, "a1b2c3d4-0000-4000-8000-000000292354", 292_354, None),
@@ -72,6 +84,19 @@ pub(super) fn editions_by_isbn(catalogue: &Catalogue, vars: &Value) -> Value {
             })
         })
         .collect();
+    rows.extend(ISBNS.iter().filter_map(|(id, isbn_13, isbn_10, book)| {
+        let found = wanted
+            .iter()
+            .any(|w| w == isbn_13 || Some(w.as_str()) == *isbn_10);
+        let book = catalogue.book(*book).filter(|_| found)?;
+        let row = json!({
+            "id": id,
+            "isbn_13": isbn_13,
+            "isbn_10": isbn_10,
+            "book": match_book(book),
+        });
+        Some((*id, row))
+    }));
     rows.sort_by_key(|(id, _)| *id);
     let rows: Vec<Value> = rows.into_iter().take(limit(vars)).map(|(_, r)| r).collect();
     json!({ "editions": rows })
