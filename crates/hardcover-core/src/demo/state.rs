@@ -3,7 +3,7 @@
 //! built, with every day offset turned into a date from that day; writes
 //! change it in memory, and nothing outlives the client.
 
-use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Timelike, Utc};
 use serde_json::{Value, json};
 
 use super::{Book, CATALOGUE, Catalogue, DemoEdition, ListItem, SeedEntry, SeedGoal, SeedList};
@@ -136,9 +136,21 @@ pub(super) enum Length {
     Seconds(u32),
 }
 
+/// `at` with its minutes, seconds and fraction dropped.
+fn start_of_hour(at: DateTime<FixedOffset>) -> DateTime<FixedOffset> {
+    at.with_minute(0)
+        .and_then(|t| t.with_second(0))
+        .and_then(|t| t.with_nanosecond(0))
+        .unwrap_or(at)
+}
+
 impl State {
     pub(super) fn new(catalogue: &Catalogue, clock: Clock) -> Self {
-        let now = clock.now();
+        // The seed's times count from the start of the hour, not this very
+        // moment: two clients built a moment apart (a test's two launches)
+        // then seed the same library, so a sync finds the cached copy
+        // unchanged rather than every `updated_at` a second later.
+        let now = start_of_hour(clock.now());
         let today = now.date_naive();
         let day = |offset: i64| today + Duration::days(offset);
         let library = catalogue
