@@ -231,8 +231,10 @@ pub struct JournalEntry {
 }
 
 impl JournalEntry {
-    /// The row, or `None` if it has no id or time.
-    fn from_raw(row: &Value) -> Option<Self> {
+    /// A `reading_journals` row as Hardcover sends it, or `None` if it has
+    /// no id or time. Whose row it is isn't checked here.
+    #[must_use]
+    pub fn from_row(row: &Value) -> Option<Self> {
         let id = row.get("id").and_then(as_i64)?;
         let at = row
             .get("action_at")
@@ -414,7 +416,7 @@ impl Client {
                         continue;
                     }
                 }
-                match JournalEntry::from_raw(row) {
+                match JournalEntry::from_row(row) {
                     Some(entry) => read.entries.push(entry),
                     None => read.skipped += 1,
                 }

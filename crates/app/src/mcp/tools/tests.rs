@@ -314,6 +314,8 @@ fn signed_out_every_tool_says_to_sign_in(cx: &mut TestAppContext) {
         ("search", json!({ "query": "dune" })),
         ("book", json!({ "book_id": DUNE })),
         ("open_in_app", json!({ "book_id": DUNE })),
+        ("reading_log", json!({})),
+        ("search_notes", json!({ "query": "dune" })),
     ] {
         let (kind, message) = error(tool, args, cx);
         assert_eq!(kind, ErrorKind::NotSignedIn, "{tool}");
