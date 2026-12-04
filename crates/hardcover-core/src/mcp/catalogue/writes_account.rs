@@ -499,10 +499,11 @@ pub(super) fn tools() -> Vec<Tool> {
             title: "Mark a book owned",
             description: "Puts a book in the library on the reader's Owned list (`owned`: true, \
                 as the entry's edition, which needs one) or takes every edition of it off \
-                (false). Hardcover shows adding one in the reader's activity, and taking one off \
-                can't be undone without showing it again, so the reader is asked in Hardcover \
-                Desktop's window first either way; if they decline, nothing changes and the \
-                call fails saying so.",
+                (false). Hardcover shows adding one in the reader's activity, so the reader is \
+                asked in Hardcover Desktop's window first, as they are when taking off more \
+                than the entry's own edition; if they decline, nothing changes and the call \
+                fails saying so. Taking off the entry's own edition alone can be undone from \
+                the app's notification.",
             input_schema: input(
                 json!({ "book_id": id_schema(), "owned": boolean() }),
                 &["book_id", "owned"],

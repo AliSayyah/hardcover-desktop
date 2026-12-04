@@ -163,7 +163,7 @@ async fn follows_known(
         cx,
         |cx| {
             model.update(cx, |m, cx| {
-                if !m.known_this_run() {
+                if !m.known_this_run() && m.status() != LoadStatus::Loading {
                     m.request(Demand::Shown, cx);
                 }
             });
@@ -333,8 +333,10 @@ async fn list_of(
         cx,
         |cx| {
             lists.update(cx, |m, cx| {
-                if !m.lists_known_this_run() {
-                    m.load(cx);
+                if !m.lists_known_this_run() && m.status() != LoadStatus::Loading {
+                    // Now, unless on its way: a write may have stamped the saved
+                    // copy fresh.
+                    m.retry(cx);
                 }
             });
         },
@@ -649,9 +651,12 @@ pub fn create_list(
             |cx| Ok(lists.update(cx, |m, cx| m.create(draft, None, cx))),
         )
         .await?;
-        let list = list_of(&lists, id, &context, cx).await?;
+        // The write put it in the model: a fetch now could still miss it.
         let said = format!("created the list {name}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        let list = cx
+            .update(|cx| lists.read(cx).list(id).cloned())
+            .ok_or_else(|| created_unseen(&said, id))?;
         Ok(list_answer(
             &list,
             None,
@@ -802,8 +807,10 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
             cx,
             |cx| {
                 lists.update(cx, |m, cx| {
-                    if !m.lists_known_this_run() {
-                        m.load(cx);
+                    if !m.lists_known_this_run() && m.status() != LoadStatus::Loading {
+                        // Now, unless on its way: a write may have stamped the saved
+                        // copy fresh.
+                        m.retry(cx);
                     }
                     m.ensure_book(book, cx);
                 });
@@ -869,12 +876,31 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
             },
         );
         task.await?;
+        // The entry's own edition alone, taken off without a question, goes
+        // back as the Owned list's page puts a row back.
+        let undo = match agreed.rows.as_slice() {
+            [row] if !owned && agreed.question.is_none() => {
+                let (lists, row) = (lists.clone(), *row);
+                Some(
+                    Box::new(move |window: &mut gpui_kit::Window, cx: &mut App| {
+                        if lists.read(cx).is_on(row.list_id, book) != Some(false) {
+                            return;
+                        }
+                        let task = lists.update(cx, |m, cx| {
+                            m.add(row.list_id, book, row.edition_id, row.position, cx)
+                        });
+                        notify_failure(task, "Couldn't put the book back", window, cx);
+                    }) as Undo,
+                )
+            }
+            _ => None,
+        };
         let said = if owned {
             format!("added {} to your Owned list", quoted(&title))
         } else {
             format!("took {} off your Owned list", quoted(&title))
         };
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
         Ok(answer(true, format!("Done: {said}.")))
     })
 }
@@ -894,6 +920,8 @@ fn owned_rows(model: &ListsModel, book: BookId) -> Option<Vec<hardcover_core::Li
 struct OwnedChange {
     /// The entry's edition: what is marked owned.
     edition: Option<EditionId>,
+    /// The book's rows on the Owned list now: what taking it off takes.
+    rows: Vec<ListMembership>,
     /// What the reader is asked first, if anything.
     question: Option<Question>,
 }
@@ -933,29 +961,31 @@ fn owned_plan(
             danger: false,
         })
     } else {
-        // Taking off the entry's own edition asks too, unlike the switch:
-        // there is no Undo, since putting it back is announced again.
-        let (heading, description) = match editions_beyond_own(&rows, edition.map(|e| e.id)) {
-            Some(count) => {
-                let (heading, description) = remove_owned_copy(title, count);
-                (heading.to_string(), description)
+        // As the switch: only more than the entry's own edition asks; that
+        // one alone has Undo.
+        editions_beyond_own(&rows, edition.map(|e| e.id)).map(|count| {
+            let (heading, description) = remove_owned_copy(title, count);
+            Question {
+                title: heading.to_string(),
+                description: description.to_owned(),
+                ok: "Remove",
+                danger: true,
             }
-            None => (
-                format!("Remove {} from your Owned list?", quoted(title)),
-                "Putting it back adds it to your activity again, which others may see.",
-            ),
-        };
-        Some(Question {
-            title: heading,
-            description: description.to_owned(),
-            ok: "Remove",
-            danger: true,
         })
     };
     Ok(Some(OwnedChange {
         edition: edition.map(|e| e.id),
+        rows,
         question,
     }))
+}
+
+/// A list or goal the write made, which the model doesn't show: it was
+/// made all the same.
+fn created_unseen(said: &str, id: impl std::fmt::Display) -> CallError {
+    CallError::failed(format!(
+        "Done: {said} ({id}), but Hardcover Desktop doesn't show it yet. Don't create it again."
+    ))
 }
 
 fn changed_meanwhile() -> CallError {
@@ -1008,8 +1038,10 @@ async fn goal_of(
         cx,
         |cx| {
             goals.update(cx, |m, cx| {
-                if !m.known_this_run() {
-                    m.load(cx);
+                if !m.known_this_run() && m.status() != LoadStatus::Loading {
+                    // Now, unless on its way: a write may have stamped the saved
+                    // copy fresh.
+                    m.retry(cx);
                 }
             });
         },
@@ -1072,9 +1104,12 @@ pub fn create_goal(
             |cx| Ok(goals.update(cx, |m, cx| m.create(goal, cx))),
         )
         .await?;
-        let goal = goal_of(&goals, id, &context, cx).await?;
+        // The write put it in the model: a fetch now could still miss it.
         let said = format!("created a reading goal: {description}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        let goal = cx
+            .update(|cx| goals.read(cx).goal(id).cloned())
+            .ok_or_else(|| created_unseen(&said, id))?;
         Ok(goal_answer(
             &goal,
             true,
@@ -1120,7 +1155,14 @@ pub fn update_goal(
             },
         );
         task.await?;
-        let goal = goal_of(&goals, goal.id, &context, cx).await?;
+        // As the write left it in the model; a fetch now could be older.
+        let goal = cx
+            .update(|cx| goals.read(cx).goal(goal.id).cloned())
+            .unwrap_or_else(|| {
+                let mut goal = goal.clone();
+                goal.target = target;
+                goal
+            });
         let said = format!("changed the {period} reading goal's target to {target}");
         cx.update(|cx| announce(format!("{who} {said}"), None, cx));
         Ok(goal_answer(&goal, true, format!("Done: {said}.")))

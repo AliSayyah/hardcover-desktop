@@ -126,7 +126,7 @@ impl FollowsModel {
     /// The follows were read (or written) this run: not only the last
     /// launch's saved copy, which may be out of date.
     pub fn known_this_run(&self) -> bool {
-        self.followed().is_some() && !self.follows.is_from_disk(&())
+        self.followed().is_some() && self.follows.has_fetched(&())
     }
 
     /// Shows `follows` as the last launch's saved copy, for the tests.

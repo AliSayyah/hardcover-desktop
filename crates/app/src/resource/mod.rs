@@ -165,6 +165,9 @@ struct Slot<V> {
     flight: Option<Flight>,
     /// `value` came from the disk and nothing has replaced it this run.
     from_disk: bool,
+    /// A fetch has landed a value this run (a write's own result doesn't
+    /// count: it may be a saved copy with the write applied).
+    fetched: bool,
 }
 
 impl<V> Default for Slot<V> {
@@ -176,6 +179,7 @@ impl<V> Default for Slot<V> {
             generation: 0,
             flight: None,
             from_disk: false,
+            fetched: false,
         }
     }
 }
@@ -324,10 +328,10 @@ where
         status
     }
 
-    /// `key`'s value came from the disk (the last launch's copy) and
-    /// nothing has replaced it this run.
-    pub fn is_from_disk(&self, key: &K) -> bool {
-        self.slots.get(key).is_some_and(|s| s.from_disk)
+    /// A fetch of `key` has landed a value this run: what is shown isn't
+    /// only the last launch's saved copy, or one with a write applied.
+    pub fn has_fetched(&self, key: &K) -> bool {
+        self.slots.get(key).is_some_and(|s| s.fetched)
     }
 
     /// A request for `key` is in flight.
@@ -602,6 +606,7 @@ where
             Outcome::Value(value) => {
                 slot.failure = None;
                 slot.from_disk = false;
+                slot.fetched = true;
                 if slot.value.as_deref() == Some(&value) {
                     return Some(Landing::Same);
                 }

@@ -146,9 +146,10 @@ impl GoalsModel {
     }
 
     /// The goals were fetched this run, not only the last launch's saved
-    /// copy shown: a goal made on the website since is among them.
+    /// copy shown (with a write applied, maybe): a goal made on the website
+    /// since is among them.
     pub fn known_this_run(&self) -> bool {
-        self.goals.value(&()).is_some() && !self.goals.is_from_disk(&())
+        self.goals.value(&()).is_some() && self.goals.has_fetched(&())
     }
 
     /// Shows `goals` as the last launch's saved copy, as if nothing had been

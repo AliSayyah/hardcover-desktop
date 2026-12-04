@@ -296,15 +296,16 @@ impl ListsModel {
     }
 
     /// The lists were fetched this run, not only the last launch's saved
-    /// copy shown: a list made on the website since is among them.
+    /// copy shown (with a write applied, maybe): a list made on the website
+    /// since is among them.
     pub fn lists_known_this_run(&self) -> bool {
-        self.lists.value(&()).is_some() && !self.lists.is_from_disk(&())
+        self.lists.value(&()).is_some() && self.lists.has_fetched(&())
     }
 
     /// [`Self::rows_for`] from what was fetched this run only: never the
     /// last launch's saved index, which may miss a book put on a list since.
     pub fn rows_this_run(&self, book: BookId) -> Option<Vec<ListMembership>> {
-        if self.book_rows.value(&book).is_none() && self.index.is_from_disk(&()) {
+        if !self.book_rows.has_fetched(&book) && !self.index.has_fetched(&()) {
             return None;
         }
         self.rows_for(book)

@@ -802,21 +802,23 @@ fn marking_a_book_owned_asks_first(cx: &mut TestAppContext) {
         .read_with(cx, |m, _| m.owned_rows(BookId::new(book)));
     assert!(rows.is_some_and(|r| !r.is_empty()));
 
-    // Taking the entry's own edition off asks too: putting it back would be
-    // announced again, so there is no Undo.
-    let slot = start(
-        "set_owned",
-        json!({ "book_id": book, "owned": false }),
-        None,
-        cx,
-    );
-    decline(cx);
-    let e = reply(&slot, cx).expect_err("declined");
-    assert_eq!(e.kind, ErrorKind::Declined);
-    let rows = ws
-        .lists
-        .read_with(cx, |m, _| m.owned_rows(BookId::new(book)));
-    assert!(rows.is_some_and(|r| !r.is_empty()), "still owned");
+    // Taking the entry's own edition off doesn't ask, as the switch
+    // doesn't: Undo puts it back.
+    let out = answer("set_owned", json!({ "book_id": book, "owned": false }), cx);
+    assert!(!dialog_open(cx), "no question");
+    assert_eq!(out.structured["changed"], true);
+    let owned_now = |cx: &mut VisualTestContext| {
+        ws.lists
+            .read_with(cx, |m, _| m.owned_rows(BookId::new(book)))
+            .is_some_and(|r| !r.is_empty())
+    };
+    assert!(!owned_now(cx));
+    let (text, undo) = shown::take().pop().unwrap();
+    assert!(text.ends_with("off your Owned list"), "{text}");
+    let undo = undo.expect("Undo").borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    assert!(owned_now(cx), "back on the Owned list");
 
     // Dune's owned edition isn't its entry's (it has none): taking it off
     // asks, as the Owned switch does.
@@ -1403,6 +1405,18 @@ fn lists_and_goals_dont_trust_the_saved_copies(cx: &mut TestAppContext) {
     ws.lists
         .update(cx, |m, _| m.hydrate_for_tests(Vec::new(), nothing()));
     ws.goals.update(cx, |m, _| m.hydrate_for_tests(Vec::new()));
+
+    // A list and a goal made on the saved copies answer from the model, as
+    // the write left it, and the copies with them applied still aren't
+    // this run's.
+    let out = answer("create_list", json!({ "name": "Summer" }), cx);
+    assert_eq!(out.structured["list"]["name"], "Summer", "{}", out.text);
+    assert_eq!(announced(), "Claude Code created the list “Summer”");
+    let out = answer("create_goal", json!({ "target": 7 }), cx);
+    assert_eq!(out.structured["goal"]["target"], 7, "{}", out.text);
+    assert!(announced().starts_with("Claude Code created a reading goal"));
+    assert!(ws.lists.read_with(cx, |m, _| !m.lists_known_this_run()));
+    assert!(ws.goals.read_with(cx, |m, _| !m.known_this_run()));
 
     let out = answer(
         "add_to_list",
