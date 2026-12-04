@@ -323,6 +323,138 @@ fn open_in_app_opens_books_and_lists(cx: &mut TestAppContext) {
     assert_eq!(series.structured["opened"], "series");
 }
 
+/// The assistants' pages, as the workspace keeps them.
+fn with_picks(cx: &mut TestAppContext) -> Entity<crate::picks::PicksModel> {
+    cx.update(crate::picks::PicksModel::init)
+}
+
+#[gpui_kit::test]
+fn show_books_opens_a_page_of_the_books_hardcover_knows(cx: &mut TestAppContext) {
+    let _model = signed_in(cx);
+    let picks = with_picks(cx);
+    let unknown = 990_000_001_i64;
+    let shown = answer(
+        "show_books",
+        json!({
+            "title": "Space, but kind",
+            "intro": "Two to start with.",
+            "books": [
+                { "book_id": HAIL_MARY, "reason": "A friendship that carries the plot." },
+                { "book_id": unknown, "reason": "Made up." },
+                { "book_id": DUNE },
+            ],
+        }),
+        cx,
+    );
+    assert_eq!(shown.structured["opened"], true);
+    assert_eq!(shown.structured["shown"], 2);
+    assert_eq!(shown.structured["unknown"], json!([unknown]));
+    assert!(shown.structured.get("still_loading").is_none());
+    assert!(shown.text.contains("with 2 books"), "{}", shown.text);
+    assert!(shown.text.contains(&unknown.to_string()), "{}", shown.text);
+
+    let page = picks.read_with(cx, |m, _| {
+        m.get(crate::picks::PicksId::first()).cloned().unwrap()
+    });
+    assert_eq!(page.title, "Space, but kind");
+    assert_eq!(page.intro.as_deref(), Some("Two to start with."));
+    assert_eq!(
+        page.assistant, "An AI assistant",
+        "the client named itself nothing"
+    );
+    assert_eq!(
+        page.books[0].1.as_deref(),
+        Some("A friendship that carries the plot.")
+    );
+    let catalog = cx.update(|cx| Catalog::global(cx).unwrap());
+    let books: Vec<i64> = catalog.picks.read_with(cx, |s, _| {
+        s.resource()
+            .value(&page.id)
+            .unwrap()
+            .iter()
+            .map(|b| b.id.get())
+            .collect()
+    });
+    assert_eq!(
+        books,
+        [HAIL_MARY, DUNE],
+        "the assistant's order, unknown left out"
+    );
+
+    // A second call is a page of its own.
+    let again = answer(
+        "show_books",
+        json!({ "title": "More", "books": [{ "book_id": DUNE }] }),
+        cx,
+    );
+    assert_eq!(again.structured["shown"], 1);
+    assert!(
+        picks.read_with(cx, |m, _| m.get(page.id).is_some()),
+        "kept for Back"
+    );
+}
+
+#[gpui_kit::test]
+fn show_books_whose_books_fail_still_opens_and_says_so(cx: &mut TestAppContext) {
+    let faults = hardcover_core::demo::Faults::parse("500").unwrap();
+    let _model = signed_in_with(hardcover_core::demo::client_with(&faults), cx);
+    let _picks = with_picks(cx);
+    let shown = answer(
+        "show_books",
+        json!({ "title": "T", "books": [{ "book_id": DUNE }] }),
+        cx,
+    );
+    assert_eq!(shown.structured["opened"], true);
+    assert_eq!(shown.structured["shown"], 0);
+    assert!(
+        shown.structured["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("Try again")),
+        "{:#}",
+        shown.structured
+    );
+}
+
+#[test]
+fn every_show_books_answer_keeps_to_its_schema() {
+    use super::app::{Landed, shown};
+    use hardcover_core::BookId;
+    let schema = &catalogue::tool("show_books").unwrap().output_schema;
+    let ids = [BookId::new(1), BookId::new(2), BookId::new(3)];
+    let found = [BookId::new(1)].into_iter().collect();
+    for landed in [
+        Landed::Books(found),
+        Landed::Failed("Hardcover didn't answer.".into()),
+        Landed::Loading,
+    ] {
+        let output = shown("T", &ids, landed);
+        catalogue::conforms(schema, &output.structured).unwrap();
+    }
+    let loading = shown("T", &ids, Landed::Loading);
+    assert_eq!(loading.structured["still_loading"], true);
+    assert_eq!(loading.structured["shown"], 3);
+    let some = shown(
+        "T",
+        &ids,
+        Landed::Books([BookId::new(1)].into_iter().collect()),
+    );
+    assert!(
+        some.text
+            .contains("books 2, 3, so the page leaves them out"),
+        "{}",
+        some.text
+    );
+}
+
+#[gpui_kit::test]
+fn show_books_checks_its_arguments_first(cx: &mut TestAppContext) {
+    let _model = signed_in(cx);
+    let _picks = with_picks(cx);
+    let (kind, message) = error("show_books", json!({ "title": "T", "books": [] }), cx);
+    assert_eq!(kind, ErrorKind::InvalidArguments);
+    assert!(message.contains("at least one"), "{message}");
+}
+
 #[gpui_kit::test]
 fn signed_out_every_tool_says_to_sign_in(cx: &mut TestAppContext) {
     for (tool, args) in [
@@ -333,6 +465,10 @@ fn signed_out_every_tool_says_to_sign_in(cx: &mut TestAppContext) {
         ("open_in_app", json!({ "book_id": DUNE })),
         ("reading_log", json!({})),
         ("search_notes", json!({ "query": "dune" })),
+        (
+            "show_books",
+            json!({ "title": "T", "books": [{ "book_id": DUNE }] }),
+        ),
     ] {
         let (kind, message) = error(tool, args, cx);
         assert_eq!(kind, ErrorKind::NotSignedIn, "{tool}");

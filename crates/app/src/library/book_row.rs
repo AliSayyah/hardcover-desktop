@@ -12,6 +12,9 @@
 //!   rating with its gold star, a release year); in a catalogue, the
 //!   `StatusChip` (its icon alone in a narrow list, [`BookRow::compact`]).
 //!   The figures turn from `fg-muted` to `fg` on the selected row.
+//! - on an assistant's page, why the book is there under the author, a
+//!   muted caption of at most two lines ([`BookRow::reason`]); every row of
+//!   such a list keeps the room of two, so the rows are one height.
 
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
@@ -21,9 +24,10 @@ use gpui_kit::{
 use hardcover_core::{BookSummary, LibraryEntry, ReadingStatus};
 use std::fmt::Write as _;
 
+use crate::bidi::WrappingText;
 use crate::chip::{StatusChip, StatusIconChip};
 use crate::cover::{Cover, CoverSize};
-use crate::design::{TypeRoles as _, colors};
+use crate::design::{TypeRole, TypeRoles as _, colors};
 use crate::format::{authors_text, progress_summary, rating_text};
 use crate::ui::{Avatar, Lane, Meter, SkeletonRow};
 
@@ -68,7 +72,13 @@ pub struct BookRow {
     trailing: Trailing,
     selected: bool,
     compact: bool,
+    /// Why the book is here, and whether the row keeps room for it.
+    reason: Option<SharedString>,
+    reason_room: bool,
 }
+
+/// Lines a [`BookRow::reason`] takes at most.
+pub const REASON_LINES: usize = 2;
 
 impl BookRow {
     /// A row on a library shelf.
@@ -101,6 +111,8 @@ impl BookRow {
             trailing,
             selected: false,
             compact: false,
+            reason: None,
+            reason_room: false,
         }
     }
 
@@ -128,6 +140,8 @@ impl BookRow {
             trailing: status.map_or(Trailing::None, Trailing::Status),
             selected: false,
             compact: false,
+            reason: None,
+            reason_room: false,
         }
     }
 
@@ -145,6 +159,8 @@ impl BookRow {
             trailing: Trailing::None,
             selected: false,
             compact: false,
+            reason: None,
+            reason_room: false,
         }
     }
 
@@ -158,12 +174,25 @@ impl BookRow {
             trailing: Trailing::None,
             selected: false,
             compact: false,
+            reason: None,
+            reason_room: false,
         }
     }
 
     /// Whether the row is the selected one: its figures turn to ink.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// Why the book is in the list (an assistant's page): a muted caption
+    /// under the author, at most [`REASON_LINES`] lines. With `room`, the
+    /// row keeps those lines even without a reason, so every row of a list
+    /// whose rows may have one is the same height (the kit's list measures
+    /// one row for all).
+    pub fn reason(mut self, reason: Option<SharedString>, room: bool) -> Self {
+        self.reason_room = room || reason.is_some();
+        self.reason = reason;
         self
     }
 
@@ -238,8 +267,26 @@ impl RenderOnce for BookRow {
                 Some(Lane::fit().child(StatusChip(status)).into_any_element())
             }
         };
-        h_flex()
-            .w_full()
+        #[expect(clippy::cast_precision_loss, reason = "two lines")]
+        let reason_height = TypeRole::Caption.line_height() * REASON_LINES as f32;
+        let reason = self.reason_room.then(|| {
+            div()
+                .caption(cx)
+                .h(reason_height)
+                .overflow_hidden()
+                .children(
+                    self.reason
+                        .map(|reason| WrappingText::new(reason).line_clamp(REASON_LINES)),
+                )
+        });
+        // A row with a reason is taller than its cover: the cover stays at
+        // the top, beside the title.
+        let row = if self.reason_room {
+            h_flex().items_start()
+        } else {
+            h_flex()
+        };
+        row.w_full()
             .gap_3()
             .child(lead)
             .child(
@@ -253,7 +300,8 @@ impl RenderOnce for BookRow {
                             .text_color(colors.fg_muted)
                             .truncate()
                             .child(self.secondary),
-                    ),
+                    )
+                    .children(reason),
             )
             .children(lane)
     }

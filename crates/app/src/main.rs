@@ -23,6 +23,7 @@ mod library;
 mod lists;
 mod mcp;
 mod notify;
+mod picks;
 mod preferences;
 mod resource;
 mod search;
