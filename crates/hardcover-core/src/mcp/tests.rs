@@ -614,7 +614,10 @@ fn the_list_gives_a_writes_entry_by_reference_and_everything_else_whole() {
             "status": "read", "has_notes": false, "reads": [], "rating": 4.5,
         },
     });
+    let advertised = set_rating.advertised_output_schema();
     assert!(catalogue::conforms(&set_rating.output_schema, &answer).is_ok());
+    assert!(catalogue::conforms(&advertised, &answer).is_ok());
+    assert!(set_rating.check_answer(&answer).is_ok());
     for (name, required) in [("book_id", "book_id"), ("entry", "reads")] {
         let mut broken = answer.clone();
         if name == "entry" {
@@ -623,6 +626,75 @@ fn the_list_gives_a_writes_entry_by_reference_and_everything_else_whole() {
             broken.as_object_mut().unwrap().remove(required);
         }
         assert!(catalogue::conforms(&set_rating.output_schema, &broken).is_err());
+        assert!(catalogue::conforms(&advertised, &broken).is_err());
+    }
+    // A field the full schema doesn't have still fails the check.
+    let mut extra = answer.clone();
+    extra["entry"]["shelf"] = json!("read");
+    assert!(catalogue::conforms(&advertised, &extra).is_ok());
+    assert!(set_rating.check_answer(&extra).is_err());
+}
+
+/// Every keyword of `schema` and its nested schemas, `properties`' names
+/// left out.
+fn keywords(schema: &Value, out: &mut std::collections::BTreeSet<String>) {
+    match schema {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if key == "properties" {
+                    for property in value.as_object().unwrap().values() {
+                        keywords(property, out);
+                    }
+                } else {
+                    out.insert(key.clone());
+                    keywords(value, out);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| keywords(v, out)),
+        _ => {}
+    }
+}
+
+/// Whether `schema` has an object schema that lists no `properties`.
+fn has_open_object(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => {
+            (map.get("type") == Some(&json!("object")) && !map.contains_key("properties"))
+                || map.values().any(has_open_object)
+        }
+        Value::Array(items) => items.iter().any(has_open_object),
+        _ => false,
+    }
+}
+
+#[test]
+fn the_answer_check_is_as_strict_as_a_client_validating_the_list() {
+    // `conforms` checks these keywords and no others, so a client
+    // validating an answer against the advertised schema with a real JSON
+    // Schema validator accepts every answer `check_answer` accepts.
+    let checked: std::collections::BTreeSet<String> = [
+        "type",
+        "properties",
+        "required",
+        "items",
+        "enum",
+        "description",
+    ]
+    .map(str::to_owned)
+    .into();
+    for tool in catalogue::tools() {
+        let mut used = std::collections::BTreeSet::new();
+        keywords(&tool.advertised_output_schema(), &mut used);
+        assert!(
+            used.is_subset(&checked),
+            "{}: {:?}",
+            tool.name,
+            used.difference(&checked).collect::<Vec<_>>()
+        );
+        // Only the advertised stand-in is open: the full schema names every
+        // field an answer may have.
+        assert!(!has_open_object(&tool.output_schema), "{}", tool.name);
     }
 }
 

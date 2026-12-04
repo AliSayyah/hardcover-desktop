@@ -145,7 +145,7 @@ fn answer(tool: &str, args: Value, cx: &mut TestAppContext) -> ToolOutput {
     let spec = catalogue::tool(tool).unwrap();
     (spec.validate)(args.as_object().unwrap()).unwrap();
     let output = call(tool, args, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
-    if let Err(e) = catalogue::conforms(&spec.output_schema, &output.structured) {
+    if let Err(e) = spec.check_answer(&output.structured) {
         panic!(
             "{tool}'s answer breaks its schema: {e}\n{:#}",
             output.structured
@@ -273,8 +273,10 @@ fn stats_say_when_some_genres_are_missing() {
         partial: Some("Hardcover didn't answer.".to_owned()),
     };
     let output = super::reading::stats_output(&stats, &[], Ok(genres));
-    let schema = &catalogue::tool("stats").unwrap().output_schema;
-    catalogue::conforms(schema, &output.structured).unwrap();
+    catalogue::tool("stats")
+        .unwrap()
+        .check_answer(&output.structured)
+        .unwrap();
     assert_eq!(
         output.structured["genres_partial"],
         "Hardcover didn't answer."

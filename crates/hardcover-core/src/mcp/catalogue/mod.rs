@@ -160,6 +160,19 @@ impl Tool {
         }
         schema
     }
+
+    /// Checks an answer (its `structuredContent`) against both the full
+    /// output schema and the one `tools/list` gives, which a client may
+    /// validate it with.
+    ///
+    /// # Errors
+    ///
+    /// Returns where the answer breaks either schema.
+    pub fn check_answer(&self, structured: &Value) -> Result<(), String> {
+        conforms(&self.output_schema, structured)?;
+        conforms(&self.advertised_output_schema(), structured)
+            .map_err(|e| format!("against the advertised schema: {e}"))
+    }
 }
 
 /// Every tool, in the order `tools/list` gives them.
@@ -299,7 +312,11 @@ pub(crate) fn input(properties: Value, required: &[&str]) -> Value {
 
 /// Checks `value` against `schema`, for the subset of JSON Schema the
 /// catalogue's output schemas use: `type`, `properties`, `required`, `items`
-/// and `enum`. The app's tests check every handler's answer with it.
+/// and `enum`. Stricter than JSON Schema in one way: an object schema that
+/// lists `properties` takes no others. One that lists none (the entry a
+/// write answers, as `tools/list` gives it) takes any, as JSON Schema does.
+/// The app's tests check every handler's answer with it, through
+/// [`Tool::check_answer`].
 ///
 /// # Errors
 ///
@@ -341,11 +358,14 @@ fn conforms_at(path: &str, schema: &Value, value: &Value) -> Result<(), String> 
                 return Err(format!("{path} lacks `{name}`"));
             }
         }
-        let properties = schema.get("properties").and_then(Value::as_object);
-        for (name, field) in object {
-            match properties.and_then(|p| p.get(name)) {
-                Some(field_schema) => conforms_at(&format!("{path}.{name}"), field_schema, field)?,
-                None => return Err(format!("{path}.{name} is not in the schema")),
+        if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+            for (name, field) in object {
+                match properties.get(name) {
+                    Some(field_schema) => {
+                        conforms_at(&format!("{path}.{name}"), field_schema, field)?;
+                    }
+                    None => return Err(format!("{path}.{name} is not in the schema")),
+                }
             }
         }
     }
