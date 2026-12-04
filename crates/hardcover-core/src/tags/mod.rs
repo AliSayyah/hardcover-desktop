@@ -18,6 +18,7 @@
 //! The shelf filter uses the same line ([`has_mood`]), so a book filtered
 //! by a mood always shows that mood.
 
+mod clean;
 mod genre;
 #[cfg(test)]
 mod tests;
@@ -28,6 +29,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub use crate::api::TagId;
+pub use clean::{Category, CleanTag, clean};
 pub use genre::{
     BROWSE_GENRES, BookGenres, BrowseGenre, Genre, Kind, MIN_GENRE_VOTES, browse_genre, genre_key,
     genre_words, kind_of,
@@ -715,7 +717,39 @@ fn lean(votes: &BookVotes, pair: TraitPair) -> Option<CharacterLean> {
         })
 }
 
-// ----- the book page's other tags -----
+// ----- the book page's tags -----
+
+/// What the book page shows of `cached_tags`, each list [`clean`]ed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PageTags {
+    pub genres: Vec<String>,
+    pub moods: Vec<String>,
+    /// [`other_tags`].
+    pub tags: Vec<String>,
+    pub content_warnings: Vec<String>,
+}
+
+impl PageTags {
+    /// From `(name, votes)` per category, as `cached_tags` lists them.
+    pub fn from_cached(mut votes: impl FnMut(Category) -> Vec<(String, u32)>) -> Self {
+        let genres = clean(Category::Genre, votes(Category::Genre));
+        let names =
+            |tags: Vec<CleanTag>| -> Vec<String> { tags.into_iter().map(|t| t.name).collect() };
+        Self {
+            tags: names(other_tags(
+                clean(Category::Tag, votes(Category::Tag)),
+                &genres,
+            )),
+            genres: names(genres),
+            moods: names(clean(Category::Mood, votes(Category::Mood))),
+            content_warnings: clean(Category::ContentWarning, votes(Category::ContentWarning))
+                .into_iter()
+                .map(|t| t.name)
+                .collect(),
+        }
+    }
+}
 
 /// The tags of `cached_tags.Tag` worth showing as the book page's "Other
 /// tags", in their order: those left after taking out the vote tags and the
@@ -726,24 +760,26 @@ fn lean(votes: &BookVotes, pair: TraitPair) -> Option<CharacterLean> {
 /// both listed ("Diverse Characters" beside "Not Diverse Characters"), and
 /// "N/A driven" where readers didn't pick a drive; the rest is free text,
 /// some of it a genre again in lower case ("fantasy", "science fiction").
-/// A tag is a vote tag when it names a mood, a pace, a drive or a character
-/// trait, or ends in "driven", whatever its case.
+/// A tag is a vote tag when it names a mood, a pace (also as "fast-paced"),
+/// a drive or a character trait, or ends in "driven", whatever its case and
+/// punctuation.
 #[must_use]
-pub fn other_tags(tags: Vec<String>, genres: &[String]) -> Vec<String> {
-    let genre_keys: Vec<String> = genres.iter().map(|g| genre_key(g)).collect();
+pub fn other_tags(tags: Vec<CleanTag>, genres: &[CleanTag]) -> Vec<CleanTag> {
     tags.into_iter()
-        .filter(|t| !is_vote_tag(t) && !genre_keys.contains(&genre_key(t)))
+        .filter(|t| !is_vote_tag(&t.key) && !genres.iter().any(|g| g.key == t.key))
         .collect()
 }
 
-/// Whether `name` is one of the tags readers vote for on a book (a mood, a
-/// pace, a drive or a character trait), in any case; any "… driven" counts.
-fn is_vote_tag(name: &str) -> bool {
-    let name = name.trim().to_lowercase();
-    let named = |n: &str| n.to_lowercase() == name;
-    name.ends_with(" driven")
+/// Whether a tag, by its [`genre_key`], is one of the tags readers vote
+/// for on a book (a mood, a pace, a drive or a character trait); any
+/// "… driven" counts, and a pace as "fast-paced" too.
+fn is_vote_tag(key: &str) -> bool {
+    let named = |n: &str| genre_key(n) == key;
+    key.ends_with(" driven")
         || Mood::ALL.iter().any(|m| named(m.name()))
-        || Pace::ALL.iter().any(|p| named(p.name()))
+        || Pace::ALL
+            .iter()
+            .any(|p| named(p.name()) || named(&format!("{}-paced", p.name())))
         || Drive::ALL.iter().any(|d| named(d.name()))
         || CharacterTrait::ALL.iter().any(|c| named(c.name()))
 }

@@ -504,7 +504,12 @@ fn book_details_parse() {
         "editions_count": 12,
         "ratings_count": 34,
         "cached_tags": {
-            "Genre": [{"tag": "Science Fiction", "count": 5}, {"tag": "Adventure", "count": 2}],
+            "Genre": [
+                {"tag": "Science Fiction", "count": 5},
+                {"tag": "[\"Adventure\"", "count": 3},
+                {"tag": "sci-fi", "count": 1},
+                {"tag": "Space", "count": 2}
+            ],
             "Mood": [{"tag": "tense", "count": 3}],
             "Tag": [],
             "Content Warning": [{"tag": "Violence", "count": 1}]
@@ -524,7 +529,8 @@ fn book_details_parse() {
     assert_eq!(d.summary.title, "Detailed");
     assert_eq!(d.description.as_deref(), Some("A synthetic description."));
     assert_eq!(d.release_date.unwrap().to_string(), "1999-05-06");
-    assert_eq!(d.genres, vec!["Science Fiction", "Adventure"]);
+    // Cleaned: spellings merged, quotes gone.
+    assert_eq!(d.genres, vec!["Science Fiction", "Adventure", "Space"]);
     assert_eq!(d.moods, vec!["tense"]);
     assert_eq!(d.tags, [] as [String; 0]);
     assert_eq!(d.content_warnings, vec!["Violence"]);

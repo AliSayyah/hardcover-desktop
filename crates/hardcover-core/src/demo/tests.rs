@@ -1351,7 +1351,7 @@ fn unbuilt_and_missing_system_vibes() {
 
 #[test]
 fn every_demo_book_has_its_real_votes_and_line() {
-    use crate::tags::{mood_line, rarely};
+    use crate::tags::{Category, clean, mood_line, rarely};
     let expected: Value =
         serde_json::from_str(include_str!("../tags/fixtures/expected-lines.json")).unwrap();
     let counts: Value =
@@ -1408,8 +1408,15 @@ fn every_demo_book_has_its_real_votes_and_line() {
             "{}",
             book.title
         );
-        // Every genre the catalogue names, with its real votes.
-        assert_eq!(details.genres.len(), book.genres.len(), "{}", book.title);
+        // The genres the catalogue names, cleaned up as the page shows them.
+        let want: Vec<String> = clean(
+            Category::Genre,
+            book.genres.iter().map(|g| (g.name.as_str(), g.votes)),
+        )
+        .into_iter()
+        .map(|g| g.name)
+        .collect();
+        assert_eq!(details.genres, want, "{}", book.title);
     }
 }
 

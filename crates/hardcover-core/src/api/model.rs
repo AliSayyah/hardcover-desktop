@@ -944,7 +944,8 @@ pub struct BookDetails {
     pub release_date: Option<Date>,
     /// Featured series first.
     pub series: Vec<SeriesRef>,
-    /// Top community genres (`cached_tags.Genre`), most-voted first.
+    /// Top community genres (`cached_tags.Genre`), cleaned up
+    /// ([`crate::tags::clean`]), most-voted first.
     pub genres: Vec<String>,
     /// Top community moods (`cached_tags.Mood`).
     pub moods: Vec<String>,
