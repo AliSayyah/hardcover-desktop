@@ -1674,3 +1674,117 @@ fn the_journal_is_the_readers_own_and_honours_every_filter() {
     assert_eq!(first.entries[1].id, all.entries[1].id);
     assert_eq!(second.entries[0].id, all.entries[2].id);
 }
+
+// ----- matching -----
+
+/// `match_books` over the demo: an ISBN-10 found by its ISBN-13, the
+/// Goodreads ids Hardcover maps, Open Library and StoryGraph ids, a search,
+/// and nothing.
+#[test]
+fn books_match_by_isbn_outside_ids_and_search() {
+    use crate::matching::{Confidence, ItemMatch, MatchBudget, MatchItem, MatchedBy};
+    let client = pinned();
+    let item = |f: &dyn Fn(&mut MatchItem)| {
+        let mut item = MatchItem::default();
+        f(&mut item);
+        item
+    };
+    let items = [
+        // Project Hail Mary's hardcover, as an ISBN-10 with hyphens.
+        item(&|i| {
+            i.isbn = Some("0-593-13520-0".into());
+            i.title = Some("Project Hail Mary".into());
+        }),
+        item(&|i| i.goodreads_id = Some("44767458".into())),
+        item(&|i| i.goodreads_id = Some("https://www.goodreads.com/book/show/1833102".into())),
+        item(&|i| i.openlibrary_id = Some("OL9000001M".into())),
+        item(&|i| i.storygraph_id = Some("a1b2c3d4-0000-4000-8000-000000292354".into())),
+        item(&|i| {
+            i.title = Some("Circe".into());
+            i.author = Some("Miller, Madeline".into());
+        }),
+        item(&|i| {
+            i.title = Some("No Such Book".into());
+            i.isbn = Some("not an isbn".into());
+        }),
+    ];
+    let budget = MatchBudget {
+        stop_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        max_searches: 5,
+        cancelled: Default::default(),
+    };
+    let results = client.match_books(&items, &budget).unwrap();
+    let found: Vec<Option<(i64, Option<i64>, Confidence, MatchedBy)>> = results
+        .items
+        .iter()
+        .map(|m| match m {
+            ItemMatch::Found(m) => Some((
+                m.book.id.get(),
+                m.edition.map(EditionId::get),
+                m.confidence,
+                m.matched_by,
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            Some((
+                PROJECT_HAIL_MARY,
+                Some(3_274_049),
+                Confidence::Exact,
+                MatchedBy::Isbn
+            )),
+            Some((312_460, None, Confidence::Exact, MatchedBy::Goodreads)),
+            Some((312_460, None, Confidence::Exact, MatchedBy::Goodreads)),
+            Some((2_459_845, None, Confidence::Exact, MatchedBy::OpenLibrary)),
+            Some((292_354, None, Confidence::Exact, MatchedBy::StoryGraph)),
+            Some((383_598, None, Confidence::High, MatchedBy::Search)),
+            None,
+        ]
+    );
+    assert!(matches!(
+        results.items[6],
+        ItemMatch::NotFound {
+            search_failed: false,
+            ..
+        }
+    ));
+    assert!(results.stopped.is_none());
+}
+
+/// A lookup that fails fails the call; a search that fails for good stops
+/// the searches and leaves the rest not tried.
+#[test]
+fn matching_reports_its_failures() {
+    use crate::matching::{ItemMatch, MatchBudget, MatchItem};
+    let budget = MatchBudget {
+        stop_by: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        max_searches: 5,
+        cancelled: Default::default(),
+    };
+    let by_isbn = MatchItem {
+        isbn: Some("9780593135204".into()),
+        ..MatchItem::default()
+    };
+    let lookup_fails = client_with(&Faults::parse("op=EditionsByIsbn").unwrap());
+    assert!(
+        lookup_fails
+            .match_books(&[by_isbn.clone()], &budget)
+            .is_err()
+    );
+
+    let offline_search = client_with(&Faults::parse("offline,op=SearchBooks").unwrap());
+    let by_title = MatchItem {
+        title: Some("Circe".into()),
+        ..MatchItem::default()
+    };
+    let results = offline_search
+        .match_books(&[by_isbn, by_title.clone(), by_title], &budget)
+        .unwrap();
+    assert!(matches!(results.items[0], ItemMatch::Found(_)));
+    assert_eq!(results.items[1], ItemMatch::NotTried);
+    assert_eq!(results.items[2], ItemMatch::NotTried);
+    assert!(matches!(results.stopped, Some(Error::Network(_))));
+}

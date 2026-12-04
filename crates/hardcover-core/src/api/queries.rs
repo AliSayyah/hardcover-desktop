@@ -877,6 +877,42 @@ pub(crate) const UNFOLLOW_SERIES: &str = "mutation UnfollowSeries($id: Int!) {
 }
 ";
 
+/// Editions by ISBN (`read:catalog`), either form in `$isbns`, each with
+/// its book and, for a merged duplicate, the book it was merged into
+/// (`canonical`). `match_books`' first lookup.
+pub(crate) const EDITIONS_BY_ISBN: &str = concat!(
+    "query EditionsByIsbn($isbns: [String!]!, $limit: Int!) {
+  editions(
+    where: {_or: [{isbn_13: {_in: $isbns}}, {isbn_10: {_in: $isbns}}]}
+    order_by: {id: asc}
+    limit: $limit
+  ) {
+    id isbn_13 isbn_10
+    book { ...BookSummaryFields canonical_id canonical { ...BookSummaryFields } }
+  }
+}
+",
+    book_summary_fields!()
+);
+
+/// Hardcover's mappings of another platform's ids to its editions and
+/// books (`read:catalog`): `$platform` is a `platforms.id` (Goodreads 1,
+/// Open Library 3, StoryGraph 27). Several rows may map one id.
+pub(crate) const BOOK_MAPPINGS: &str = concat!(
+    "query BookMappings($platform: Int!, $ids: [String!]!, $limit: Int!) {
+  book_mappings(
+    where: {platform_id: {_eq: $platform}, external_id: {_in: $ids}}
+    order_by: {id: asc}
+    limit: $limit
+  ) {
+    external_id edition_id
+    book { ...BookSummaryFields canonical_id canonical { ...BookSummaryFields } }
+  }
+}
+",
+    book_summary_fields!()
+);
+
 /// Every document the client sends, by name. Validated against
 /// `schema/hardcover.graphql` in the tests below and against the live schema by
 /// the `api_check` example.
@@ -945,6 +981,8 @@ pub(crate) const ALL: &[(&str, &str)] = &[
         "READING_JOURNAL_FOR_BOOK_OF_KINDS",
         READING_JOURNAL_FOR_BOOK_OF_KINDS,
     ),
+    ("EDITIONS_BY_ISBN", EDITIONS_BY_ISBN),
+    ("BOOK_MAPPINGS", BOOK_MAPPINGS),
 ];
 
 #[cfg(test)]

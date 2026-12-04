@@ -2,6 +2,7 @@
 
 mod journal;
 mod markup;
+mod matching;
 mod model;
 mod queries;
 #[cfg(test)]
@@ -456,7 +457,13 @@ impl Client {
         if query.is_empty() {
             return Ok(SearchPage::new(Vec::new(), page, SEARCH_PER_PAGE));
         }
-        let raw = self.raw_search("SearchBooks", queries::SEARCH_BOOKS, query, page)?;
+        let raw = self.raw_search(
+            "SearchBooks",
+            queries::SEARCH_BOOKS,
+            query,
+            page,
+            SEARCH_PER_PAGE,
+        )?;
         Ok(search_page(&raw, page, SEARCH_PER_PAGE))
     }
 
@@ -507,11 +514,18 @@ impl Client {
         if query.is_empty() {
             return Ok(SearchHits::new(Vec::new(), page, SEARCH_PER_PAGE));
         }
-        let raw = self.raw_search(op, doc, query, page)?;
+        let raw = self.raw_search(op, doc, query, page, SEARCH_PER_PAGE)?;
         Ok(search_hits(&raw, page, SEARCH_PER_PAGE, parse))
     }
 
-    fn raw_search(&self, op: &str, doc: &str, query: &str, page: u32) -> Result<RawSearch> {
+    fn raw_search(
+        &self,
+        op: &str,
+        doc: &str,
+        query: &str,
+        page: u32,
+        per_page: u32,
+    ) -> Result<RawSearch> {
         #[derive(Deserialize)]
         struct Data {
             search: Option<RawSearch>,
@@ -519,7 +533,7 @@ impl Client {
         let data: Data = self.query(
             op,
             doc,
-            json!({ "query": query, "page": page, "perPage": SEARCH_PER_PAGE }),
+            json!({ "query": query, "page": page, "perPage": per_page }),
             SEARCH_TIMEOUT,
         )?;
         let raw = data
