@@ -669,6 +669,21 @@ fn show_books_arguments_are_plain_text_within_limits() {
         "a repeat keeps its first place and reason; a blank reason is none"
     );
 
+    let spoofed = ShowBooksArgs::parse(&args(json!({
+        "title": "Cozy \u{202E}if-ics\u{202C} picks",
+        "books": [{ "book_id": 1, "reason": "\u{2067}می\u{200C}خواهم\u{2069} \u{200F}" }],
+    })))
+    .unwrap();
+    assert_eq!(
+        spoofed.title, "Cozy if-ics picks",
+        "no override reverses it"
+    );
+    assert_eq!(
+        spoofed.books[0].reason.as_deref(),
+        Some("می\u{200C}خواهم \u{200F}"),
+        "isolates go; the non-joiner and the mark stay"
+    );
+
     let book = |n: i64| json!({ "book_id": n });
     let fails = |value: Value| ShowBooksArgs::parse(&args(value)).unwrap_err();
     assert!(fails(json!({ "books": [book(1)] })).contains("`title` is required"));

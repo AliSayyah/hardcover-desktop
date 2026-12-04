@@ -129,9 +129,10 @@ impl ShowBooksArgs {
     }
 }
 
-/// An optional string as one line of plain text: control characters go,
-/// runs of whitespace (line breaks too) become one space, and blank counts
-/// as absent. At most `max` characters.
+/// An optional string as one line of plain text: control characters and
+/// bidirectional embeddings, overrides and isolates go (they could reverse
+/// what follows them on the page), runs of whitespace (line breaks too)
+/// become one space, and blank counts as absent. At most `max` characters.
 fn plain(value: Option<&Value>, name: &str, max: usize) -> Result<Option<String>, String> {
     let text = match value {
         None | Some(Value::Null) => return Ok(None),
@@ -140,7 +141,11 @@ fn plain(value: Option<&Value>, name: &str, max: usize) -> Result<Option<String>
     };
     let words: Vec<String> = text
         .split(char::is_whitespace)
-        .map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|w| {
+            w.chars()
+                .filter(|c| !c.is_control() && !is_bidi_control(*c))
+                .collect::<String>()
+        })
         .filter(|w| !w.is_empty())
         .collect();
     let text = words.join(" ");
@@ -154,6 +159,13 @@ fn plain(value: Option<&Value>, name: &str, max: usize) -> Result<Option<String>
         ));
     }
     Ok(Some(text))
+}
+
+/// U+202A–U+202E (embeddings and overrides) and U+2066–U+2069 (isolates).
+/// The marks (U+200E, U+200F) and the zero-width non-joiner Persian needs
+/// stay.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 fn validate_show_books(args: &Map<String, Value>) -> Result<(), String> {
