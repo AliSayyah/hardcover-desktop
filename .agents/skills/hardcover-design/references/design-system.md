@@ -1487,6 +1487,48 @@ question of its own, so each row says what its question would have said.
 - **Gone:** a proposal from before a restart or a sign-out is the empty
   state "This proposal is gone".
 
+### Assistant activity (over the destination)
+
+What AI assistants read and changed, for the reader to look at afterwards
+and take back. Opened from the account menu ("Assistant activity", with the
+bot icon, once assistants are on or have been) and from Settings → AI
+assistants ("Show activity", which closes Settings).
+
+- **Object bar:** 56 high with a hairline; Back on the leading edge.
+- **Header:** inset 32. The `page-title` "Assistant activity", a muted line
+  under it saying what the page holds and what Undo does, and on its
+  trailing edge the assistant filter, a select (`size::SELECT`): "All
+  assistants", then each assistant in the log, the most recent first.
+- **Rows:** a list filling the region, a section per local day ("Today",
+  "Yesterday", "Dec 3", with the year when it isn't this one), in `label`,
+  16 above, then a list row per call, newest first:
+  - the summary in `body`, one line, in the reader's words ("Rated
+    “Dune” 4 stars", "Asked to remove “Dune” from your library" for a
+    call that didn't happen); a book's title in it is a text button that
+    opens the book;
+  - a caption line: the assistant, the time ("Claude Code · 2:32 PM"),
+    then what became of the call when it didn't simply work ("Waiting",
+    "Nothing to change", "You declined", "Cancelled", "Not allowed: read
+    only"; "Failed: …" and "Timed out" in `danger`), then a 12 px lock and
+    "Private text" when the call read the reader's notes or reviews;
+  - on the trailing edge a small ghost "Undo" while the change is still
+    exactly as the assistant left it (the notification's own Undo: used
+    from either, it is gone from both). It is no Tab stop and stops its
+    click; the keyboard's path is Ctrl+Z on the selected row.
+- **Keys:** the list is one Tab stop after the filter; Up and Down move,
+  Enter opens the row's book, Ctrl+Z takes the row's change back. Every day
+  header is one height and every row another.
+- **Empty:** "No assistant activity yet" (the bot icon) with "When an AI
+  assistant reads or changes your library, it shows here."; a filter that
+  leaves nothing, "No activity".
+
+Settings → AI assistants lists, under "Make changes without asking", each
+assistant that has used the library (and any given a mode before), as
+setting rows: the name, a caption saying what its mode lets it do (or that
+it follows the switch), and a select on the trailing edge: "Read only",
+"Ask first", "Without asking". Then the "Activity" row with "Show
+activity".
+
 ### Screens not in the mockup
 
 Search, list pages, series and author pages, Settings,

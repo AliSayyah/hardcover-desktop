@@ -13,6 +13,8 @@
 //!   (`Preferences::ai_assistants`, off by default; on in the demo, whose
 //!   preferences aren't saved).
 //! - Each tool's answer is a handler in [`tools`], one file per area.
+//! - Every call is kept in the [`activity`] log, which the reader sees on
+//!   the Assistant activity page, with Undo for a change still exact.
 
 pub mod activity;
 mod host;
