@@ -420,14 +420,23 @@ fn a_proposal_can_be_discarded_or_expire(cx: &mut TestAppContext) {
 fn a_session_that_ends_stops_the_job(cx: &mut TestAppContext) {
     let (m, cx) = setup(cx);
     let (id, _) = propose(
-        json!([{ "change": "set_rating", "book_id": HAIL_MARY, "rating": 2 }]),
+        json!([
+            { "change": "set_rating", "book_id": HAIL_MARY, "rating": 2 },
+            // Can't be made: counted as failed before the job starts.
+            { "change": "set_read_dates", "book_id": DUNE, "read_id": 999_999, "finished": "2020-01-01" },
+        ]),
         cx,
     );
+    shown::take();
     m.session.end();
     m.proposals.update(cx, |p, cx| p.apply(&id, cx));
     settle(cx);
     assert_eq!(outcomes(&m, &id, cx)[0], Outcome::Pending, "nothing sent");
     assert_eq!(entry(HAIL_MARY, &m, cx).unwrap().rating, None);
+    assert!(
+        shown::take().is_empty() && shown::failures().is_empty(),
+        "no “Applied 0 of 2” with an Undo nobody can use after signing out"
+    );
 }
 
 #[gpui_kit::test]

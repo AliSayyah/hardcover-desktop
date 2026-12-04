@@ -16,7 +16,7 @@
 //! that can be taken back exactly, the write tools' rules
 //! ([`super::super::announce`]), and says which it couldn't.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{App, AppContext as _, AsyncApp, Entity, SharedString, Task, WeakEntity, Window};
-use hardcover_core::mcp::catalogue::{ChangeKind, ProposedChange, Subject};
+use hardcover_core::mcp::catalogue::{ChangeKind, Field, ProposedChange, Subject};
 use hardcover_core::mcp::link::{CallError, ClientInfo};
 use hardcover_core::{
     BookId, Date, LibraryEntry, ProgressChange, ReadingStatus, SeriesId, UserBookId,
@@ -151,8 +151,67 @@ pub(super) async fn run(
             return;
         }
     }
+    let ended = stop.load(Ordering::Acquire)
+        || !model
+            .read_with(cx, |m, _| m.session().is_alive())
+            .unwrap_or(false);
     let _ = model.update(cx, |m, cx| m.finish(&id, cx));
-    cx.update(|cx| announce_batch(&assistant, applied, failed, total, batch, cx));
+    // Stopped (signed out, or another account's library): nobody is left
+    // to undo it, and the models Undo needs are going.
+    if !ended {
+        cx.update(|cx| announce_batch(&assistant, applied, failed, total, batch, cx));
+    }
+}
+
+fn left_meanwhile() -> CallError {
+    CallError::failed("The book left your library meanwhile.")
+}
+
+/// Whether `entry`, what adding a book not in the library with `status`
+/// returned, can only be the add's own: Hardcover answers an add of a book
+/// it already has with that entry, its status overwritten (its rating,
+/// review, notes and reads kept), and removing that would lose them.
+pub(super) fn fresh_add(entry: &LibraryEntry, status: ReadingStatus) -> bool {
+    let reads = usize::from(matches!(
+        status,
+        ReadingStatus::CurrentlyReading | ReadingStatus::Read
+    ));
+    entry.rating.is_none()
+        && entry.has_review != Some(true)
+        && entry
+            .private_notes
+            .as_deref()
+            .is_none_or(|n| n.trim().is_empty())
+        && entry.reads.len() <= reads
+}
+
+/// Whether `now` is still the entry the job left (`left`) in all the reader
+/// or the website can change: a sync that only renews its times or the
+/// book's catalogue facts leaves it so.
+pub(super) fn as_left(left: &LibraryEntry, now: &LibraryEntry) -> bool {
+    let reads = |e: &LibraryEntry| {
+        e.reads
+            .iter()
+            .map(|r| {
+                (
+                    r.id,
+                    r.started_at,
+                    r.finished_at,
+                    r.progress_pages,
+                    r.progress_seconds,
+                    r.edition_id,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    left.user_book_id == now.user_book_id
+        && left.status == now.status
+        && left.rating == now.rating
+        && left.has_review.unwrap_or(false) == now.has_review.unwrap_or(false)
+        && left.private_notes.as_deref().unwrap_or("") == now.private_notes.as_deref().unwrap_or("")
+        && left.edition.as_ref().map(|e| e.id) == now.edition.as_ref().map(|e| e.id)
+        && (left.privacy.is_none() || now.privacy.is_none() || left.privacy == now.privacy)
+        && reads(left) == reads(now)
 }
 
 /// "Applied 40 of 42 changes from Claude Code", with Undo.
@@ -468,40 +527,66 @@ async fn library_change(
             let written = run_write(&library, write, context, cx).await?;
             remember(&written);
             let id = written.user_book_id;
-            let (model, last) = (library.clone(), batch.last_written.clone());
-            batch.steps.push(Step {
-                entry: Some(id),
-                added: true,
-                said: format!("added {} to your library", quoted(&written.book.title)),
-                run: Box::new(move |window, cx| {
-                    let now = model.read(cx).entry(id)?;
-                    // Only while nobody has changed it since the job did.
-                    if last.borrow().get(&id) != Some(now) {
-                        return None;
-                    }
-                    Some(undo_write(&model, remove_write(id), window, cx))
-                }),
-            });
-            edition_after(change, &written, context, batch, cx).await?;
+            if fresh_add(&written, status) {
+                let (model, last) = (library.clone(), batch.last_written.clone());
+                batch.steps.push(Step {
+                    entry: Some(id),
+                    added: true,
+                    said: format!("added {} to your library", quoted(&written.book.title)),
+                    run: Box::new(move |window, cx| {
+                        let now = model.read(cx).entry(id)?;
+                        // Only while nobody has changed it since the job did.
+                        if !last
+                            .borrow()
+                            .get(&id)
+                            .is_some_and(|left| as_left(left, now))
+                        {
+                            return None;
+                        }
+                        Some(undo_write(&model, remove_write(id), window, cx))
+                    }),
+                });
+            } else {
+                // Hardcover had it already (put there since the library last
+                // synced): the add moved it, and removing it would lose what
+                // the reader had.
+                batch.lasting.push((
+                    None,
+                    format!(
+                        "moved {} to {} (it was already in your library on Hardcover)",
+                        quoted(&written.book.title),
+                        status_label(status)
+                    ),
+                ));
+            }
+            edition_after(change, &written, context, batch, cx)
+                .await
+                .map_err(|e| {
+                    CallError::failed(format!("Added to your library, but: {}", e.message))
+                })?;
             Ok(Applied::Done)
         }
-        (
-            ChangeKind::AddToLibrary { status, date, .. } | ChangeKind::SetStatus { status, date },
-            Some(entry),
-        ) => {
-            let (to, date, id, from) = (*status, *date, entry.user_book_id, entry.status);
-            if from != to {
-                let sent = run_write_with(&library, WriteTarget::Entry(id), context, cx, |cx| {
-                    if decide(change, agreed, cx)?.is_none() {
-                        return Ok(None);
-                    }
-                    Ok(Some(status_write_on(&library, id, to, date, cx)))
-                })
-                .await?;
-                let Some(written) = sent else {
-                    return Ok(Applied::Already);
-                };
-                remember(&written);
+        // add_to_library leaves a book already in the library as it is.
+        (ChangeKind::AddToLibrary { .. }, Some(_)) => Ok(Applied::Already),
+        (ChangeKind::SetStatus { status, date }, Some(entry)) => {
+            let (to, date, id) = (*status, *date, entry.user_book_id);
+            // The status it had as the write went out: what Undo puts back.
+            let from_then = Cell::new(entry.status);
+            let sent = run_write_with(&library, WriteTarget::Entry(id), context, cx, |cx| {
+                if decide(change, agreed, cx)?.is_none() {
+                    return Ok(None);
+                }
+                let now = library.read(cx).entry(id).ok_or_else(left_meanwhile)?;
+                from_then.set(now.status);
+                Ok(Some(status_write_on(&library, id, to, date, cx)))
+            })
+            .await?;
+            let Some(written) = sent else {
+                return Ok(Applied::Already);
+            };
+            remember(&written);
+            let from = from_then.get();
+            {
                 let said = format!("marked {title} as {}", status_label(to));
                 if reversible(from, to) {
                     let model = library.clone();
@@ -527,24 +612,20 @@ async fn library_change(
                     batch.lasting.push((Some(id), said));
                 }
             }
-            let written = cx
-                .update(|cx| library.read(cx).entry(id).cloned())
-                .ok_or_else(|| CallError::failed("The book left your library meanwhile."))?;
-            edition_after(change, &written, context, batch, cx).await?;
             Ok(Applied::Done)
         }
         (_, None) => Err(CallError::failed("Not in your library: add it first.")),
         (ChangeKind::SetRating(rating), Some(entry)) => {
-            let (id, before, rating) = (entry.user_book_id, entry.rating, *rating);
+            let (id, rating) = (entry.user_book_id, *rating);
+            // The rating it had as the write went out: what Undo puts back.
+            let before_then = Cell::new(entry.rating);
             let written = run_write_with(&library, WriteTarget::Entry(id), context, cx, |cx| {
                 if decide(change, agreed, cx)?.is_none() {
                     return Ok(None);
                 }
-                let keep = library
-                    .read(cx)
-                    .entry(id)
-                    .ok_or_else(|| CallError::failed("The book left your library meanwhile."))?
-                    .status;
+                let now = library.read(cx).entry(id).ok_or_else(left_meanwhile)?;
+                before_then.set(now.rating);
+                let keep = now.status;
                 Ok(Some(rating_write(
                     id,
                     rating,
@@ -557,6 +638,7 @@ async fn library_change(
                 return Ok(Applied::Already);
             };
             remember(&written);
+            let before = before_then.get();
             let model = library.clone();
             batch.steps.push(Step {
                 entry: Some(id),
@@ -584,28 +666,37 @@ async fn library_change(
             },
             Some(entry),
         ) => {
-            let Some(target) = entry.read(*read).cloned() else {
-                return Err(CallError::failed(
-                    "That read isn't one of this book's reads.",
-                ));
+            let (id, read, started, finished) = (entry.user_book_id, *read, *started, *finished);
+            // The dates are worked out from the read as it is when the
+            // write goes out: a field left out keeps what it has then.
+            let sent = run_write_with(&library, WriteTarget::Entry(id), context, cx, |cx| {
+                if decide(change, agreed, cx)?.is_none() {
+                    return Ok(None);
+                }
+                let now = library.read(cx).entry(id).ok_or_else(left_meanwhile)?;
+                let target = now.read(read).ok_or_else(|| {
+                    CallError::failed("That read isn't one of this book's reads.")
+                })?;
+                let started = match started {
+                    Field::Absent => target.started_at,
+                    Field::Null => None,
+                    Field::Set(day) => Some(day),
+                };
+                let finished = match finished {
+                    Field::Set(day) => Some(day),
+                    _ => target.finished_at,
+                };
+                Ok(Some(LibraryWrite::entry(
+                    id,
+                    WriteKind::Dates,
+                    "Couldn't change the dates",
+                    move |c| c.set_read_dates(read, started, finished),
+                )))
+            })
+            .await?;
+            let Some(written) = sent else {
+                return Ok(Applied::Already);
             };
-            let started = match started {
-                hardcover_core::mcp::catalogue::Field::Absent => target.started_at,
-                hardcover_core::mcp::catalogue::Field::Null => None,
-                hardcover_core::mcp::catalogue::Field::Set(day) => Some(*day),
-            };
-            let finished = match finished {
-                hardcover_core::mcp::catalogue::Field::Set(day) => Some(*day),
-                _ => target.finished_at,
-            };
-            let (id, read) = (entry.user_book_id, *read);
-            let write = LibraryWrite::entry(
-                id,
-                WriteKind::Dates,
-                "Couldn't change the dates",
-                move |c| c.set_read_dates(read, started, finished),
-            );
-            let written = run_write(&library, write, context, cx).await?;
             remember(&written);
             batch
                 .lasting
@@ -614,12 +705,25 @@ async fn library_change(
         }
         (ChangeKind::AddPastRead { started, finished }, Some(entry)) => {
             let (id, started, finished) = (entry.user_book_id, *started, *finished);
-            let edition = entry.edition.as_ref().map(|e| e.id);
-            let write =
-                LibraryWrite::entry(id, WriteKind::Reads, "Couldn't add the read", move |c| {
-                    c.add_read(id, started, finished, edition)
-                });
-            let written = run_write(&library, write, context, cx).await?;
+            // Decided again as it goes out: a read with those dates that
+            // arrived meanwhile (a sync, the reader) isn't added twice.
+            let sent = run_write_with(&library, WriteTarget::Entry(id), context, cx, |cx| {
+                if decide(change, agreed, cx)?.is_none() {
+                    return Ok(None);
+                }
+                let now = library.read(cx).entry(id).ok_or_else(left_meanwhile)?;
+                let edition = now.edition.as_ref().map(|e| e.id);
+                Ok(Some(LibraryWrite::entry(
+                    id,
+                    WriteKind::Reads,
+                    "Couldn't add the read",
+                    move |c| c.add_read(id, started, finished, edition),
+                )))
+            })
+            .await?;
+            let Some(written) = sent else {
+                return Ok(Applied::Already);
+            };
             remember(&written);
             batch
                 .lasting
@@ -633,10 +737,7 @@ async fn library_change(
                 if decide(change, agreed, cx)?.is_none() {
                     return Ok(None);
                 }
-                let entry = library
-                    .read(cx)
-                    .entry(id)
-                    .ok_or_else(|| CallError::failed("The book left your library meanwhile."))?;
+                let entry = library.read(cx).entry(id).ok_or_else(left_meanwhile)?;
                 let update = position(entry, input)?;
                 let read = entry.open_read().map(|r| r.id);
                 let before = read.and_then(|_| current_position(entry));
@@ -961,6 +1062,63 @@ async fn follow_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hardcover_core::{BookId, BookSummary, Rating, ReadId, ReadSession, UserId};
+
+    fn added(status: ReadingStatus) -> LibraryEntry {
+        let mut entry = LibraryEntry::new(
+            UserBookId::new(7),
+            UserId::new(1),
+            BookSummary::new(BookId::new(1), "Dune"),
+            status,
+        );
+        if status == ReadingStatus::Read {
+            entry.reads.push(ReadSession::new(ReadId::new(1)));
+        }
+        entry
+    }
+
+    #[test]
+    fn only_an_entry_the_add_made_counts_as_added() {
+        assert!(fresh_add(&added(ReadingStatus::Read), ReadingStatus::Read));
+        assert!(fresh_add(
+            &added(ReadingStatus::WantToRead),
+            ReadingStatus::WantToRead
+        ));
+        // Hardcover answered with the reader's own entry, its status
+        // overwritten: removing it would lose these.
+        let mut rated = added(ReadingStatus::WantToRead);
+        rated.rating = Rating::new(4.0);
+        assert!(!fresh_add(&rated, ReadingStatus::WantToRead));
+        let mut reviewed = added(ReadingStatus::Read);
+        reviewed.has_review = Some(true);
+        assert!(!fresh_add(&reviewed, ReadingStatus::Read));
+        let mut noted = added(ReadingStatus::WantToRead);
+        noted.private_notes = Some("Lent to Sam".into());
+        assert!(!fresh_add(&noted, ReadingStatus::WantToRead));
+        let mut read_before = added(ReadingStatus::Read);
+        read_before.reads.push(ReadSession::new(ReadId::new(2)));
+        assert!(!fresh_add(&read_before, ReadingStatus::Read));
+        assert!(!fresh_add(
+            &added(ReadingStatus::Read),
+            ReadingStatus::WantToRead
+        ));
+    }
+
+    #[test]
+    fn a_sync_that_changes_nothing_of_the_readers_leaves_an_add_as_left() {
+        let left = added(ReadingStatus::Read);
+        let mut synced = left.clone();
+        synced.updated_at = Some("2026-12-04T10:00:00Z".parse().unwrap());
+        synced.book.title = "Dune (Deluxe)".into();
+        synced.privacy = None;
+        assert!(as_left(&left, &synced));
+        let mut rated = synced.clone();
+        rated.rating = Rating::new(3.0);
+        assert!(!as_left(&left, &rated), "the reader rated it since");
+        let mut dated = synced;
+        dated.reads[0].finished_at = Some("2020-01-01".parse().unwrap());
+        assert!(!as_left(&left, &dated));
+    }
 
     #[test]
     fn the_end_says_how_much_was_applied() {
