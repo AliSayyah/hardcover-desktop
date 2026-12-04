@@ -15,6 +15,9 @@
 //! A version this server doesn't serve gets `UnsupportedProtocolVersion`
 //! (-32022) with the list.
 //!
+//! Prompts (`prompts/list`, `prompts/get`) are served in both eras from
+//! [`super::prompts`], without the app.
+//!
 //! The read loop never waits for a call: each `tools/call` runs on a thread
 //! of its own. `notifications/cancelled` drops the call's reply; the cancel
 //! and the reply take the same lock, so a reply never follows a cancel the
@@ -31,6 +34,7 @@ use serde_json::{Map, Value, json};
 
 use super::catalogue::{self, INSTRUCTIONS};
 use super::link::{CallError, CallReply, ClientInfo};
+use super::prompts;
 use super::{LEGACY_VERSIONS, MODERN_VERSION, SUPPORTED_VERSIONS};
 
 const PARSE_ERROR: i64 = -32700;
@@ -44,8 +48,9 @@ const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
 const META_SERVER: &str = "io.modelcontextprotocol/serverInfo";
 
-/// How long `server/discover` and `tools/list` stay fresh: a process's
-/// tools never change, but an update may bring a new binary.
+/// How long `server/discover`, `tools/list` and `prompts/list` stay fresh:
+/// a process's tools and prompts never change, but an update may bring a
+/// new binary.
 const LIST_TTL: Duration = Duration::from_secs(60 * 60);
 
 /// How long the end of stdin waits for calls still running, so their
@@ -344,6 +349,8 @@ fn request(
     let result = match method {
         "server/discover" => discover(),
         "tools/list" => tools_list(params, era)?,
+        "prompts/list" => prompts_list(params, era)?,
+        "prompts/get" => prompts_get(params)?,
         "tools/call" => {
             let client = match era {
                 Era::Stateless(_) => meta.and_then(|m| m.get(META_CLIENT)).and_then(client_info),
@@ -428,7 +435,7 @@ fn initialize(shared: &Shared, session: &mut Session, params: &Value) -> Value {
     session.client = params.get("clientInfo").and_then(client_info);
     json!({
         "protocolVersion": version,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": capabilities(),
         "serverInfo": { "name": shared.info.name, "version": shared.info.version },
         "instructions": INSTRUCTIONS,
     })
@@ -437,10 +444,19 @@ fn initialize(shared: &Shared, session: &mut Session, params: &Value) -> Value {
 fn discover() -> Value {
     json!({
         "supportedVersions": SUPPORTED_VERSIONS,
-        "capabilities": { "tools": { "listChanged": false } },
+        "capabilities": capabilities(),
         "instructions": INSTRUCTIONS,
         "ttlMs": ttl_ms(),
         "cacheScope": "public",
+    })
+}
+
+/// What the server offers, in `initialize` and `server/discover`. Neither
+/// list changes while the process runs.
+fn capabilities() -> Value {
+    json!({
+        "tools": { "listChanged": false },
+        "prompts": { "listChanged": false },
     })
 }
 
@@ -468,6 +484,48 @@ fn tools_list(params: &Value, era: Era) -> Result<Value, RpcError> {
         }),
         _ => json!({ "tools": tools }),
     })
+}
+
+fn prompts_list(params: &Value, era: Era) -> Result<Value, RpcError> {
+    // One page holds every prompt, as for the tools.
+    if params.get("cursor").is_some_and(|c| !c.is_null()) {
+        return Err(RpcError::new(
+            INVALID_PARAMS,
+            "Invalid params: unknown cursor",
+        ));
+    }
+    let prompts: Vec<Value> = prompts::PROMPTS
+        .iter()
+        .map(prompts::Prompt::to_json)
+        .collect();
+    Ok(match era {
+        Era::Stateless(MODERN_VERSION) => json!({
+            "prompts": prompts,
+            "ttlMs": ttl_ms(),
+            "cacheScope": "public",
+        }),
+        _ => json!({ "prompts": prompts }),
+    })
+}
+
+/// A prompt's messages. Not cacheable: they hold today's date.
+fn prompts_get(params: &Value) -> Result<Value, RpcError> {
+    let Some(name) = params.get("name").and_then(Value::as_str) else {
+        return Err(RpcError::new(
+            INVALID_PARAMS,
+            "Invalid params: `name` must be a string",
+        ));
+    };
+    let Some(prompt) = prompts::prompt(name) else {
+        return Err(RpcError::new(
+            INVALID_PARAMS,
+            format!("Unknown prompt: {name}"),
+        ));
+    };
+    let today = chrono::Local::now().date_naive();
+    prompt
+        .get(params.get("arguments"), today)
+        .map_err(|message| RpcError::new(INVALID_PARAMS, format!("Invalid params: {message}")))
 }
 
 /// Starts a tool call on a thread of its own, which replies when it ends.

@@ -17,6 +17,8 @@
 //! - [`catalogue`]: every tool, with its schemas, annotations, the scopes it
 //!   needs and how long it may take, and the parsers of its arguments. Here,
 //!   not in the app, so the server lists tools without the app.
+//! - [`prompts`]: the prompts (an assistant's slash commands), static text
+//!   naming the tools to call, so they work with the app closed too.
 //! - [`link`]: the internal protocol between the server and the app, one
 //!   request per connection, and both of its ends.
 //!
@@ -26,6 +28,7 @@
 
 pub mod catalogue;
 pub mod link;
+pub mod prompts;
 pub mod server;
 
 #[cfg(test)]
