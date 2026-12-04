@@ -106,8 +106,11 @@ pub fn key_of(name: &str) -> String {
 /// again as it sends.
 pub struct Undo {
     still: Box<dyn Fn(&App) -> bool>,
-    run: Box<dyn FnOnce(&mut Window, &mut App)>,
+    run: UndoRun,
 }
+
+/// What an [`Undo`] sends.
+type UndoRun = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 impl Undo {
     pub fn new(
