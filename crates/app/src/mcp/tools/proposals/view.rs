@@ -263,7 +263,7 @@ impl ListDelegate for ProposalRows {
         let can_check = reviewing && checkable(plan);
         let checked = match &item.outcome {
             Outcome::Pending => item.approved && checkable(plan),
-            Outcome::Skipped => false,
+            Outcome::Skipped | Outcome::Already => false,
             _ => item.approved,
         };
         let palette = colors(cx);
@@ -549,7 +549,10 @@ impl ProposalView {
                         .caption(cx)
                         .tabular()
                         .text_color(muted)
-                        .child(checked_text(counts)),
+                        .child(checked_text(
+                            counts,
+                            shown.plans.iter().filter(|p| checkable(p)).count(),
+                        )),
                 )
                 .into_any_element(),
             State::Applying => {
@@ -630,9 +633,8 @@ pub(super) fn apply_label(n: usize) -> String {
     format!("Apply {}", changes_text(n))
 }
 
-/// "40 of 42 checked".
-fn checked_text(counts: super::model::Counts) -> String {
-    let checkable = counts.total - counts.already_done;
+/// "40 of 42 checked", of the changes that can be checked.
+fn checked_text(counts: super::model::Counts, checkable: usize) -> String {
     format!(
         "{} of {} checked",
         count_text(counts.approved),
@@ -669,7 +671,13 @@ fn shown(model: &Entity<ProposalsModel>, id: &str, cx: &App) -> Shown {
     let Some(proposal) = model.get(id) else {
         return Shown::default();
     };
-    let plans = model.plans(id, cx);
+    // Once applied, a change shows what it did then.
+    let plans = model
+        .plans(id, cx)
+        .into_iter()
+        .zip(&proposal.items)
+        .map(|(now, item)| item.agreed.clone().unwrap_or(now))
+        .collect();
     let heads = proposal
         .groups
         .iter()

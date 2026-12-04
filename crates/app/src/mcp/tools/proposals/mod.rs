@@ -148,7 +148,7 @@ fn announce_proposal(who: &str, total: usize, id: SharedString, cx: &mut App) {
             })
     });
     let _ = window.update(cx, |_, window, cx| {
-        window.push_notification(note, cx);
+        window.push_notification(note.autohide(true), cx);
     });
 }
 

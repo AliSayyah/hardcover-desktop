@@ -374,7 +374,11 @@ fn list_id(kind: &ChangeKind) -> ListId {
     }
 }
 
+/// "started Jan 3, 2019" from "Started Jan 3, 2019"; a date stays as it is.
 fn lowercase_first(text: &str) -> String {
+    if !(text.starts_with("Started") || text.starts_with("Finished")) {
+        return text.to_owned();
+    }
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_lowercase().chain(chars).collect()
@@ -655,7 +659,11 @@ mod tests {
             Plan::Already("Already has a read finished Mar 3, 2024".into()),
             "the add's own read"
         );
-        assert!(plans[3].is_change());
+        assert_eq!(
+            plans[3],
+            Plan::change(None, "Add a past read, Jan 2, 2019 – Feb 1, 2019".into())
+                .provisional(true)
+        );
     }
 
     #[test]

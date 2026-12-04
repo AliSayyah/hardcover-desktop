@@ -88,6 +88,9 @@ pub struct Item {
     pub change: ProposedChange,
     pub approved: bool,
     pub outcome: Outcome,
+    /// What it did when the reader pressed Apply (or Try again): what the
+    /// page shows of it from then on, whatever the library says since.
+    pub agreed: Option<Plan>,
 }
 
 /// A book's (or a series') changes, in the order given.
@@ -187,9 +190,9 @@ impl Proposal {
 }
 
 /// Whether the reader may check or uncheck a change planned so: not one
-/// that is already so.
+/// that is already so, or can't be made.
 pub fn checkable(plan: &Plan) -> bool {
-    !matches!(plan, Plan::Already(_))
+    matches!(plan, Plan::Change { .. } | Plan::Unknown)
 }
 
 /// The proposals of this run.
@@ -290,6 +293,7 @@ impl ProposalsModel {
                 change,
                 approved: true,
                 outcome: Outcome::Pending,
+                agreed: None,
             })
             .collect();
         self.proposals.push(Proposal {
@@ -572,16 +576,21 @@ impl ProposalsModel {
             return;
         }
         let mut run = Vec::new();
+        let mut unable = 0;
         for (ix, (item, plan)) in p.items.iter_mut().zip(plans).enumerate() {
-            if !item.approved && checkable(&plan) {
-                item.outcome = Outcome::Skipped;
-            } else if let Plan::Already(_) = plan {
-                item.outcome = Outcome::Already;
-            } else {
-                run.push((ix, plan));
+            item.agreed = Some(plan.clone());
+            match plan {
+                _ if !item.approved && checkable(&plan) => item.outcome = Outcome::Skipped,
+                Plan::Already(_) => item.outcome = Outcome::Already,
+                // Shown as such: nothing is sent.
+                Plan::Cannot(why) => {
+                    item.outcome = Outcome::Failed(why);
+                    unable += 1;
+                }
+                plan => run.push((ix, plan)),
             }
         }
-        self.start_job(id, run, cx);
+        self.start_job(id, run, unable, cx);
     }
 
     /// Tries the failed changes again, as they plan now.
@@ -597,19 +606,34 @@ impl ProposalsModel {
         for (ix, (item, plan)) in p.items.iter_mut().zip(plans).enumerate() {
             if matches!(item.outcome, Outcome::Failed(_)) {
                 item.outcome = Outcome::Pending;
+                item.agreed = Some(plan.clone());
                 // Asked again by the reader: what it does now is agreed.
                 run.push((ix, plan));
             }
         }
         if !run.is_empty() {
-            self.start_job(id, run, cx);
+            self.start_job(id, run, 0, cx);
         }
     }
 
-    fn start_job(&mut self, id: &str, run: Vec<(usize, Plan)>, cx: &mut Context<Self>) {
+    /// Runs `run`; `unable` changes failed before it started (they can't be
+    /// made), which its notification counts.
+    fn start_job(
+        &mut self,
+        id: &str,
+        run: Vec<(usize, Plan)>,
+        unable: usize,
+        cx: &mut Context<Self>,
+    ) {
         let Some(p) = self.get_mut(id) else {
             return;
         };
+        if run.is_empty() {
+            p.state = State::Done;
+            p.revision += 1;
+            cx.notify();
+            return;
+        }
         p.state = State::Applying;
         p.progress = Some((0, run.len()));
         p.revision += 1;
@@ -619,7 +643,7 @@ impl ProposalsModel {
         let job = {
             let id = id.clone();
             cx.spawn(async move |this, cx| {
-                super::apply::run(this, id, run, stop, cx).await;
+                super::apply::run(this, id, run, unable, stop, cx).await;
             })
         };
         self.tasks.entry(id).or_default().push(job);

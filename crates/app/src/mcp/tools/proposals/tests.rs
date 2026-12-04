@@ -375,10 +375,7 @@ fn a_failed_change_can_be_tried_again(cx: &mut TestAppContext) {
         panic!("{:?}", got[1]);
     };
     assert!(why.contains("Not in your library"), "{why}");
-    assert_eq!(
-        shown::failures().pop().unwrap().0,
-        "Applied 0 of 1 change from Claude Code"
-    );
+    assert!(shown::failures().is_empty(), "nothing was sent");
 
     // The reader adds the book themselves, then tries again.
     let library = m.library.clone();

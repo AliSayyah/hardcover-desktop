@@ -93,11 +93,12 @@ enum Applied {
 }
 
 /// Runs the job: `run` is each change's index with the plan the reader
-/// agreed to.
+/// agreed to; `unable` changes couldn't be made and count as failed.
 pub(super) async fn run(
     model: WeakEntity<ProposalsModel>,
     id: SharedString,
     run: Vec<(usize, Plan)>,
+    unable: usize,
     stop: Arc<AtomicBool>,
     cx: &mut AsyncApp,
 ) {
@@ -110,8 +111,8 @@ pub(super) async fn run(
         return;
     };
     let mut batch = Batch::default();
-    let (mut applied, mut failed) = (0, 0);
-    let total = run.len();
+    let (mut applied, mut failed) = (0, unable);
+    let total = run.len() + unable;
     for (ix, agreed) in run {
         if stop.load(Ordering::Acquire) {
             break;
