@@ -940,6 +940,28 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                 })
             })
     });
+    // A proposal's import: a book read years ago gets one read, finished
+    // that day (`user_date` with a past day), not one finished today.
+    s.record(S, "a status change dated in the past", {
+        let day = Date::from_ymd_opt(2021, 3, 3).expect("a date");
+        c.add_to_library_with_privacy(HAIL_MARY, ReadingStatus::WantToRead, Privacy::Private)
+            .map_err(Fail::from)
+            .and_then(|e| {
+                let id = e.user_book_id;
+                let dated = c.set_status_on(id, ReadingStatus::Read, Some(day));
+                let checked = dated.map_err(Fail::from).and_then(|_| {
+                    settle(|| {
+                        let e = c.library_entry(id)?.ok_or("the entry")?;
+                        Ok(match e.reads.as_slice() {
+                            [r] if r.finished_at == Some(day) => Ok(()),
+                            reads => Err(format!("one read finished {day}: {reads:?}")),
+                        })
+                    })
+                });
+                c.remove_from_library(id)?;
+                checked
+            })
+    });
 }
 
 fn lists(c: &Client, s: &mut Suite) {

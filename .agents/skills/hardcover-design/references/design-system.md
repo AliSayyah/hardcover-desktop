@@ -1445,6 +1445,43 @@ books' tags).
   mix says when the period has too few books (under 3).
 - The reader's figures are `accent`; Hardcover's are muted.
 
+### A proposal's page (an assistant's changes, over the destination)
+
+An AI assistant proposes many changes at once (an import, "mark these 40 as
+read"); the reader reviews them here and applies all or some. The page is
+the confirmation: nothing changes until Apply, and no change in it asks a
+question of its own, so each row says what its question would have said.
+
+- **Object bar:** 56 high with a hairline; Back on the leading edge.
+- **Header:** the proposal's title as the `page-title` (it may wrap), the
+  muted line "From Claude Code · 42 changes", and the assistant's summary in
+  `body`, 8 below. On its trailing edge a small ghost "Discard" and a small
+  primary "Apply 40 changes" (the default commit; disabled with nothing to
+  apply). Under it, 16 below: small ghost "Select all" and "Select none" and
+  a tabular caption "40 of 42 checked".
+- **While applying:** the select row gives way to a meter (160 wide) with
+  "Applying 12 of 42" in `body-strong`; once done, a muted line "Done: 40
+  applied · 1 failed · 1 already so", with a small "Try again (1)" in the
+  header's place for the failed ones. Discarded and expired proposals say
+  that nothing was changed.
+- **Rows:** a list filling the region, one section per book (an xs cover,
+  the title as a text button that opens the book, the authors muted) or
+  series (a cloth cover, its name, "Series"), 16 above, then each change in
+  the order given, as list rows: a checkbox, the change in `body` ("Status:"
+  muted, then "Want to read → Read, finished Mar 3, 2024", "★ — → ★ 4", "Add
+  to “Book club picks”"), and one caption line: what its question would
+  have said ("It moves to your Read shelf, finished Mar 3, 2024.") and the
+  assistant's reason, joined by " · ". A change already so is muted with
+  "Nothing to change" and can't be checked; one that can't be made reads
+  "Can't be applied" with why in `danger`. Once applied, the caption says
+  what became of it ("Applied", "Failed: …" in `danger`, "Skipped").
+- **Keys:** the list is one Tab stop after the header's controls; Up and
+  Down move, Enter or Space checks and unchecks the row (a click too).
+  Every section header is one height and every row another: the kit's list
+  measures one of each, so text never wraps there.
+- **Gone:** a proposal from before a restart or a sign-out is the empty
+  state "This proposal is gone".
+
 ### Screens not in the mockup
 
 Search, list pages, series and author pages, Settings,
