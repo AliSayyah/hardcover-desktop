@@ -46,6 +46,7 @@ use crate::library::shelf_tags::ShelfTagsModel;
 use crate::lists::list_view::ListView;
 use crate::lists::model::{ListsEvent, ListsModel};
 use crate::lists::sidebar::lists_section;
+use crate::mcp::activity::ActivityModel;
 use crate::mcp::tools::proposals::model::ProposalsModel;
 use crate::mcp::tools::proposals::view::ProposalView;
 use crate::picks::{PicksModel, PicksView};
@@ -297,6 +298,8 @@ pub struct Workspace {
     add_series_page: Entity<AddSeriesView>,
     /// The assistants' proposals of this run, and their page.
     _proposals: Entity<ProposalsModel>,
+    /// What assistants did, for the Activity page and Settings.
+    _activity: Entity<ActivityModel>,
     proposal_page: Entity<ProposalView>,
     signing_out: bool,
     /// Whether the sidebar shows its keyboard shortcuts: only while Ctrl is
@@ -393,6 +396,7 @@ impl Workspace {
         let add_series_page =
             cx.new(|cx| AddSeriesView::new(model.clone(), follows.clone(), window, cx));
         let proposals = ProposalsModel::init(session.clone(), &model, cx);
+        let activity = ActivityModel::init(session.clone(), &model, cx);
         let proposal_page = cx.new(|cx| ProposalView::new(proposals.clone(), &model, window, cx));
         // For the assistants' calls, which have no view to hand them over.
         GoalsModel::install(&goals, cx);
@@ -466,6 +470,7 @@ impl Workspace {
             follows,
             add_series_page,
             _proposals: proposals,
+            _activity: activity,
             proposal_page,
             signing_out: false,
             key_hints: false,

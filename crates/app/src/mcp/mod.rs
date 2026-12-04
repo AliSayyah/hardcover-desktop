@@ -14,6 +14,7 @@
 //!   preferences aren't saved).
 //! - Each tool's answer is a handler in [`tools`], one file per area.
 
+pub mod activity;
 mod host;
 pub mod tools;
 

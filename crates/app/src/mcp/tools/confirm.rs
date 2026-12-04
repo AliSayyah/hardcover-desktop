@@ -17,10 +17,11 @@
 //! waiting is dropped. The queue owns the dialog, since a handler's task is
 //! dropped when its call is cancelled.
 //!
-//! With "Make changes without asking" on in Settings
-//! (`Preferences::ai_changes_without_asking`) nothing is shown: the question
-//! is still made, so a change that has nothing left to ask about fails as
-//! before, and the change goes ahead with only its notification.
+//! For an assistant set to change without asking in Settings (its own mode,
+//! else "Make changes without asking": [`super::mode`]) nothing is shown:
+//! the question is still made, so a change that has nothing left to ask
+//! about fails as before, and the change goes ahead with only its
+//! notification.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -32,10 +33,11 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::{AnyWindowHandle, App, AsyncApp, Global};
-use hardcover_core::mcp::link::{CallError, ErrorKind};
+use hardcover_core::mcp::link::{CallError, ClientInfo, ErrorKind};
+use hardcover_core::prefs::AssistantMode;
 
 use super::CallContext;
-use crate::preferences::AppPreferences;
+use super::mode::mode_of;
 use crate::shell::raise_window;
 use crate::ui::kit::{close_alert_in_front, open_alert_dialog_closable};
 
@@ -114,7 +116,7 @@ impl Global for Questions {}
 /// Asks the reader `prepare`'s question for `who`, when its turn comes:
 /// `Ok` once they confirm, noting the question in the call's `agreed`;
 /// [`DECLINED`] or [`UNANSWERED`] otherwise, or `prepare`'s own error.
-/// When the reader lets assistants change without asking, `prepare`'s
+/// When the reader lets this assistant change without asking, `prepare`'s
 /// answer is the answer, at once: nobody agreed to anything.
 pub fn ask<F>(
     who: String,
@@ -126,7 +128,7 @@ where
     F: FnOnce(&mut App) -> Result<Question, CallError> + 'static,
 {
     let (tx, rx) = async_channel::bounded(1);
-    let asked = asks_first(cx);
+    let asked = asks_first(&context.client, cx);
     if asked {
         let questions = cx.default_global::<Questions>();
         questions.waiting.push_back(Waiting {
@@ -161,11 +163,10 @@ where
     }
 }
 
-/// Whether assistants' changes wait for the reader's yes: unless they
-/// turned that off in Settings.
-fn asks_first(cx: &App) -> bool {
-    cx.try_global::<AppPreferences>()
-        .is_none_or(|p| !p.0.read(cx).ai_changes_without_asking())
+/// Whether `client`'s changes wait for the reader's yes: unless they let
+/// it change without asking in Settings.
+fn asks_first(client: &ClientInfo, cx: &App) -> bool {
+    mode_of(client, cx) != AssistantMode::WithoutAsking
 }
 
 /// The window questions show in: the app's one window.

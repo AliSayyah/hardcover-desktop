@@ -45,6 +45,7 @@ use super::plan::{Plan, Projected, plan};
 use crate::format::{count_text, needs_permission, rating_text, status_label};
 use crate::library::model::{LibraryModel, LibraryWrite, WriteKind, WriteOutcome, WriteTarget};
 use crate::library::writes::{edition_write, rating_write};
+use crate::mcp::activity::ActivityModel;
 
 /// How long one change may take, waits for a busy book or a loading list
 /// included.
@@ -133,6 +134,8 @@ pub(super) async fn run(
             deadline: Instant::now() + CHANGE_TIMEOUT,
             ask_by: Instant::now(),
             agreed: Rc::default(),
+            // The proposal's own row stands for its changes.
+            record: Rc::default(),
         };
         let outcome = match apply_one(&changes[ix], &agreed, &context, &mut batch, cx).await {
             Ok(Applied::Done) => {
@@ -202,7 +205,19 @@ fn announce_batch(
         )
     });
     // A long job's Undo stays until the reader closes it.
-    announce_kept(text, undo, cx);
+    let undo = announce_kept(text, undo, cx);
+    // And in the activity log, after the notification is gone.
+    if let Some(log) = ActivityModel::global(cx) {
+        let summary = format!(
+            "You applied {} of its proposed changes",
+            if applied == total {
+                count_text(applied)
+            } else {
+                format!("{} of {}", count_text(applied), count_text(total))
+            }
+        );
+        log.update(cx, |m, cx| m.record_applied(assistant, summary, undo, cx));
+    }
 }
 
 fn changes_text(n: usize) -> String {

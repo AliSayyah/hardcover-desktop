@@ -16,6 +16,7 @@ use gpui_kit::{
 use hardcover_core::mcp::catalogue;
 use hardcover_core::mcp::link::{CallReply, ClientInfo, ErrorKind};
 use hardcover_core::mcp::server::ToolOutput;
+use hardcover_core::store::LibraryCache;
 use hardcover_core::{BookId, Client, Length, LibraryEntry, ListId, Rating, ReadingStatus};
 use serde_json::{Value, json};
 
@@ -24,6 +25,7 @@ use super::{CallContext, HANDLERS};
 use crate::goals::model::GoalsModel;
 use crate::library::model::LibraryModel;
 use crate::lists::model::ListsModel;
+use crate::mcp::activity::ActivityModel;
 use crate::resource::Catalog;
 use crate::series::follows::FollowsModel;
 use crate::session::SessionScope;
@@ -31,9 +33,9 @@ use crate::ui::test_support::{press, redraw};
 use crate::vibes::model::VibesModel;
 
 /// Dune: read, rated 5, reviewed, two reads.
-const DUNE: i64 = 312_460;
+pub(super) const DUNE: i64 = 312_460;
 /// Project Hail Mary: being read on paper, page 312.
-const HAIL_MARY: i64 = 427_578;
+pub(super) const HAIL_MARY: i64 = 427_578;
 /// Being listened to: progress in seconds.
 const AUDIOBOOK: i64 = 428_023;
 /// Paused, with an open read at page 230.
@@ -41,7 +43,7 @@ const PAUSED: i64 = 89_871;
 /// Being read on paper; it has an audiobook edition with no running time.
 const CRUEL_PRINCE: i64 = 98_065;
 /// On Want to read.
-const WANT: i64 = 427_393;
+pub(super) const WANT: i64 = 427_393;
 /// "Book club picks", unranked.
 const BOOK_CLUB: i64 = 603;
 
@@ -54,12 +56,13 @@ impl Render for Blank {
 }
 
 /// The models the workspace makes, kept alive for the test.
-struct Workspace {
-    library: Entity<LibraryModel>,
+pub(super) struct Workspace {
+    pub(super) library: Entity<LibraryModel>,
     lists: Entity<ListsModel>,
     goals: Entity<GoalsModel>,
     follows: Entity<FollowsModel>,
     _vibes: Entity<VibesModel>,
+    pub(super) activity: Entity<ActivityModel>,
 }
 
 /// Signed in to the demo on `client`, every model loaded, in a window.
@@ -73,9 +76,19 @@ fn workspace_loading(
     follows_loaded: bool,
     cx: &mut TestAppContext,
 ) -> (Workspace, &mut VisualTestContext) {
+    workspace_on(client, None, follows_loaded, cx)
+}
+
+/// [`workspace_loading`], with the library cache `cache`.
+pub(super) fn workspace_on(
+    client: Client,
+    cache: Option<Arc<LibraryCache>>,
+    follows_loaded: bool,
+    cx: &mut TestAppContext,
+) -> (Workspace, &mut VisualTestContext) {
     shown::take();
     shown::failures();
-    let session = SessionScope::for_tests(client, None);
+    let session = SessionScope::for_tests(client, cache);
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::ui::kit::bind_keys(cx);
@@ -95,6 +108,7 @@ fn workspace_loading(
     });
     let goals = cx.new(|cx| GoalsModel::new(session.clone(), &library, cx));
     cx.update(|cx| GoalsModel::install(&goals, cx));
+    let activity = cx.update(|cx| ActivityModel::init(session.clone(), &library, cx));
     library.update(cx, LibraryModel::start);
     lists.update(cx, ListsModel::load);
     if follows_loaded {
@@ -113,16 +127,17 @@ fn workspace_loading(
         goals,
         follows,
         _vibes: vibes,
+        activity,
     };
     (workspace, cx)
 }
 
-fn workspace(cx: &mut TestAppContext) -> (Workspace, &mut VisualTestContext) {
+pub(super) fn workspace(cx: &mut TestAppContext) -> (Workspace, &mut VisualTestContext) {
     workspace_with(hardcover_core::demo::client(), cx)
 }
 
 /// Lets timers run: the questions and waits look every 100 ms.
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     for _ in 0..5 {
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
@@ -130,7 +145,7 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
-type Slot = Rc<RefCell<Option<CallReply>>>;
+pub(super) type Slot = Rc<RefCell<Option<CallReply>>>;
 
 /// Starts `tool` as Claude Code, with its own timeout or `deadline`, and
 /// lets it run.
@@ -183,7 +198,7 @@ fn begin_ending(
 }
 
 /// The reply, once there is one.
-fn reply(slot: &Slot, cx: &mut VisualTestContext) -> CallReply {
+pub(super) fn reply(slot: &Slot, cx: &mut VisualTestContext) -> CallReply {
     for _ in 0..40 {
         if let Some(reply) = slot.borrow_mut().take() {
             return reply;
@@ -215,19 +230,19 @@ fn error(tool: &str, args: Value, cx: &mut VisualTestContext) -> (ErrorKind, Str
     (e.kind, e.message)
 }
 
-fn dialog_open(cx: &mut VisualTestContext) -> bool {
+pub(super) fn dialog_open(cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| window.has_active_dialog(cx))
 }
 
 /// Escape, as the reader closes the question.
-fn decline(cx: &mut VisualTestContext) {
+pub(super) fn decline(cx: &mut VisualTestContext) {
     assert!(dialog_open(cx), "the reader is asked");
     press(cx, "escape");
     settle(cx);
 }
 
 /// Tab from Cancel, where focus opens, to the result, then Enter.
-fn accept(cx: &mut VisualTestContext) {
+pub(super) fn accept(cx: &mut VisualTestContext) {
     assert!(dialog_open(cx), "the reader is asked");
     press(cx, "tab");
     redraw(cx);
@@ -235,7 +250,7 @@ fn accept(cx: &mut VisualTestContext) {
     settle(cx);
 }
 
-fn entry(book: i64, ws: &Workspace, cx: &mut VisualTestContext) -> Option<LibraryEntry> {
+pub(super) fn entry(book: i64, ws: &Workspace, cx: &mut VisualTestContext) -> Option<LibraryEntry> {
     ws.library
         .read_with(cx, |m, _| m.entry_for_book(BookId::new(book)).cloned())
 }

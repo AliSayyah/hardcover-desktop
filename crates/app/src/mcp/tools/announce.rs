@@ -88,6 +88,18 @@ pub fn assistant_name(client: &ClientInfo) -> String {
     }
 }
 
+/// The key an assistant's mode (Settings) and its rows in the activity log
+/// go by: its name as the reader sees it, lowercased, so "claude",
+/// "claude-ai" and "claude-desktop" are one Claude, as they read.
+pub fn assistant_key(client: &ClientInfo) -> String {
+    key_of(&assistant_name(client))
+}
+
+/// [`assistant_key`] of a name as shown.
+pub fn key_of(name: &str) -> String {
+    name.to_lowercase()
+}
+
 /// Takes an assistant's change back: `run`, while `still` holds, that is
 /// while the change is still as the assistant left it, so Undo is still
 /// exact. The activity log asks `still` to show Undo or not; `run` checks

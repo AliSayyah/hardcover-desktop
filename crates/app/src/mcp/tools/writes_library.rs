@@ -22,7 +22,7 @@ use hardcover_core::{
 };
 use serde_json::{Value, json};
 
-use super::announce::{Undo, announce, assistant_name};
+use super::announce::{Undo, assistant_name};
 use super::confirm::{self, Question};
 use super::library::{entry_output, entry_state};
 use super::{
@@ -156,7 +156,7 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
     let who = assistant_name(&context.client);
     let to = args.status;
     let Some(entry) = model.read(cx).entry_for_book(args.book).cloned() else {
-        return add(args.book, to, who, model, context, cx);
+        return add(args.book, to, model, context, cx);
     };
     let Some(change) = status_change(&entry, to) else {
         let said = format!(
@@ -254,7 +254,7 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
             )
         });
         let said = status_said(&written.book.title, to);
-        cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
+        cx.update(|cx| context.announce(&said, undo, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -274,7 +274,6 @@ fn changed_meanwhile() -> CallError {
 fn add(
     book: BookId,
     status: ReadingStatus,
-    who: String,
     model: Entity<LibraryModel>,
     context: CallContext,
     cx: &mut App,
@@ -300,7 +299,7 @@ fn add(
             );
             (said, None)
         };
-        cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
+        cx.update(|cx| context.announce(&said, undo, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -608,11 +607,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
                 }
             };
             cx.update(|cx| {
-                announce(
-                    format!("{who} moved {title} to Currently reading"),
-                    None,
-                    cx,
-                );
+                context.announce(&format!("moved {title} to Currently reading"), None, cx);
                 context.failed_late("Couldn't update progress", &said, cx);
             });
             return Err(CallError::failed(message));
@@ -635,7 +630,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
         if status != ReadingStatus::Read && written.status == ReadingStatus::Read {
             said.push_str(", and marked it as Read");
         }
-        cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
+        cx.update(|cx| context.announce(&said, undo, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -654,7 +649,6 @@ fn rating_said(title: &str, rating: Option<Rating>) -> String {
 pub fn set_rating(args: Map, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let (args, _, model) = started!(start("set_rating", || RatingArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
-    let who = assistant_name(&context.client);
     let rating = args.rating;
     if entry.rating == rating {
         let said = match rating {
@@ -690,7 +684,7 @@ pub fn set_rating(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
             move |e| rating_write(id, before, e.status, "Couldn't undo the rating"),
         );
         let said = rating_said(&written.book.title, rating);
-        cx.update(|cx| announce(format!("{who} {said}"), Some(undo), cx));
+        cx.update(|cx| context.announce(&said, Some(undo), cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -700,7 +694,6 @@ pub fn set_rating(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
 pub fn set_notes(args: Map, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let (args, _, model) = started!(start("set_notes", || NotesArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
-    let who = assistant_name(&context.client);
     let text = if args.text.trim().is_empty() {
         String::new()
     } else {
@@ -740,7 +733,7 @@ pub fn set_notes(args: Map, context: CallContext, cx: &mut App) -> Task<CallRepl
         } else {
             format!("changed your notes on {}", quoted(&written.book.title))
         };
-        cx.update(|cx| announce(format!("{who} {said}"), Some(undo), cx));
+        cx.update(|cx| context.announce(&said, Some(undo), cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -808,7 +801,6 @@ fn reviewed_answer(
 pub fn set_review(args: Map, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let (args, session, model) = started!(start("set_review", || ReviewArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
-    let who = assistant_name(&context.client);
     finishing(cx, async move |cx| {
         let saved = current_review(&model, &session, &entry, cx).await?;
         let saved = saved.filter(Review::exists);
@@ -871,7 +863,7 @@ pub fn set_review(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
             format!("wrote a review of {}", quoted(&entry.book.title))
         };
         Ok(cx.update(|cx| {
-            announce(format!("{who} {said}"), None, cx);
+            context.announce(&said, None, cx);
             reviewed_answer(
                 &model,
                 written.entry,
@@ -951,7 +943,7 @@ pub fn delete_review(args: Map, context: CallContext, cx: &mut App) -> Task<Call
         }
         let said = format!("deleted your review of {}", quoted(&entry.book.title));
         Ok(cx.update(|cx| {
-            announce(format!("{who} {said}"), None, cx);
+            context.announce(&said, None, cx);
             reviewed_answer(
                 &model,
                 written.entry,
@@ -1011,7 +1003,6 @@ pub fn set_read_dates(args: Map, context: CallContext, cx: &mut App) -> Task<Cal
             "The read already has those dates.".into(),
         )));
     }
-    let who = assistant_name(&context.client);
     let (id, read) = (entry.user_book_id, read.id);
     finishing(cx, async move |cx| {
         let write = LibraryWrite::entry(
@@ -1022,7 +1013,7 @@ pub fn set_read_dates(args: Map, context: CallContext, cx: &mut App) -> Task<Cal
         );
         let written = run_write(&model, write, &context, cx).await?;
         let said = format!("changed the dates of a read of {title}");
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -1030,7 +1021,6 @@ pub fn set_read_dates(args: Map, context: CallContext, cx: &mut App) -> Task<Cal
 pub fn add_past_read(args: Map, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let (args, _, model) = started!(start("add_past_read", || PastReadArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
-    let who = assistant_name(&context.client);
     let id = entry.user_book_id;
     let edition = entry.edition.as_ref().map(|e| e.id);
     let (started, finished) = (args.started, args.finished);
@@ -1040,7 +1030,7 @@ pub fn add_past_read(args: Map, context: CallContext, cx: &mut App) -> Task<Call
         });
         let written = run_write(&model, write, &context, cx).await?;
         let said = format!("added a past read of {}", quoted(&written.book.title));
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -1088,7 +1078,7 @@ pub fn delete_read(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
             });
         let written = run_write(&model, write, &context, cx).await?;
         let said = format!("deleted a read of {}", quoted(&written.book.title));
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -1140,7 +1130,6 @@ pub fn set_edition(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
             format!("{title} is already that edition."),
         )));
     }
-    let who = assistant_name(&context.client);
     let id = entry.user_book_id;
     finishing(cx, async move |cx| {
         if !edition_of(&session, args.book, args.edition, cx).await? {
@@ -1163,7 +1152,7 @@ pub fn set_edition(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
             .read_left_behind
             .map(|error| cx.update(|cx| session.error_message(&error, Some(WRITE_LIBRARY), cx)));
         let (announced, output) = edition_answer(&written, &said, why);
-        cx.update(|cx| announce(format!("{who} {announced}"), None, cx));
+        cx.update(|cx| context.announce(&announced, None, cx));
         Ok(output)
     })
 }
@@ -1223,7 +1212,7 @@ pub fn remove_from_library(args: Map, context: CallContext, cx: &mut App) -> Tas
         ask.await?;
         run_write(&model, remove_write(id), &context, cx).await?;
         let said = format!("removed {} from your library", quoted(&entry.book.title));
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(ToolOutput {
             structured: json!({ "book_id": book.get(), "removed": true }),
             text: format!("Done: {said}."),
