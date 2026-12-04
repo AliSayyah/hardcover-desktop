@@ -2366,13 +2366,14 @@ impl Client {
         let raw = self
             .raw_vibe(id)?
             .ok_or_else(|| Error::Api(format!("vibe {id} not found")))?;
-        // The title goes back as Hardcover has it, not as the app shows it
-        // (`wire::tidy_name`).
+        // The title and description go back as Hardcover has them, not as
+        // the app shows them (`wire::tidy_name`, `markup::plain_text`).
         let stored_title = raw.title.clone().filter(|t| !t.trim().is_empty());
+        let stored_description = raw.description.clone();
         let vibe = raw.into_vibe();
         let mut object = json!({
             "title": stored_title.as_deref().unwrap_or(&vibe.title),
-            "description": vibe.description,
+            "description": stored_description,
             "vibe_exclusions_attributes": [
                 { "excluded_type": "Book", "excluded_id": book.get() }
             ],
