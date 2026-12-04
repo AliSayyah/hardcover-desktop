@@ -76,21 +76,33 @@ pub fn socket_path() -> Result<PathBuf> {
 }
 
 /// Where the demo build listens. It never claims the instance, so it has a
-/// socket of its own: `$XDG_RUNTIME_DIR/hardcover-desktop/mcp-demo/mcp.sock`,
-/// else `hardcover-desktop-mcp-demo-<uid>/mcp.sock` in the temporary
-/// directory. Either directory is the socket's own, private to the user.
+/// socket of its own: `$XDG_RUNTIME_DIR/hardcover-desktop/mcp-demo/mcp.sock`;
+/// without `XDG_RUNTIME_DIR`, the same under `/run/user/<uid>`, where it
+/// usually points (Codex starts its servers with only `HOME`, `PATH` and a
+/// few others, so the server finds the app the app's way); else
+/// `hardcover-desktop-mcp-demo-<uid>/mcp.sock` in the temporary directory.
+/// Each directory is the socket's own, private to the user.
 ///
 /// # Errors
 ///
 /// Returns an error if the home directory can't be located.
 pub fn demo_socket_path() -> Result<PathBuf> {
     let dirs = crate::project_dirs()?;
+    let uid = || {
+        link::current_uid()
+            .map_err(|e| Error::Storage(format!("could not tell who is running: {e}")))
+    };
     let dir = match dirs.runtime_dir() {
         Some(dir) => dir.join(DEMO_SOCKET_DIR),
         None => {
-            let uid = link::current_uid()
-                .map_err(|e| Error::Storage(format!("could not tell who is running: {e}")))?;
-            std::env::temp_dir().join(format!("{}-{DEMO_SOCKET_DIR}-{uid}", crate::APP_DIR_NAME))
+            let uid = uid()?;
+            let run_user = PathBuf::from(format!("/run/user/{uid}"));
+            if run_user.is_dir() {
+                run_user.join(crate::APP_DIR_NAME).join(DEMO_SOCKET_DIR)
+            } else {
+                std::env::temp_dir()
+                    .join(format!("{}-{DEMO_SOCKET_DIR}-{uid}", crate::APP_DIR_NAME))
+            }
         }
     };
     Ok(dir.join(SOCKET_FILE))
