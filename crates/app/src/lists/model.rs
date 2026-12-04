@@ -329,8 +329,12 @@ impl ListsModel {
             return;
         }
         if !self.index.has_fetched(&()) {
-            // Looked up, if it must be, when the index lands.
+            // Looked up, if it must be, when the index lands: with
+            // `Demand::Active`, so a lookup that failed before is made due.
             self.pending_books.insert(book);
+            if self.book_rows.failure(&book).is_some() {
+                self.book_rows.invalidate(&book);
+            }
             if !self.index.is_loading(&()) {
                 self.request_index(Demand::Now, cx);
             }
