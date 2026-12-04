@@ -271,3 +271,220 @@ fn reasons(picks: &Picks) -> HashMap<hardcover_core::BookId, gpui_kit::SharedStr
         .filter_map(|(book, reason)| Some((*book, reason.clone()?)))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use gpui_kit::component::IndexPath;
+    use gpui_kit::component::list::ListDelegate as _;
+    use gpui_kit::{
+        AppContext as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext,
+        VisualTestContext,
+    };
+    use hardcover_core::mcp::catalogue::Pick;
+    use hardcover_core::store::LibraryCache;
+    use hardcover_core::{BookId, ReadingStatus};
+
+    use super::*;
+    use crate::catalog::navigation::{NavigationEvent, Navigator, Page};
+    use crate::session::SessionScope;
+    use crate::ui::test_support::{press, redraw};
+
+    /// Project Hail Mary, being read in the demo.
+    const HAIL_MARY: BookId = BookId::new(427_578);
+    /// Children of Dune, in the demo's catalogue but not its library.
+    const CHILDREN_OF_DUNE: BookId = BookId::new(427_314);
+    /// No book of the demo's.
+    const UNKNOWN: BookId = BookId::new(990_000_001);
+
+    struct Fixture<'a> {
+        view: Entity<PicksView>,
+        library: Entity<LibraryModel>,
+        opened: Rc<RefCell<Vec<Page>>>,
+        cx: &'a mut VisualTestContext,
+    }
+
+    fn settle(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        redraw(cx);
+    }
+
+    /// The page of three picks (one unknown), shown.
+    fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
+        let cache = LibraryCache::open_in_memory().ok().map(Arc::new);
+        let session = SessionScope::for_tests(hardcover_core::demo::client(), cache);
+        let opened: Rc<RefCell<Vec<Page>>> = Rc::default();
+        let picks = cx.update(|cx| {
+            gpui_kit::init(cx);
+            session.install(cx);
+            Catalog::init(&session, cx);
+            let navigator = Navigator::init(cx);
+            let opened = opened.clone();
+            cx.subscribe(&navigator, move |_, event: &NavigationEvent, _| {
+                if let NavigationEvent::Open(page) = event {
+                    opened.borrow_mut().push(page.clone());
+                }
+            })
+            .detach();
+            PicksModel::init(cx)
+        });
+        let library = cx.new(|_| LibraryModel::new(session));
+        library.update(cx, LibraryModel::start);
+        cx.run_until_parked();
+        let id = picks.update(cx, |m, cx| {
+            m.add(
+                "Where to go after Dune".into(),
+                Some("Three that share its scale.".into()),
+                "Claude Code".into(),
+                vec![
+                    Pick {
+                        book: HAIL_MARY,
+                        reason: Some("A lone scientist and a friendship.".into()),
+                    },
+                    Pick {
+                        book: UNKNOWN,
+                        reason: Some("Not a real book.".into()),
+                    },
+                    Pick {
+                        book: CHILDREN_OF_DUNE,
+                        reason: None,
+                    },
+                ],
+                cx,
+            )
+        });
+        // Kept alive by the test: the global is weak.
+        std::mem::forget(picks);
+        let model = library.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| PicksView::new(&model, window, cx));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.show(id, window, cx)));
+        settle(cx);
+        Fixture {
+            view,
+            library,
+            opened,
+            cx,
+        }
+    }
+
+    fn rows(f: &mut Fixture<'_>) -> Vec<BookId> {
+        f.view.read_with(f.cx, |view, cx| {
+            let list = view.list.read(cx).delegate();
+            (0..list.items_count(0, cx))
+                .filter_map(|ix| list.book_at(ix).map(|b| b.id))
+                .collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_rows_are_the_known_picks_in_order_with_their_reasons(cx: &mut TestAppContext) {
+        let mut f = fixture(cx);
+        assert_eq!(
+            rows(&mut f),
+            [HAIL_MARY, CHILDREN_OF_DUNE],
+            "unknown left out"
+        );
+        let (reasons, title) = f.view.read_with(f.cx, |view, cx| {
+            (
+                view.list.read(cx).delegate().reasons_for_tests().clone(),
+                PicksView::title(view.current.unwrap(), cx),
+            )
+        });
+        assert_eq!(
+            reasons.get(&HAIL_MARY).map(AsRef::as_ref),
+            Some("A lone scientist and a friendship.")
+        );
+        assert!(!reasons.contains_key(&CHILDREN_OF_DUNE));
+        assert_eq!(title.as_deref(), Some("Where to go after Dune"));
+        // Status chips and Want to read read the library.
+        let (reading, absent) = f.library.read_with(f.cx, |m, _| {
+            (
+                m.entry_for_book(HAIL_MARY).map(|e| e.status),
+                m.entry_for_book(CHILDREN_OF_DUNE).is_none(),
+            )
+        });
+        assert_eq!(reading, Some(ReadingStatus::CurrentlyReading));
+        assert!(absent);
+        assert!(
+            f.cx.debug_bounds("want-to-read-427314").is_some(),
+            "Want to read for the book not in the library"
+        );
+        assert!(
+            f.cx.debug_bounds("want-to-read-427578").is_none(),
+            "the StatusChip for the one on a shelf"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn want_to_read_adds_the_book_and_opens_nothing(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let bounds = f.cx.debug_bounds("want-to-read-427314").expect("drawn");
+        let position = bounds.center();
+        let modifiers = Modifiers::default();
+        f.cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+        });
+        f.cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers,
+            button: MouseButton::Left,
+            click_count: 1,
+        });
+        settle(f.cx);
+        let status = f.library.read_with(f.cx, |m, _| {
+            m.entry_for_book(CHILDREN_OF_DUNE).map(|e| e.status)
+        });
+        assert_eq!(status, Some(ReadingStatus::WantToRead));
+        assert!(f.opened.borrow().is_empty(), "the row didn't open its book");
+        let selected = f
+            .view
+            .read_with(f.cx, |view, cx| view.list.read(cx).selected_index());
+        assert_eq!(
+            selected, None,
+            "nor was it selected: the click was the button's"
+        );
+        assert!(
+            f.cx.debug_bounds("want-to-read-427314").is_none(),
+            "the StatusChip in its place"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_keyboard_moves_through_the_rows_and_opens_a_book(cx: &mut TestAppContext) {
+        let f = fixture(cx);
+        let fallback = f.cx.update(|_, cx| cx.focus_handle());
+        f.cx.update(|window, cx| {
+            f.view.update(cx, |v, cx| v.focus(&fallback, window, cx));
+        });
+        redraw(f.cx);
+        let selected = |f: &mut Fixture<'_>| {
+            f.view
+                .read_with(f.cx, |view, cx| view.list.read(cx).selected_index())
+        };
+        let mut f = f;
+        assert_eq!(
+            selected(&mut f),
+            Some(IndexPath::new(0)),
+            "lands on the first"
+        );
+        press(f.cx, "down");
+        redraw(f.cx);
+        assert_eq!(selected(&mut f), Some(IndexPath::new(1)));
+        press(f.cx, "enter");
+        settle(f.cx);
+        let opened = f.opened.borrow().clone();
+        assert!(
+            matches!(opened.as_slice(), [Page::Book(book)] if book.id == CHILDREN_OF_DUNE),
+            "{opened:?}"
+        );
+    }
+}

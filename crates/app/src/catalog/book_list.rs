@@ -507,6 +507,12 @@ impl CatalogBooks {
         self.reasons = reasons;
     }
 
+    /// The reasons shown, for tests.
+    #[cfg(test)]
+    pub fn reasons_for_tests(&self) -> &HashMap<BookId, SharedString> {
+        &self.reasons
+    }
+
     /// Ends each row in the action lane, as an upcoming row does: a small
     /// "Want to read" for a book not in the library (disabled without
     /// `write:library`, with the reason), else its StatusChip. The button
@@ -531,7 +537,7 @@ fn quick_add_action(
     let adding = model.read(cx).is_adding(book);
     let can_write = session::has_scope(cx, WRITE_LIBRARY);
     let model = model.clone();
-    Button::new(("catalog-want-to-read", book.get().cast_unsigned()))
+    let button = Button::new(("catalog-want-to-read", book.get().cast_unsigned()))
         .ghost()
         .small_control()
         .icon(IconName::Plus)
@@ -543,9 +549,15 @@ fn quick_add_action(
             this.tooltip(needs_permission(WRITE_LIBRARY))
         })
         .on_click(move |_, window, cx| {
+            // The kit's button lets the click go on to the row, which would
+            // select it, or open the book in a narrow window.
+            cx.stop_propagation();
             writes::add_to_library(&model, book, ReadingStatus::WantToRead, window, cx);
-        })
-        .into_any_element()
+        });
+    let action = div().child(button);
+    #[cfg(test)]
+    let action = action.debug_selector(move || format!("want-to-read-{book}"));
+    action.into_any_element()
 }
 
 impl ListDelegate for CatalogBooks {
