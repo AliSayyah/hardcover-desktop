@@ -65,7 +65,7 @@ pub struct Preferences {
     pub automatic_update_checks: bool,
     /// Books left out of a vibe, hidden until Hardcover rebuilds it.
     pub vibe_exclusions: Vec<VibeExclusion>,
-    /// Let AI assistants read the library through the app (`crate::mcp`).
+    /// Let AI assistants use the library through the app (`crate::mcp`).
     /// Off unless the user turns it on.
     pub ai_assistants: bool,
 }

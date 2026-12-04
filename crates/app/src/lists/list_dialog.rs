@@ -193,7 +193,8 @@ impl ListDialog {
         let task = match &self.mode {
             Mode::Create(book) => {
                 let book = book.as_ref().map(|b| b.id);
-                self.lists.update(cx, |m, cx| m.create(draft, book, cx))
+                let task = self.lists.update(cx, |m, cx| m.create(draft, book, cx));
+                cx.spawn(async move |_, _| task.await.map(|r| r.map(|(_, why)| why)))
             }
             Mode::Edit(id) => {
                 let id = *id;

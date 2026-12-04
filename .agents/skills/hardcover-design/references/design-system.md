@@ -1606,6 +1606,10 @@ commit that fixes it.
   `HARDCOVER_THEME` as text rather than disabled controls; a form's radios are disabled only while it saves.
 - The `DatePicker`'s field stays paper.
 - A dialog keeps the kit's shadow.
+- Only the newest dialog can be closed: the kit's `close_dialog` takes no
+  dialog. An assistant's question whose call ended while the reader's own
+  dialog is over it stays open, saying the request has ended, until the
+  reader closes it.
 - A notification's action button ("Undo" after a book comes off a list)
   is the kit's small size, so its label is 14 px, not 12.
 - The kit's controls (buttons, inputs, selects, switches) draw a 3 px focus

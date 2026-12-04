@@ -90,6 +90,16 @@ pub fn facts_line(books: usize, days: i64) -> String {
     line
 }
 
+/// Never recommending the book titled `title`, asked: its title and
+/// sentence.
+pub fn never_recommend_question(title: &str) -> (String, &'static str) {
+    (
+        format!("Never recommend “{title}”?"),
+        "Hardcover will leave it out of your recommendations. You can't undo this \
+         from this app.",
+    )
+}
+
 /// "Never recommend “<title>”?": asks first, since it can't be undone from
 /// the app, then leaves `book` out of `vibe`. Once Hardcover accepts it the
 /// book is hidden from every vibe (the row leaves); a failure is a
@@ -104,15 +114,13 @@ pub fn confirm_never_recommend(
     let Some(model) = VibesModel::global(cx) else {
         return;
     };
-    let heading: SharedString = format!("Never recommend “{title}”?").into();
+    let (heading, description) = never_recommend_question(title);
+    let heading: SharedString = heading.into();
     open_alert_dialog(window, cx, move |alert, _, _| {
         let model = model.clone();
         alert
             .title(heading.clone())
-            .description(
-                "Hardcover will leave it out of your recommendations. You can't undo this \
-                 from this app.",
-            )
+            .description(description)
             .confirm()
             .ok_text("Never recommend")
             // Nothing is destroyed: the result is primary, Cancel has the focus.

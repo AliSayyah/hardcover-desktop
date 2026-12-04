@@ -32,6 +32,17 @@ use crate::ui::kit::{OnTextSpine as _, RaisedField as _};
 use crate::ui::kit::{open_alert_dialog, open_dialog};
 use crate::ui::reveal::RevealScroll as _;
 
+/// Deleting `goal`, asked: its title and sentence.
+pub(crate) fn delete_goal_question(goal: &Goal) -> (String, &'static str) {
+    (
+        format!(
+            "Delete the {} reading goal?",
+            goal_period(goal.start, goal.end)
+        ),
+        "It's deleted from Hardcover. Your books and reading dates stay.",
+    )
+}
+
 fn today() -> Date {
     crate::dates::today()
 }
@@ -194,11 +205,8 @@ impl GoalView {
         let Some(goal) = self.goals.read(cx).goal(self.id) else {
             return;
         };
-        let title: SharedString = format!(
-            "Delete the {} reading goal?",
-            goal_period(goal.start, goal.end)
-        )
-        .into();
+        let (title, description) = delete_goal_question(goal);
+        let title: SharedString = title.into();
         let goals = self.goals.clone();
         let id = self.id;
         // One overlay at a time: the confirmation replaces this dialog.
@@ -207,7 +215,7 @@ impl GoalView {
             let goals = goals.clone();
             alert
                 .title(title.clone())
-                .description("It's deleted from Hardcover. Your books and reading dates stay.")
+                .description(description)
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)
@@ -540,7 +548,7 @@ impl NewGoalView {
                 return;
             };
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => window.close_dialog(cx),
+                Ok(_) => window.close_dialog(cx),
                 Err(message) => {
                     this.error = Some(message);
                     cx.notify();

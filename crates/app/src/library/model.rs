@@ -834,6 +834,11 @@ impl<T: Written> LibraryWrite<T> {
         self.target
     }
 
+    /// What a failure's notification is titled: "Couldn't save the rating".
+    pub fn failure_title(&self) -> &'static str {
+        self.failure_title
+    }
+
     /// The write needs more than `write:library` (a review also needs
     /// `write:reviews`), so a refusal that names no scope can't be pinned
     /// on one.

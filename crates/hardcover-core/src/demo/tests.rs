@@ -787,6 +787,8 @@ fn faults_parse() {
         "error-rate=2",
         "scope=read:everything",
         "offline=yes",
+        "op=",
+        "op=UpdateUserBookReads",
     ] {
         assert!(Faults::parse(bad).is_err(), "{bad}");
     }
@@ -820,6 +822,27 @@ fn write_faults_leave_reads_working() {
             .is_err()
     );
     assert_eq!(entry(&client, 511).status, ReadingStatus::WantToRead);
+}
+
+/// `op=` fails only the operations named: progress that first moves the
+/// book to Currently reading can fail halfway.
+#[test]
+fn op_faults_fail_only_those_operations() {
+    let faults = Faults::parse("500,op=UpdateUserBookRead,op=InsertUserBookRead").unwrap();
+    assert_eq!(
+        faults.to_string(),
+        "500,op=UpdateUserBookRead,op=InsertUserBookRead"
+    );
+    // Without a failure listed, the operation fails with a server error.
+    assert_eq!(Faults::parse("op=Me").unwrap().to_string(), "500,op=Me");
+    let client = client_with(&faults);
+    let id = UserBookId::new(511);
+    let change = client
+        .update_progress(id, None, ProgressUpdate::Pages(10))
+        .expect("the move went through");
+    assert!(change.progress_left_out.is_some());
+    assert_eq!(change.entry.status, ReadingStatus::CurrentlyReading);
+    assert_eq!(entry(&client, 511).status, ReadingStatus::CurrentlyReading);
 }
 
 #[test]

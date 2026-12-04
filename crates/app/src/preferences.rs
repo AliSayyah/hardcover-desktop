@@ -85,7 +85,7 @@ impl PreferencesModel {
         self.preferences.automatic_update_checks
     }
 
-    /// Whether AI assistants may read the library through the app
+    /// Whether AI assistants may use the library through the app
     /// (`crate::mcp`).
     pub fn ai_assistants(&self) -> bool {
         self.preferences.ai_assistants

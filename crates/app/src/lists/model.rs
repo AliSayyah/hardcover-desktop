@@ -65,6 +65,9 @@ pub struct ListsModel {
     busy_books: HashSet<BookId>,
     /// A list is being created, changed or deleted.
     writing: bool,
+    /// Lists a write made or changed this run, as its own result says:
+    /// Hardcover's copy of that list, whatever the rest of the lists are.
+    written: HashSet<ListId>,
     /// Loads again what a write made a load in flight drop.
     reload_dropped: Debounce,
     _hydrating: Vec<Task<()>>,
@@ -109,6 +112,7 @@ impl ListsModel {
             model._subscriptions =
                 vec![cx.subscribe(library, |this, _, _: &AccountChanged, cx| {
                     this._hydrating.clear();
+                    this.written.clear();
                     this.lists.forget_from_disk();
                     this.index.forget_from_disk();
                     cx.notify();
@@ -148,6 +152,7 @@ impl ListsModel {
             shown_book: None,
             busy_books: HashSet::new(),
             writing: false,
+            written: HashSet::new(),
             reload_dropped: Debounce::default(),
             _hydrating: Vec::new(),
             _subscriptions: Vec::new(),
@@ -293,6 +298,114 @@ impl ListsModel {
             Some(owned) => rows.into_iter().filter(|r| r.list_id == owned.id).collect(),
             None => Vec::new(),
         })
+    }
+
+    /// The lists were fetched this run, not only the last launch's saved
+    /// copy shown (with a write applied, maybe): a list made on the website
+    /// since is among them.
+    pub fn lists_known_this_run(&self) -> bool {
+        self.lists.value(&()).is_some() && self.lists.has_fetched(&())
+    }
+
+    /// List `id` is known this run: the lists were fetched, or a write made
+    /// or changed it and its result says how Hardcover has it.
+    pub fn list_known_this_run(&self, id: ListId) -> bool {
+        self.lists_known_this_run() || (self.written.contains(&id) && self.list(id).is_some())
+    }
+
+    /// Asks now for the lists, unless they are known this run or on their
+    /// way: an assistant's call waits on them.
+    pub fn fetch_lists_now(&mut self, cx: &mut Context<Self>) {
+        if !self.lists_known_this_run() && !self.lists.is_loading(&()) {
+            self.request_lists(Demand::Now, cx);
+        }
+    }
+
+    /// Asks now for what [`Self::rows_this_run`] lacks for `book` and isn't
+    /// on its way (the index, else the book's own lookup), however its last
+    /// fetch went: an assistant's call waits on it.
+    pub fn fetch_book_now(&mut self, book: BookId, cx: &mut Context<Self>) {
+        if self.rows_this_run(book).is_some() {
+            return;
+        }
+        if !self.index.has_fetched(&()) {
+            // Looked up, if it must be, when the index lands: with
+            // `Demand::Active`, so a lookup that failed before is made due.
+            self.pending_books.insert(book);
+            if self.book_rows.failure(&book).is_some() {
+                self.book_rows.invalidate(&book);
+            }
+            if !self.index.is_loading(&()) {
+                self.request_index(Demand::Now, cx);
+            }
+        } else if !self.book_rows.is_loading(&book) {
+            self.look_up(book, Demand::Now, cx);
+        }
+    }
+
+    /// A write is under way whose end drops a fetch of the lists, the index
+    /// or a book's rows on its way meanwhile.
+    pub fn is_saving(&self) -> bool {
+        self.writing || !self.busy_books.is_empty()
+    }
+
+    /// [`Self::rows_for`] from what was fetched this run only: never the
+    /// last launch's saved index, which may miss a book put on a list since.
+    pub fn rows_this_run(&self, book: BookId) -> Option<Vec<ListMembership>> {
+        if !self.book_rows.has_fetched(&book) && !self.index.has_fetched(&()) {
+            return None;
+        }
+        self.rows_for(book)
+    }
+
+    /// [`Self::owned_rows`] from what was fetched this run only.
+    pub fn owned_rows_this_run(&self, book: BookId) -> Option<Vec<ListMembership>> {
+        if !self.lists_known_this_run() {
+            return None;
+        }
+        self.rows_this_run(book)?;
+        self.owned_rows(book)
+    }
+
+    /// Something that could tell the lists, or `book`'s rows on them, is on
+    /// its way. A book waiting on the index counts only while the index is
+    /// (`index`): one whose index load failed waits for nothing.
+    pub fn is_loading_for(&self, book: BookId) -> bool {
+        self.lists.is_loading(&()) || self.index.is_loading(&()) || self.book_rows.is_loading(&book)
+    }
+
+    /// Why the last fetch of the lists, the index or `book`'s rows failed,
+    /// whether or not a saved copy is shown.
+    pub fn failure_for(&self, book: BookId) -> Option<SharedString> {
+        self.lists
+            .failure(&())
+            .or_else(|| self.index.failure(&()))
+            .or_else(|| self.book_rows.failure(&book))
+            .cloned()
+    }
+
+    /// Shows `lists` and `index` as the last launch's saved copies, as if
+    /// nothing had been fetched this run, for the tests.
+    #[cfg(test)]
+    pub fn hydrate_for_tests(&mut self, lists: Vec<UserList>, index: ListMemberships) {
+        self.lists.remove(&());
+        self.index.remove(&());
+        self.book_rows.retain(|_| false);
+        self.lists.hydrate((), lists);
+        self.index.hydrate((), index);
+    }
+
+    /// Makes the index's last fetch this run a failure (`message`), with
+    /// `saved` shown as the last launch's copy beside it, or nothing, for
+    /// the tests.
+    #[cfg(test)]
+    pub fn fail_index_for_tests(&mut self, saved: Option<ListMemberships>, message: &str) {
+        self.index.remove(&());
+        self.book_rows.retain(|_| false);
+        if let Some(saved) = saved {
+            self.index.hydrate((), saved);
+        }
+        self.index.fail_for_tests((), message);
     }
 
     /// Why `book`'s lists can't be told, when nothing on its way could tell
@@ -593,14 +706,15 @@ impl ListsModel {
         })
     }
 
-    /// Creates a list; `then_add` also puts that book on it. `Ok(Some(_))`
-    /// says why the book isn't on the new list: the list itself was created.
+    /// Creates a list; `then_add` also puts that book on it. Resolves to the
+    /// new list's id, and why the book isn't on it, if it isn't: the list
+    /// itself was created.
     pub fn create(
         &mut self,
         draft: ListDraft,
         then_add: Option<BookId>,
         cx: &mut Context<Self>,
-    ) -> Task<Option<Result<Option<SharedString>, SharedString>>> {
+    ) -> Task<Option<Result<Created, SharedString>>> {
         self.write_list(
             move |client| {
                 let list = client.create_list(&draft)?;
@@ -610,6 +724,7 @@ impl ListsModel {
             },
             |this, (mut list, added), cx| {
                 let id = list.id;
+                this.written.insert(id);
                 let mut failure = None;
                 match added {
                     Some(Ok(row)) => {
@@ -625,7 +740,9 @@ impl ListsModel {
                     None => this.edit_lists(|lists| lists.push(list), cx),
                 }
                 cx.emit(ListsEvent::BookAdded(id));
-                failure.map(|e| this.session.error_message(&e, Some(WRITE_LISTS), cx).into())
+                let failure =
+                    failure.map(|e| this.session.error_message(&e, Some(WRITE_LISTS), cx).into());
+                (id, failure)
             },
             cx,
         )
@@ -647,6 +764,7 @@ impl ListsModel {
         self.write_list(
             move |client| client.update_list(id, &edit),
             |this, saved, cx| {
+                this.written.insert(saved.id);
                 this.edit_lists(
                     |lists| match lists.iter_mut().find(|l| l.id == saved.id) {
                         Some(l) => *l = saved,
@@ -667,6 +785,7 @@ impl ListsModel {
         self.write_list(
             move |client| client.delete_list(id),
             move |this, (), cx| {
+                this.written.remove(&id);
                 this.edit_lists(|lists| lists.retain(|l| l.id != id), cx);
                 this.index
                     .update(&(), |index| index.rows.retain(|r| r.list_id != id));
@@ -846,6 +965,9 @@ impl ListsModel {
     }
 }
 
+/// A new list's id, and why the book asked for isn't on it, if it isn't.
+pub type Created = (ListId, Option<SharedString>);
+
 /// Whether a list's count can't be right, given its books as fetched:
 /// `sent` rows, all of them when `complete`, else at least that many.
 fn count_disagrees(count: u32, sent: u32, complete: bool) -> bool {
@@ -937,6 +1059,7 @@ mod tests {
             list_id: ListId::new(list),
             book_id: BookId::new(book),
             edition_id: None,
+            position: None,
         }
     }
 

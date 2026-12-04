@@ -158,7 +158,7 @@ pub fn preview(
 }
 
 /// "Page 200 of 476" or "3h 12m of 9h 40m".
-fn position_words(position: ProgressUpdate, length: Length) -> String {
+pub fn position_words(position: ProgressUpdate, length: Length) -> String {
     match position {
         ProgressUpdate::Pages(p) => format!("Page {}", page_position(p, Some(length.total()))),
         ProgressUpdate::Seconds(s) => {

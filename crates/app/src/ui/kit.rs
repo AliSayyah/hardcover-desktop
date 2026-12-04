@@ -27,6 +27,9 @@
 //! - [`close_own_dialog`]: a dialog that closes itself after an awaited
 //!   save (the list form) closes only while it is the one in front; the
 //!   kit's `close_dialog` closes the newest, whichever that is.
+//! - [`open_alert_dialog_closable`] and [`close_alert_in_front`]: a
+//!   confirmation closed from outside (an assistant's question whose call
+//!   ended) closes only while focus is inside it.
 //! - [`OnTextSpine`]: a quiet button (ghost, or a danger label) that starts a
 //!   line puts its label, not its padding, on the content's leading edge.
 //! - [`danger_menu_item`]: a destructive menu command ("Delete read…") in
@@ -67,6 +70,10 @@
 //!   reach, so it stays paper.
 //! - **A dialog's shadow** is set after its style is applied, so it keeps
 //!   the kit's.
+//! - **Only the newest dialog can be closed**: the kit's `close_dialog`
+//!   takes no dialog, so one under another (an assistant's question under
+//!   the reader's own dialog) can't be closed from outside. It closes when
+//!   it is in front again, or is left to the reader.
 //! - **A notification's action** ("Undo") is built with the kit's own
 //!   `Size::Small` after the app's style, so its label is 14 px, not 12.
 //! - **The kit's focus ring** is 3 px, not the system's 2: its width is a
@@ -451,6 +458,32 @@ pub fn open_alert_dialog_on_result(
     open_alert(window, cx, build, AlertFocus::Result);
 }
 
+/// [`open_alert_dialog`] for an opener that may have to close it from
+/// outside (an assistant's question whose call ended): returns the dialog's
+/// own focus handle, for [`close_alert_in_front`]. The kit focuses a new
+/// dialog's shell as it opens it, and every element in the dialog is inside
+/// that shell.
+pub fn open_alert_dialog_closable(
+    window: &mut Window,
+    cx: &mut App,
+    build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
+) -> Option<FocusHandle> {
+    open_alert(window, cx, build, AlertFocus::Cancel);
+    window.focused(cx)
+}
+
+/// Closes the alert whose shell is `shell` ([`open_alert_dialog_closable`])
+/// if focus is inside it, so it is the dialog in front, and returns `true`.
+/// Otherwise it closes nothing: the kit closes only the newest dialog, which
+/// may then be the reader's own, opened over it.
+pub fn close_alert_in_front(shell: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
+    let in_front = shell.contains_focused(window, cx);
+    if in_front {
+        window.close_dialog(cx);
+    }
+    in_front
+}
+
 fn open_alert(
     window: &mut Window,
     cx: &mut App,
@@ -471,6 +504,11 @@ fn open_alert(
         };
         if first_build.replace(false) {
             target.focus(window, cx);
+        } else if alert.cancel.is_none() && cancel_focus.is_focused(window) {
+            // Cancel went (an assistant's question whose request ended), and
+            // focus came back to it as a dialog over this one closed: the one
+            // button left takes it, so the keyboard still reaches the alert.
+            ok_focus.focus(window, cx);
         }
         let cancel = alert.cancel.map(|label| {
             Button::new("alert-cancel")

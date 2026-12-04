@@ -238,6 +238,56 @@ fn edition_schema() -> Value {
     )
 }
 
+/// What `library_entry` says of an entry, and the write tools of its new
+/// state.
+pub(super) fn entry_schema() -> Value {
+    let mut entry = entry_properties();
+    entry.insert(
+        "reads".into(),
+        array(object(
+            json!({
+                "read_id": integer(),
+                "started": date(),
+                "finished": date(),
+                "progress": entry["progress"].clone(),
+                "edition": edition_schema(),
+            }),
+            &["read_id"],
+        )),
+    );
+    entry.insert("edition".into(), edition_schema());
+    entry.insert(
+        "notes".into(),
+        json!({ "type": "string", "description": "The reader's private notes." }),
+    );
+    entry.insert(
+        "review".into(),
+        object(
+            json!({
+                "text": json!({ "type": "string", "description": "The reader's own review, in Markdown." }),
+                "has_spoilers": boolean(),
+                "reviewed_at": date(),
+                "readable": json!({
+                    "type": "boolean",
+                    "description": "False for a review written on hardcover.app in a form the app can't read.",
+                }),
+            }),
+            &["has_spoilers", "readable"],
+        ),
+    );
+    entry.insert(
+        "review_unavailable".into(),
+        json!({ "type": "string", "description": "Why the review couldn't be read just now." }),
+    );
+    entry.insert(
+        "privacy".into(),
+        json!({ "type": "string", "enum": ["public", "followers_only", "private"] }),
+    );
+    let mut required = ENTRY_REQUIRED.to_vec();
+    required.push("reads");
+    object(Value::Object(entry), &required)
+}
+
 pub(super) fn tools() -> Vec<Tool> {
     let library = Tool {
         name: "library",
@@ -294,50 +344,6 @@ pub(super) fn tools() -> Vec<Tool> {
         validate: validate_library,
     };
 
-    let mut entry = entry_properties();
-    entry.insert(
-        "reads".into(),
-        array(object(
-            json!({
-                "read_id": integer(),
-                "started": date(),
-                "finished": date(),
-                "progress": entry["progress"].clone(),
-                "edition": edition_schema(),
-            }),
-            &["read_id"],
-        )),
-    );
-    entry.insert("edition".into(), edition_schema());
-    entry.insert(
-        "notes".into(),
-        json!({ "type": "string", "description": "The reader's private notes." }),
-    );
-    entry.insert(
-        "review".into(),
-        object(
-            json!({
-                "text": json!({ "type": "string", "description": "The reader's own review, in Markdown." }),
-                "has_spoilers": boolean(),
-                "reviewed_at": date(),
-                "readable": json!({
-                    "type": "boolean",
-                    "description": "False for a review written on hardcover.app in a form the app can't read.",
-                }),
-            }),
-            &["has_spoilers", "readable"],
-        ),
-    );
-    entry.insert(
-        "review_unavailable".into(),
-        json!({ "type": "string", "description": "Why the review couldn't be read just now." }),
-    );
-    entry.insert(
-        "privacy".into(),
-        json!({ "type": "string", "enum": ["public", "followers_only", "private"] }),
-    );
-    let mut required = ENTRY_REQUIRED.to_vec();
-    required.push("reads");
     let library_entry = Tool {
         name: "library_entry",
         title: "Library entry",
@@ -349,7 +355,7 @@ pub(super) fn tools() -> Vec<Tool> {
             json!({ "book_id": json!({ "type": "integer", "minimum": 1 }) }),
             &["book_id"],
         ),
-        output_schema: object(Value::Object(entry), &required),
+        output_schema: entry_schema(),
         annotations: Annotations::read(false),
         scopes: &[READ_LIBRARY],
         timeout: READ_TIMEOUT,

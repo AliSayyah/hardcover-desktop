@@ -123,6 +123,18 @@ impl FollowsModel {
         self.follows.value(&()).map(|f| f.as_slice())
     }
 
+    /// The follows were read (or written) this run: not only the last
+    /// launch's saved copy, which may be out of date.
+    pub fn known_this_run(&self) -> bool {
+        self.followed().is_some() && self.follows.has_fetched(&())
+    }
+
+    /// Shows `follows` as the last launch's saved copy, for the tests.
+    #[cfg(test)]
+    pub fn hydrate_for_tests(&mut self, follows: Vec<FollowedSeries>) {
+        self.follows.hydrate((), follows);
+    }
+
     /// The followed series' ids, sorted, once known.
     pub fn ids(&self) -> Option<Vec<SeriesId>> {
         let mut ids: Vec<SeriesId> = self.followed()?.iter().map(|f| f.id).collect();
@@ -168,6 +180,12 @@ impl FollowsModel {
     /// A follow or unfollow of `id` is being written.
     pub fn is_writing(&self, id: SeriesId) -> bool {
         self.writing.contains(&id)
+    }
+
+    /// A follow or unfollow is being written: a fetch of the follows that
+    /// is on its way now is dropped when the write lands.
+    pub fn is_saving(&self) -> bool {
+        !self.writing.is_empty()
     }
 
     /// Books of `id` are being added to Want to read.

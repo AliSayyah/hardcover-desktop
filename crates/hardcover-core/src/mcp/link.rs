@@ -104,6 +104,8 @@ pub enum ErrorKind {
     InvalidArguments,
     /// The call took longer than its tool's timeout.
     Timeout,
+    /// The reader turned down, in the app, a change the assistant asked for.
+    Declined,
     /// Anything else: Hardcover failed, the book isn't in the library.
     #[serde(other)]
     Failed,

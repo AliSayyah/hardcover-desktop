@@ -54,6 +54,14 @@ use crate::ui::{
     empty_state_with_action, on_keyboard_entry, select_first_row,
 };
 
+/// Deleting the list named `name`, asked: its title and sentence.
+pub(crate) fn delete_list_question(name: &str) -> (String, &'static str) {
+    (
+        format!("Delete “{name}”?"),
+        "The list is deleted from Hardcover. Its books stay in your library.",
+    )
+}
+
 /// Key context of a list's books, where Delete takes the selected book off
 /// while the list has focus.
 pub const KEY_CONTEXT: &str = "ListPage";
@@ -585,14 +593,15 @@ impl ListView {
     }
 
     fn confirm_delete(&mut self, list: &UserList, window: &mut Window, cx: &mut Context<Self>) {
-        let title: SharedString = format!("Delete “{}”?", list.name).into();
+        let (title, description) = delete_list_question(&list.name);
+        let title: SharedString = title.into();
         let lists = self.lists.clone();
         let id = list.id;
         open_alert_dialog(window, cx, move |alert, _, _| {
             let lists = lists.clone();
             alert
                 .title(title.clone())
-                .description("The list is deleted from Hardcover. Its books stay in your library.")
+                .description(description)
                 .confirm()
                 .ok_text("Delete")
                 .ok_variant(ButtonVariant::Danger)

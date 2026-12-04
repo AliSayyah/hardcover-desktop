@@ -1630,6 +1630,10 @@ pub struct ListMembership {
     pub book_id: BookId,
     /// The edition on the list, if one was chosen (always, on the Owned list).
     pub edition_id: Option<EditionId>,
+    /// Its place on a ranked list; usually none on others, and none in a
+    /// copy saved before it was asked for.
+    #[serde(default)]
+    pub position: Option<i32>,
 }
 
 /// Every book on the user's lists, from [`crate::api::Client::list_memberships`].

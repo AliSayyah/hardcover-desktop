@@ -1,4 +1,5 @@
-//! The MCP server: AI assistants read the library through the running app.
+//! The MCP server: AI assistants read and change the library through the
+//! running app.
 //!
 //! `hardcover-desktop mcp` is a thin server an MCP client (an AI assistant)
 //! starts and talks to over stdio, newline-delimited JSON-RPC
