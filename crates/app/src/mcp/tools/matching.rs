@@ -2,7 +2,8 @@
 //! Hardcover's, in one call.
 //!
 //! The matching is the core's (`Client::match_books`, `hardcover_core::
-//! matching`), one I/O job at background priority; its searches go in the
+//! matching`), at background priority on a thread of its own (it may wait
+//! on the rate limit for most of a minute); its searches go in the
 //! background lane too, unlike every other search, so the reader's own
 //! requests never queue behind an assistant's batch. Its budget ends
 //! [`MATCH_REQUEST_ROOM`] before the call must answer, so the last request
@@ -57,7 +58,12 @@ pub fn match_books(
         cancelled: context.cancelled.clone(),
     };
     let asked = items.clone();
-    let fetch = session.background(move |client| client.match_books(&asked, &budget));
+    // Most of a minute, much of it waiting on the rate limit: on a thread of
+    // its own, so an assistant's parallel calls don't hold the I/O threads
+    // syncs and other reads need.
+    let fetch = session.background_on_own_thread("match-books", move |client| {
+        client.match_books(&asked, &budget)
+    });
     cx.spawn(async move |cx| {
         let results = match fetch.await {
             None => return Err(not_signed_in()),
