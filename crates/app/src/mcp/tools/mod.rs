@@ -156,6 +156,7 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("search", catalog::search),
     ("book", catalog::book),
     ("open_in_app", app::open_in_app),
+    ("show_books", app::show_books),
     ("reading_digest", reading::reading_digest),
     ("goals", reading::goals),
     ("stats", reading::stats),
@@ -196,7 +197,6 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("never_recommend", writes_account::never_recommend),
     ("reading_log", journal::reading_log),
     ("search_notes", journal::search_notes),
-    ("show_books", app::show_books),
 ];
 
 /// How often a call's waiter looks for a cancel.
