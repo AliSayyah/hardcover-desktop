@@ -1657,3 +1657,6 @@ commit that fixes it.
   book view's buttons focus is handed to after an in-place change) follow
   the rule; a switch can't be given a handle.
 - Empty-state icons are Lucide's, at stroke 2, not 1.5.
+- A list's rows are one height: the kit's list measures one row and sizes
+  every row from it. A list whose rows may carry a reason (an assistant's
+  page) keeps the room of two lines on every row, with or without one.

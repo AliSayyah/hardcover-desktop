@@ -330,8 +330,20 @@ fn with_picks(cx: &mut TestAppContext) -> Entity<crate::picks::PicksModel> {
 
 #[gpui_kit::test]
 fn show_books_opens_a_page_of_the_books_hardcover_knows(cx: &mut TestAppContext) {
+    use crate::catalog::navigation::{NavigationEvent, Navigator, Page};
     let _model = signed_in(cx);
     let picks = with_picks(cx);
+    let opened: Rc<RefCell<Vec<Page>>> = Rc::default();
+    cx.update(|cx| {
+        let navigator = Navigator::init(cx);
+        let opened = opened.clone();
+        cx.subscribe(&navigator, move |_, event: &NavigationEvent, _| {
+            if let NavigationEvent::Open(page) = event {
+                opened.borrow_mut().push(page.clone());
+            }
+        })
+        .detach();
+    });
     let unknown = 990_000_001_i64;
     let shown = answer(
         "show_books",
@@ -356,6 +368,7 @@ fn show_books_opens_a_page_of_the_books_hardcover_knows(cx: &mut TestAppContext)
     let page = picks.read_with(cx, |m, _| {
         m.get(crate::picks::PicksId::first()).cloned().unwrap()
     });
+    assert_eq!(*opened.borrow(), [Page::Picks(page.id)], "the page opened");
     assert_eq!(page.title, "Space, but kind");
     assert_eq!(page.intro.as_deref(), Some("Two to start with."));
     assert_eq!(

@@ -316,11 +316,19 @@ mod tests {
 
     /// The page of three picks (one unknown), shown.
     fn fixture(cx: &mut TestAppContext) -> Fixture<'_> {
+        fixture_with("", cx)
+    }
+
+    /// [`fixture`], the demo with `faults` (`HARDCOVER_DEMO_FAULTS`).
+    fn fixture_with<'a>(faults: &str, cx: &'a mut TestAppContext) -> Fixture<'a> {
+        let faults = hardcover_core::demo::Faults::parse(faults).unwrap();
         let cache = LibraryCache::open_in_memory().ok().map(Arc::new);
-        let session = SessionScope::for_tests(hardcover_core::demo::client(), cache);
+        let session = SessionScope::for_tests(hardcover_core::demo::client_with(&faults), cache);
         let opened: Rc<RefCell<Vec<Page>>> = Rc::default();
+        let granted = faults.granted_scopes();
         let picks = cx.update(|cx| {
             gpui_kit::init(cx);
+            session.set_scopes(granted, cx);
             session.install(cx);
             Catalog::init(&session, cx);
             let navigator = Navigator::init(cx);
@@ -420,9 +428,7 @@ mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    fn want_to_read_adds_the_book_and_opens_nothing(cx: &mut TestAppContext) {
-        let f = fixture(cx);
+    fn click_want_to_read(f: &mut Fixture<'_>) {
         let bounds = f.cx.debug_bounds("want-to-read-427314").expect("drawn");
         let position = bounds.center();
         let modifiers = Modifiers::default();
@@ -440,6 +446,12 @@ mod tests {
             click_count: 1,
         });
         settle(f.cx);
+    }
+
+    #[gpui_kit::test]
+    fn want_to_read_adds_the_book_and_opens_nothing(cx: &mut TestAppContext) {
+        let mut f = fixture(cx);
+        click_want_to_read(&mut f);
         let status = f.library.read_with(f.cx, |m, _| {
             m.entry_for_book(CHILDREN_OF_DUNE).map(|e| e.status)
         });
@@ -456,6 +468,21 @@ mod tests {
             f.cx.debug_bounds("want-to-read-427314").is_none(),
             "the StatusChip in its place"
         );
+    }
+
+    #[gpui_kit::test]
+    fn without_write_access_want_to_read_does_nothing(cx: &mut TestAppContext) {
+        let mut f = fixture_with("scope=write:library", cx);
+        click_want_to_read(&mut f);
+        let added = f
+            .library
+            .read_with(f.cx, |m, _| m.entry_for_book(CHILDREN_OF_DUNE).is_some());
+        assert!(!added);
+        assert!(f.opened.borrow().is_empty(), "the row didn't open its book");
+        let selected = f
+            .view
+            .read_with(f.cx, |view, cx| view.list.read(cx).selected_index());
+        assert_eq!(selected, None, "nor was it selected");
     }
 
     #[gpui_kit::test]

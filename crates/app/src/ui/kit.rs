@@ -95,6 +95,11 @@
 //!   be given one.
 //! - **Empty-state icons** are Lucide's fixed SVGs, drawn at stroke 2, not
 //!   the system's 1.5.
+//! - **A list's rows are one height**: the kit's `List` measures one row
+//!   and sizes every row from it, so a row can't grow by a line. A list
+//!   whose rows may carry a reason (an assistant's page) keeps the room of
+//!   two lines on every row (`BookRow::reason`). A button in a row lets its
+//!   click go on to the row, so a row's button stops it itself.
 
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::button::Button;
