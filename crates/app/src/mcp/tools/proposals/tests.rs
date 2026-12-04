@@ -648,3 +648,37 @@ fn discarding_asks_first(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(state(&m, &id, cx), State::Discarded);
 }
+
+/// Two jobs rating the same book: the second waits for the first, and its
+/// Undo puts back the first's rating, the one it replaced, not the one the
+/// book had when it was applied.
+#[gpui_kit::test]
+fn undo_puts_back_what_the_change_replaced_as_it_went_out(cx: &mut TestAppContext) {
+    let (m, cx) = setup(cx);
+    let (first, _) = propose(
+        json!([{ "change": "set_rating", "book_id": HAIL_MARY, "rating": 2 }]),
+        cx,
+    );
+    let (second, _) = propose(
+        json!([{ "change": "set_rating", "book_id": HAIL_MARY, "rating": 4 }]),
+        cx,
+    );
+    shown::take();
+    m.proposals.update(cx, |p, cx| {
+        p.apply(&first, cx);
+        p.apply(&second, cx);
+    });
+    settle(cx);
+    settle(cx);
+    assert_eq!(entry(HAIL_MARY, &m, cx).unwrap().rating, Rating::new(4.0));
+    let (text, undo) = shown::take().pop().unwrap();
+    assert_eq!(text, "Applied 1 change from Claude Code");
+    let undo = undo.unwrap().borrow_mut().take().unwrap();
+    cx.update(|window, cx| undo(window, cx));
+    settle(cx);
+    assert_eq!(
+        entry(HAIL_MARY, &m, cx).unwrap().rating,
+        Rating::new(2.0),
+        "the first job's rating, which the second replaced"
+    );
+}
