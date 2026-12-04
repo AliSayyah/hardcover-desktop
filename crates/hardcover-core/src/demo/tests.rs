@@ -379,7 +379,7 @@ fn the_reader_has_reviewed_a_few_books() {
     assert_eq!(dune.reviewed_at, Some(day("2026-10-13")));
     assert!(!dune.has_spoilers);
     let reviewed = CATALOGUE.library.iter().filter(|e| e.review.is_some());
-    assert_eq!(reviewed.count(), 2);
+    assert_eq!(reviewed.count(), 3);
     assert!(!client.review(UserBookId::new(501)).unwrap().exists());
     // The sync says which entries have one, without their text.
     let library = client.library(client.me().unwrap().id).unwrap().entries;
@@ -391,6 +391,12 @@ fn the_reader_has_reviewed_a_few_books() {
     };
     assert_eq!(has_review(521), Some(true));
     assert_eq!(has_review(501), Some(false));
+    // And every review comes in one request (and the empty one that ends it).
+    let own = client.own_reviews(client.me().unwrap().id).unwrap();
+    assert!(own.complete);
+    let ids: Vec<i64> = own.reviews.iter().map(|(id, _)| id.get()).collect();
+    assert_eq!(ids, [521, 524, 542]);
+    assert_eq!(own.reviews[0].1, dune);
 }
 
 // ----- writes -----
@@ -1600,4 +1606,71 @@ fn the_reader_follows_series_and_can_change_them() {
         client.follow_series(crate::SeriesId::new(999_999_999)),
         Err(Error::Api(m)) if m.contains("does not exist")
     ));
+}
+
+/// The demo's journal answers as Hardcover's would: the reader's rows only,
+/// newest first, narrowed by book, kinds and time, and paged by id.
+#[test]
+fn the_journal_is_the_readers_own_and_honours_every_filter() {
+    use crate::{JournalFilter, JournalKind};
+    let client = pinned();
+    let me = client.me().unwrap().id;
+    let all = client
+        .reading_journal(me, &JournalFilter::default(), None, 100, || true)
+        .unwrap();
+    assert_eq!(
+        all.others, 0,
+        "the demo filters by user as Hardcover is asked to"
+    );
+    assert_eq!(all.next, None);
+    assert!(all.entries.len() > 30);
+    assert!(all.entries.windows(2).all(|w| w[0].id > w[1].id));
+    // Today's rows come first: Educated finished today.
+    assert_eq!(all.entries[0].kind, Some(JournalKind::Status));
+    assert_eq!(all.entries[0].at.date_naive(), day("2026-11-21"));
+    assert!(
+        all.entries
+            .iter()
+            .any(|e| e.kind == Some(JournalKind::Notes) && e.text.is_some())
+    );
+    assert!(
+        all.entries
+            .iter()
+            .any(|e| e.kind == Some(JournalKind::Quotes) && e.text.is_some())
+    );
+    let rated: Vec<f64> = all.entries.iter().filter_map(|e| e.rating).collect();
+    assert_eq!(rated, [5.0, 4.5]);
+
+    let hail_mary = JournalFilter {
+        book: Some(BookId::new(427_578)),
+        kinds: vec![JournalKind::Progress],
+        since: Some("2026-11-14T00:00:00Z".parse().unwrap()),
+        until: Some("2026-11-21T00:00:00Z".parse().unwrap()),
+    };
+    let progress = client
+        .reading_journal(me, &hail_mary, None, 100, || true)
+        .unwrap();
+    let pages: Vec<i64> = progress
+        .entries
+        .iter()
+        .filter_map(|e| e.progress.as_ref()?.pages)
+        .collect();
+    // Nov 20 (312), Nov 18 (288), Nov 16 (270): Nov 13 and 10 are before it.
+    assert_eq!(pages, [312, 288, 270]);
+    assert!(
+        progress
+            .entries
+            .iter()
+            .all(|e| e.title.as_deref() == Some("Project Hail Mary"))
+    );
+
+    // Two at a time: the cursor goes on where the last page stopped.
+    let first = client
+        .reading_journal(me, &JournalFilter::default(), None, 2, || true)
+        .unwrap();
+    let second = client
+        .reading_journal(me, &JournalFilter::default(), first.next, 2, || true)
+        .unwrap();
+    assert_eq!(first.entries[1].id, all.entries[1].id);
+    assert_eq!(second.entries[0].id, all.entries[2].id);
 }

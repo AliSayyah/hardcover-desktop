@@ -33,7 +33,7 @@ use super::cache_worker::CacheWorker;
 use super::collection::{LocalChange, RecentWrites, merge_sync, same_entries, status_counts};
 use crate::app_state::CoverService;
 use crate::io::Priority;
-use crate::resource::{Binding, Demand, Resource};
+use crate::resource::{Batch, Binding, Demand, Resource};
 use crate::session::SessionScope;
 
 /// How old the last sync (or try) must be before coming back to the window
@@ -304,6 +304,71 @@ impl LibraryModel {
         if sent {
             cx.notify();
         }
+    }
+
+    /// The entries whose review a search over the reader's reviews needs:
+    /// every one but those the sync knows have none.
+    pub fn reviewed_entries(&self) -> Vec<UserBookId> {
+        self.entries
+            .iter()
+            .filter(|e| e.has_review != Some(false))
+            .map(|e| e.user_book_id)
+            .collect()
+    }
+
+    /// Fetches the reviews of [`Self::reviewed_entries`] that `demand` calls
+    /// for, all in one go ([`hardcover_core::Client::own_reviews`]: a request
+    /// per 100 reviews), at background priority. An entry the answer leaves
+    /// out has no review, when the answer reached the end; otherwise it
+    /// counts as failed. How many reviews were asked for.
+    pub fn request_all_reviews(&mut self, demand: Demand, cx: &mut Context<Self>) -> usize {
+        let me = self.verified_user_id();
+        let keys = self.reviewed_entries();
+        let asked = self.reviews.request_many_at(
+            Priority::Background,
+            keys,
+            demand,
+            move |client, keys| {
+                let own = match me {
+                    Some(me) => Ok(me),
+                    None => client.me().map(|u| u.id),
+                }
+                .and_then(|me| client.own_reviews(me));
+                match own {
+                    Ok(own) => {
+                        let mut found: HashMap<UserBookId, Review> =
+                            own.reviews.into_iter().collect();
+                        let mut batch = Batch {
+                            found: Vec::new(),
+                            failed: Vec::new(),
+                            error: None,
+                        };
+                        for key in keys {
+                            match found.remove(key) {
+                                Some(review) => batch.found.push((*key, review)),
+                                None if own.complete => batch.found.push((*key, Review::default())),
+                                None => batch.failed.push(*key),
+                            }
+                        }
+                        batch
+                    }
+                    Err(e) => Batch {
+                        found: Vec::new(),
+                        failed: keys.to_vec(),
+                        error: Some(e),
+                    },
+                }
+            },
+            Binding {
+                get: |m: &mut Self| &mut m.reviews,
+                landed: |_, _, _, cx| cx.notify(),
+            },
+            cx,
+        );
+        if asked > 0 {
+            cx.notify();
+        }
+        asked
     }
 
     // ----- loading and syncing -----

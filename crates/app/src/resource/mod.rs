@@ -456,6 +456,25 @@ where
         K: Send,
         V: Send,
     {
+        self.request_many_at(self.priority, keys, demand, call, bind, cx)
+    }
+
+    /// [`Self::request_many`] at `priority` rather than the resource's own:
+    /// a batch nobody is looking at (the reader's own reviews, all at once,
+    /// for an assistant's search) needn't go ahead of a sync.
+    pub fn request_many_at<T: 'static>(
+        &mut self,
+        priority: Priority,
+        keys: impl IntoIterator<Item = K>,
+        demand: Demand,
+        call: impl FnOnce(&Client, &[K]) -> Batch<K, V> + Send + 'static,
+        bind: Binding<T, K, V>,
+        cx: &mut Context<T>,
+    ) -> usize
+    where
+        K: Send,
+        V: Send,
+    {
         let keys: Vec<K> = keys
             .into_iter()
             .filter(|k| self.wants(k, demand, cx))
@@ -467,7 +486,7 @@ where
         let asked = keys.clone();
         let fetch = self
             .session
-            .run(self.priority, move |client| call(client, &asked));
+            .run(priority, move |client| call(client, &asked));
         let task = Rc::new(cx.spawn({
             let keys = keys.clone();
             async move |this, cx| {

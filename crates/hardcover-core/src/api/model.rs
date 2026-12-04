@@ -2115,6 +2115,17 @@ impl Review {
     }
 }
 
+/// The reviews of the user's entries that have one
+/// ([`crate::api::Client::own_reviews`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+pub struct OwnReviews {
+    pub reviews: Vec<(UserBookId, Review)>,
+    /// False if paging stopped short of the end (the ids stopped growing):
+    /// an entry missing from `reviews` may still have one.
+    pub complete: bool,
+}
+
 /// A library entry and its review, as a review write left them.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

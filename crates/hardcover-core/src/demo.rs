@@ -63,6 +63,7 @@ use crate::{Error, Result};
 
 mod faults;
 mod follows;
+mod journal;
 mod reviews;
 mod state;
 mod tags;
@@ -1236,6 +1237,7 @@ fn answer(state: &mut State, op: &str, vars: &Value) -> Value {
         "UserBookReview" => {
             json!({ "user_books_by_pk": state.entry(int("id")).map(review_fields) })
         }
+        "OwnReviews" => own_reviews(state, mine(), int("afterId"), page_size("limit")),
         "Goals" => {
             let mut goals: Vec<&state::Goal> = state
                 .goals
@@ -1276,6 +1278,10 @@ fn answer(state: &mut State, op: &str, vars: &Value) -> Value {
         "FeaturedVibes" => vibes::featured_vibes(state, page_size("limit")),
         "VibeById" => vibes::vibe_by_id(state, int("id")),
         "FollowedSeries" => follows::page(state, mine(), int("afterId"), page_size("limit")),
+        "ReadingJournal"
+        | "ReadingJournalForBook"
+        | "ReadingJournalOfKinds"
+        | "ReadingJournalForBookOfKinds" => journal::page(&state.journal, catalogue, vars),
         other => return error(format!("The demo has no answer for {other}.")),
     };
     json!({ "data": data })
@@ -1292,6 +1298,18 @@ fn review_fields(entry: &Entry) -> Value {
         "reviewed_at": review.reviewed_at.map(|d| format!("{d}T00:00:00")),
         "has_review": review.exists(),
     })
+}
+
+/// `OwnReviews`: the reader's entries with a review, by id.
+fn own_reviews(state: &State, mine: bool, after: i64, limit: usize) -> Value {
+    let mut entries: Vec<&Entry> = state
+        .library
+        .iter()
+        .filter(|e| mine && e.id > after && e.review.exists())
+        .collect();
+    entries.sort_by_key(|e| e.id);
+    let page: Vec<Value> = entries.into_iter().take(limit).map(review_fields).collect();
+    json!({ "user_books": page })
 }
 
 fn library_page(state: &State, mine: bool, after: i64, limit: usize) -> Value {

@@ -42,6 +42,7 @@ pub(super) struct State {
     pub(super) goals: Vec<Goal>,
     pub(super) vibes: Vec<super::vibes::Vibe>,
     pub(super) follows: Vec<super::follows::Follow>,
+    pub(super) journal: Vec<super::journal::Row>,
     next_id: i64,
 }
 
@@ -175,6 +176,7 @@ impl State {
             super::vibes::SystemVibes::Built,
         );
         let follows = super::follows::seed(catalogue, now.with_timezone(&Utc));
+        let journal = super::journal::seed_journal(catalogue, today);
         Self {
             clock,
             library,
@@ -182,6 +184,7 @@ impl State {
             goals,
             vibes,
             follows,
+            journal,
             next_id: FIRST_NEW_ID,
         }
     }

@@ -1936,7 +1936,8 @@
       "book": 266607,
       "status": 1,
       "added": -68,
-      "updated": -68
+      "updated": -68,
+      "private_notes": "Zoë from the café recommended it after we talked about Never Let Me Go."
     },
     {
       "id": 516,
@@ -2026,7 +2027,8 @@
           "finished": -9,
           "progress_pages": 385
         }
-      ]
+      ],
+      "private_notes": "خواندنش با دوستان کتاب‌خوان خیلی لذت‌بخش بود. Watney's log entries are the best part."
     },
     {
       "id": 524,
@@ -2042,7 +2044,11 @@
           "finished": -119,
           "progress_pages": 541
         }
-      ]
+      ],
+      "review": {
+        "markdown": "A heist story in a world where the ash never stops falling. The magic system is the best part: every rule is set out early, then used to the full in the last hundred pages. Vin's chapters carry the middle.",
+        "reviewed": -118
+      }
     },
     {
       "id": 525,
@@ -2142,7 +2148,8 @@
           "started": -114,
           "progress_pages": 88
         }
-      ]
+      ],
+      "private_notes": "Stalled in the Proteus chapter. Try again with an annotated edition and a guide."
     },
     {
       "id": 542,

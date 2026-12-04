@@ -45,12 +45,18 @@ pub use api::{
     User, UserBookId, UserId, UserList,
 };
 pub use api::{BOOK_TAGS_BATCH, BookTags, BookTagsLoad, TAG_BOOKS_PER_PAGE, TagBook, TagId};
-pub use api::{BookCharacter, CommunityReview, REVIEWS_PER_PAGE, Reviewer, ReviewsPage};
+pub use api::{
+    BookCharacter, CommunityReview, OwnReviews, REVIEWS_PER_PAGE, Reviewer, ReviewsPage,
+};
 pub use api::{
     Coverage, FollowedSeries, LibrarySync, ListEdit, OffsetPage, Priority, ProgressChange,
     TrackedSeriesLoad,
 };
 pub use api::{FEATURED_VIBES_LIMIT, VIBE_BOOKS_PER_PAGE, Vibe, VibeId, VibeKind};
+pub use api::{
+    JOURNAL_PAGE_SIZE, JOURNAL_PAGES_PER_CALL, JournalEntry, JournalFilter, JournalKind,
+    JournalList, JournalProgress, JournalRead,
+};
 pub use error::{Error, Result};
 
 /// `User-Agent` sent with every request (API, OAuth and cover downloads).
