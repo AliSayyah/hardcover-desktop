@@ -269,14 +269,18 @@ fn log_a_book(args: &Arguments, today: Date) -> Result<String, String> {
     );
     text.push_str(
         "First find the book: `library` with words from its title, then `search` if it isn't \
-         in my library. If more than one book could be the one I mean, ask me which.\n\n\
+         in my library (`set_status` adds a book it doesn't have). If more than one book could \
+         be the one I mean, ask me which.\n\n\
          Then make exactly the changes I described, with `set_status`, `update_progress`, \
          `set_rating`, `set_review` and `set_read_dates`, and nothing else: no rating, review, \
-         note, date or shelf I didn't mention. Finishing a book is `set_status` read, which \
-         dates the read today; if I finished it another day, then set that day with \
+         note, date, shelf or list I didn't mention. Finishing a book is `set_status` read, \
+         which dates the read today; if I finished it another day, then set that day with \
          `set_read_dates` on the read `library_entry` lists. A rating is 0.5 to 5 in half \
-         stars. Hardcover Desktop may ask me in its window before some changes: if I decline, \
-         leave it.\n\n\
+         stars. Write a review only if I asked for one in so many words: a remark such as \
+         \"loved the ending\" is not a review. A review is public on Hardcover, and \
+         `set_review` replaces any review I already have (`library_entry`'s `has_review`), so \
+         ask me before replacing one. Hardcover Desktop may ask me in its window before some \
+         changes: if I decline, leave it.\n\n\
          Afterwards, say in a line or two what changed.\n\n",
     );
     text.push_str(CARE);
@@ -291,15 +295,17 @@ fn catch_me_up(args: &Arguments, _today: Date) -> Result<String, String> {
     );
     text.push_str(
         "Find it with `library` (words from its title) and read where I am with \
-         `library_entry`: the progress of my current read (a page or a time, and a \
-         percentage). If it has no progress, ask me where I am.\n\n\
+         `library_entry`: the progress of my current read. Go by its percentage when it has \
+         one: page numbers differ between editions, so my page may not be the one you know. \
+         If it has no progress, ask me where I am.\n\n\
          Then, from your own knowledge of the book, recap what has happened up to that point: \
          the main characters, where things stand, what I should remember. Nothing past my \
-         place: no later events, reveals or deaths, and no hints that something is coming. \
-         When unsure whether something happens before or after my place, leave it out. If \
-         you don't know the book well enough to tell what happens by my place, say so rather \
-         than guess. Don't use the book's description or other readers' reviews for this: \
-         they can give away more.\n\n\
+         place: no later events, reveals or deaths, no hints that something is coming, and \
+         nothing from later books in its series. When unsure whether something happens before \
+         or after my place, leave it out. If you don't know the book well enough to tell what \
+         happens by my place, say so rather than guess. Don't call `book` or `book_reviews`, \
+         and don't use the book's description or other readers' reviews: they can give away \
+         more.\n\n\
          This only reads: don't change anything.\n\n",
     );
     text.push_str(CARE);

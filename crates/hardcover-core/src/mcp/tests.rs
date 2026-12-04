@@ -908,10 +908,14 @@ fn prompts_put_in_their_arguments_and_today() {
     ] {
         assert!(log.contains(tool), "{tool}");
     }
+    // A remark isn't a review, and a review (public) isn't replaced unasked.
+    assert!(log.contains("is not a review") && log.contains("ask me before replacing one"));
 
     let recap = get("catch_me_up", json!({ "book": "Dune" }));
     assert!(recap.contains("“Dune”") && recap.contains("`library_entry`"));
     assert!(recap.contains("Nothing past my place"));
+    assert!(recap.contains("Go by its percentage") && recap.contains("later books in its series"));
+    assert!(recap.contains("Don't call `book` or `book_reviews`"));
 
     assert!(get("plan_my_goal", json!({})).contains("`stats` with period 2026"));
 }
