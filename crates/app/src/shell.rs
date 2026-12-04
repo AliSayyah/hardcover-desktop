@@ -50,6 +50,8 @@ use crate::picks::{PicksModel, PicksView};
 use crate::resource::{self, Catalog};
 use crate::search::search_view::SearchView;
 use crate::series::add_view::AddSeriesView;
+use crate::mcp::tools::proposals::model::ProposalsModel;
+use crate::mcp::tools::proposals::view::ProposalView;
 use crate::series::follows::FollowsModel;
 use crate::series::model::SeriesModel;
 use crate::series::tracker_view::SeriesTrackerView;
@@ -293,6 +295,9 @@ pub struct Workspace {
     series_view: Entity<SeriesTrackerView>,
     follows: Entity<FollowsModel>,
     add_series_page: Entity<AddSeriesView>,
+    /// The assistants' proposals of this run, and their page.
+    _proposals: Entity<ProposalsModel>,
+    proposal_page: Entity<ProposalView>,
     signing_out: bool,
     /// Whether the sidebar shows its keyboard shortcuts: only while Ctrl is
     /// held, so the rest of the time the rows stay clean.
@@ -387,6 +392,9 @@ impl Workspace {
         });
         let add_series_page =
             cx.new(|cx| AddSeriesView::new(model.clone(), follows.clone(), window, cx));
+        let proposals = ProposalsModel::init(session.clone(), &model, cx);
+        let proposal_page =
+            cx.new(|cx| ProposalView::new(proposals.clone(), &model, window, cx));
         // For the assistants' calls, which have no view to hand them over.
         GoalsModel::install(&goals, cx);
         UpcomingModel::install(&upcoming, cx);
@@ -458,6 +466,8 @@ impl Workspace {
             series_view,
             follows,
             add_series_page,
+            _proposals: proposals,
+            proposal_page,
             signing_out: false,
             key_hints: false,
             key_hint_delay: None,
@@ -632,7 +642,7 @@ impl Workspace {
                 .book_page
                 .update(cx, |p, cx| p.revalidate(shown_again, cx)),
             // Follows the library and the upcoming books.
-            Some(Page::Upcoming) => {}
+            Some(Page::Upcoming | Page::Proposal(_)) => {}
             Some(Page::AddSeries) => self.follows.update(cx, |f, cx| {
                 f.request(crate::catalog::book_list::demand(shown_again), cx);
             }),
@@ -735,6 +745,9 @@ impl Workspace {
             }
             Some(Page::Upcoming) => {}
             Some(Page::AddSeries) => {}
+            Some(Page::Proposal(id)) => self
+                .proposal_page
+                .update(cx, |p, cx| p.show(id, window, cx)),
             Some(Page::Vibe(id)) => self.vibe_page.update(cx, |p, cx| p.show(id, window, cx)),
             Some(Page::Tag { tag, within }) => self
                 .tag_page
@@ -780,6 +793,7 @@ impl Workspace {
                     .update(cx, |p, cx| p.focus(&fallback, window, cx));
             }
             Some(Page::AddSeries) => self.add_series_page.update(cx, |p, cx| p.focus(window, cx)),
+            Some(Page::Proposal(_)) => self.proposal_page.update(cx, |p, cx| p.focus(window, cx)),
             Some(Page::Book(_) | Page::Upcoming) => window.focus(&self.page_focus, cx),
             None => {}
         }
@@ -799,6 +813,7 @@ impl Workspace {
             Page::Book(_) => BookDetailView::embedded(&self.book_page),
             Page::Upcoming => self.upcoming_page.clone().into_any_element(),
             Page::AddSeries => self.add_series_page.clone().into_any_element(),
+            Page::Proposal(_) => self.proposal_page.clone().into_any_element(),
             Page::Vibe(_) => self.vibe_page.clone().into_any_element(),
             Page::Tag { .. } => self.tag_page.clone().into_any_element(),
             Page::Trending(_) => self.trending_page.clone().into_any_element(),
@@ -845,10 +860,17 @@ impl Workspace {
             Some(Page::Picks(id)) => PicksView::title(*id, cx),
             _ => None,
         };
+        let proposal_title = match self.pages.previous() {
+            Some(Page::Proposal(id)) => self.proposal_page.read(cx).title(id, cx),
+            _ => None,
+        };
         let previous = self.pages.previous().map(|page| match page {
             Page::Book(book) => BackTo::Named(&book.title),
             Page::Upcoming => BackTo::Named("Coming soon"),
             Page::AddSeries => BackTo::Named("Add series"),
+            Page::Proposal(_) => proposal_title
+                .as_deref()
+                .map_or(BackTo::Unnamed, BackTo::Named),
             Page::Series(id) => self
                 .series_page
                 .read(cx)

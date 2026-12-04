@@ -44,7 +44,7 @@ use crate::session::SessionScope;
 // ----- shared -----
 
 /// “Dune”.
-fn quoted(title: &str) -> String {
+pub(super) fn quoted(title: &str) -> String {
     format!("“{title}”")
 }
 
@@ -141,7 +141,7 @@ fn status_said(title: &str, status: ReadingStatus) -> String {
 
 /// Whether moving between `a` and `b`, either way, starts or finishes no
 /// read: only then is Undo the same change backwards.
-fn reversible(a: ReadingStatus, b: ReadingStatus) -> bool {
+pub(super) fn reversible(a: ReadingStatus, b: ReadingStatus) -> bool {
     let reads = |s| matches!(s, ReadingStatus::CurrentlyReading | ReadingStatus::Read);
     !reads(a) && !reads(b)
 }
@@ -290,7 +290,7 @@ fn add(
     })
 }
 
-fn remove_write(id: UserBookId) -> LibraryWrite<Removed> {
+pub(super) fn remove_write(id: UserBookId) -> LibraryWrite<Removed> {
     LibraryWrite::entry(
         id,
         WriteKind::Remove,
@@ -302,7 +302,7 @@ fn remove_write(id: UserBookId) -> LibraryWrite<Removed> {
 // ----- update_progress -----
 
 /// The place `input` stands for in `entry`, as the progress dialog reads it.
-fn position(entry: &LibraryEntry, input: &ProgressInput) -> Result<ProgressUpdate, CallError> {
+pub(super) fn position(entry: &LibraryEntry, input: &ProgressInput) -> Result<ProgressUpdate, CallError> {
     let measure = entry.measure();
     let native = InputUnit::native(measure);
     let title = quoted(&entry.book.title);
@@ -329,7 +329,7 @@ fn position(entry: &LibraryEntry, input: &ProgressInput) -> Result<ProgressUpdat
 }
 
 /// "page 120 of 412", "3h 12m of 9h 40m", "page 120".
-fn position_said(position: ProgressUpdate, entry: &LibraryEntry) -> String {
+pub(super) fn position_said(position: ProgressUpdate, entry: &LibraryEntry) -> String {
     let words = match (position, entry.length()) {
         (_, Some(length)) => position_words(position, length),
         (ProgressUpdate::Pages(page), None) => format!("page {page}"),
@@ -343,7 +343,7 @@ fn position_said(position: ProgressUpdate, entry: &LibraryEntry) -> String {
 }
 
 /// Where the open read stands, as the progress dialog fills its field.
-fn current_position(entry: &LibraryEntry) -> Option<ProgressUpdate> {
+pub(super) fn current_position(entry: &LibraryEntry) -> Option<ProgressUpdate> {
     let progress = crate::format::progress_summary(entry);
     match (progress.page, progress.seconds) {
         (Some(page), _) => Some(ProgressUpdate::Pages(page)),
@@ -369,7 +369,7 @@ fn reaches_end(entry: &LibraryEntry, update: ProgressUpdate) -> bool {
 /// none is open, as moving it to Currently reading asks (at once from Want
 /// to read). A book already Read with no open read is asked about the new
 /// read, which the end then finishes.
-fn progress_question(entry: &LibraryEntry, update: ProgressUpdate) -> Option<StatusChange> {
+pub(super) fn progress_question(entry: &LibraryEntry, update: ProgressUpdate) -> Option<StatusChange> {
     let asks = |to| status_change(entry, to).filter(|c| matches!(c, StatusChange::Confirm { .. }));
     if reaches_end(entry, update)
         && let Some(change) = asks(ReadingStatus::Read)
@@ -393,7 +393,7 @@ struct Sending {
     status: ReadingStatus,
 }
 
-fn progress_write(
+pub(super) fn progress_write(
     id: UserBookId,
     read: Option<hardcover_core::ReadId>,
     update: ProgressUpdate,
@@ -1028,7 +1028,7 @@ pub fn delete_read(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
 // ----- the edition -----
 
 /// Whether `edition` is one of `book`'s, page by page through its editions.
-async fn edition_of(
+pub(super) async fn edition_of(
     session: &SessionScope,
     book: BookId,
     edition: EditionId,

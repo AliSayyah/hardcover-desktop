@@ -6,7 +6,7 @@
 //! owns the stack, shows its top page over the destination and handles
 //! `GoBack`.
 
-use gpui_kit::{App, AppContext as _, Entity, EventEmitter, Global};
+use gpui_kit::{App, AppContext as _, Entity, EventEmitter, Global, SharedString};
 use hardcover_core::{
     AuthorId, BookSummary, ListId, ReadingStatus, SeriesId, TrendingPeriod, VibeId,
 };
@@ -44,6 +44,9 @@ pub enum Page {
     /// Books an assistant picked (`show_books`), opened over whatever is
     /// shown; each call is a page of its own.
     Picks(PicksId),
+    /// An assistant's proposed changes, for the reader to review and apply
+    /// (`mcp::tools::proposals`), by the proposal's id.
+    Proposal(SharedString),
 }
 
 impl Page {

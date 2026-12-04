@@ -27,6 +27,7 @@ mod library;
 mod lists;
 mod matching;
 mod pages;
+pub mod proposals;
 mod reading;
 mod reads;
 mod shape;
@@ -199,6 +200,8 @@ const HANDLERS: &[(&str, Handler)] = &[
     ("reading_log", journal::reading_log),
     ("search_notes", journal::search_notes),
     ("match_books", matching::match_books),
+    ("propose_changes", proposals::propose_changes),
+    ("proposal_status", proposals::proposal_status),
 ];
 
 /// How often a call's waiter looks for a cancel.
