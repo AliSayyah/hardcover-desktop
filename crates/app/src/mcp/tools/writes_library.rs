@@ -1198,10 +1198,10 @@ mod tests {
         assert!(warning.starts_with(READ_LEFT_BEHIND), "{warning}");
         assert!(output.text.starts_with("Done in part:"), "{}", output.text);
         assert_eq!(output.structured["changed"], true);
-        let schema = &hardcover_core::mcp::catalogue::tool("set_edition")
+        hardcover_core::mcp::catalogue::tool("set_edition")
             .unwrap()
-            .output_schema;
-        hardcover_core::mcp::catalogue::conforms(schema, &output.structured).unwrap();
+            .check_answer(&output.structured)
+            .unwrap();
     }
 
     #[test]

@@ -3095,6 +3095,61 @@ fn excluding_a_book_resends_the_vibe_as_read() {
     assert_eq!(http.remaining(), 0);
 }
 
+/// Names are shown tidied (`wire::tidy_name`), but a write that sends a
+/// name back unedited sends it as Hardcover has it, so it changes nothing.
+#[test]
+fn writes_send_an_unedited_name_back_as_stored() {
+    let (c, http) = client(TestTokens::new(false));
+    let mut stored = vibe(4, &[1, 2]);
+    stored["title"] = json!(" Cozy   reads ");
+    http.push(200, &data(json!({ "vibes_by_pk": stored })));
+    http.push(
+        200,
+        &data(json!({ "update_vibe": {"id": 4, "errors": null, "vibe": stored} })),
+    );
+    let written = c.exclude_from_vibe(VibeId::new(4), BookId::new(2)).unwrap();
+    assert_eq!(written.title, "Cozy reads", "shown tidied");
+    assert_eq!(vars(&http, 1)["object"]["title"], " Cozy   reads ");
+
+    let shown = RawList {
+        id: 50,
+        name: Some("Summer   list".into()),
+        slug: Some("summer-list".into()),
+        description: Some("Old".into()),
+        privacy_setting_id: Some(3),
+        ranked: Some(true),
+        books_count: Some(4),
+        default_view: Some("list".into()),
+        featured_profile: Some(false),
+        url: None,
+    }
+    .into_list();
+    assert_eq!(shown.name, "Summer list");
+    // Only the description was edited.
+    let edit = ListEdit::between(
+        &shown,
+        &ListDraft {
+            name: shown.name.clone(),
+            description: "New".into(),
+            privacy: shown.privacy(),
+            ranked: true,
+        },
+    );
+    assert_eq!(edit.name, None);
+    http.push(
+        200,
+        &data(json!({"lists_by_pk": list_row(50, "Summer   list", "summer-list")})),
+    );
+    http.push(
+        200,
+        &data(json!({"update_list": {"errors": [], "id": 50, "list": list_row(50, "Summer   list", "summer-list")}})),
+    );
+    c.update_list(ListId::new(50), &edit).unwrap();
+    assert_eq!(vars(&http, 3)["object"]["name"], "Summer   list");
+    assert_eq!(vars(&http, 3)["object"]["description"], "New");
+    assert_eq!(http.remaining(), 0);
+}
+
 #[test]
 fn ensure_system_vibes_returns_the_ids() {
     let (c, http) = client(TestTokens::new(false));

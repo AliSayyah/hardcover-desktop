@@ -50,7 +50,10 @@ pub use library::{
 pub use lists::{LIST_BOOKS_PAGE, ListBooksQuery};
 pub use matching::{MATCH_BOOKS_MAX, MatchQuery};
 pub use pages::{BookPageQuery, EDITIONS_PAGE, REVIEWS_PAGE, author_id, series_id};
-pub use reading::{StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort};
+pub use reading::{
+    StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort, WANT_TO_READ_MAX, WANT_TO_READ_SHOWN,
+    want_to_read_limit,
+};
 pub use writes_account::{
     GoalTargetArgs, ListBookArgs, ListEditArgs, NeverRecommendArgs, NewGoalArgs, NewListArgs,
     OwnedArgs, goal_only, list_only, metric_name, privacy_name, series_only, vibe_name,
@@ -125,7 +128,7 @@ impl Tool {
             "title": self.title,
             "description": self.description,
             "inputSchema": self.input_schema,
-            "outputSchema": self.output_schema,
+            "outputSchema": self.advertised_output_schema(),
             "annotations": {
                 "title": self.title,
                 "readOnlyHint": self.annotations.read_only,
@@ -134,6 +137,41 @@ impl Tool {
                 "openWorldHint": self.annotations.open_world,
             },
         })
+    }
+}
+
+impl Tool {
+    /// The output schema as `tools/list` gives it: `output_schema`, but with
+    /// the entry a write answers (`library_entry`'s whole answer, about 2 KB)
+    /// standing in by its required fields and a pointer there, so the list
+    /// doesn't repeat it for every write. The answers keep to the full
+    /// schema: the app's tests check them against `output_schema`.
+    #[must_use]
+    pub fn advertised_output_schema(&self) -> Value {
+        let mut schema = self.output_schema.clone();
+        if let Some(entry) = schema.pointer_mut("/properties/entry")
+            && entry == library::full_entry_schema()
+        {
+            *entry = json!({
+                "type": "object",
+                "description": "The book's library entry after the change, as `library_entry` gives it.",
+                "required": entry["required"],
+            });
+        }
+        schema
+    }
+
+    /// Checks an answer (its `structuredContent`) against both the full
+    /// output schema and the one `tools/list` gives, which a client may
+    /// validate it with.
+    ///
+    /// # Errors
+    ///
+    /// Returns where the answer breaks either schema.
+    pub fn check_answer(&self, structured: &Value) -> Result<(), String> {
+        conforms(&self.output_schema, structured)?;
+        conforms(&self.advertised_output_schema(), structured)
+            .map_err(|e| format!("against the advertised schema: {e}"))
     }
 }
 
@@ -274,7 +312,11 @@ pub(crate) fn input(properties: Value, required: &[&str]) -> Value {
 
 /// Checks `value` against `schema`, for the subset of JSON Schema the
 /// catalogue's output schemas use: `type`, `properties`, `required`, `items`
-/// and `enum`. The app's tests check every handler's answer with it.
+/// and `enum`. Stricter than JSON Schema in one way: an object schema that
+/// lists `properties` takes no others. One that lists none (the entry a
+/// write answers, as `tools/list` gives it) takes any, as JSON Schema does.
+/// The app's tests check every handler's answer with it, through
+/// [`Tool::check_answer`].
 ///
 /// # Errors
 ///
@@ -316,11 +358,14 @@ fn conforms_at(path: &str, schema: &Value, value: &Value) -> Result<(), String> 
                 return Err(format!("{path} lacks `{name}`"));
             }
         }
-        let properties = schema.get("properties").and_then(Value::as_object);
-        for (name, field) in object {
-            match properties.and_then(|p| p.get(name)) {
-                Some(field_schema) => conforms_at(&format!("{path}.{name}"), field_schema, field)?,
-                None => return Err(format!("{path}.{name} is not in the schema")),
+        if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+            for (name, field) in object {
+                match properties.get(name) {
+                    Some(field_schema) => {
+                        conforms_at(&format!("{path}.{name}"), field_schema, field)?;
+                    }
+                    None => return Err(format!("{path}.{name} is not in the schema")),
+                }
             }
         }
     }
@@ -362,9 +407,9 @@ pub(crate) mod parts {
         json!({ "type": "array", "items": items })
     }
 
-    /// A day, `YYYY-MM-DD`.
+    /// A day, `YYYY-MM-DD`, in an answer: the values show the format.
     pub fn date() -> Value {
-        json!({ "type": "string", "description": "A day, YYYY-MM-DD." })
+        string()
     }
 
     /// A reading status, by its name in this protocol.
@@ -381,10 +426,7 @@ pub(crate) mod parts {
             json!({
                 "series_id": integer(),
                 "name": string(),
-                "position": json!({
-                    "type": "number",
-                    "description": "The book's place in the series; may be fractional (2.5 for a novella).",
-                }),
+                "position": number(),
             }),
             &["name"],
         )

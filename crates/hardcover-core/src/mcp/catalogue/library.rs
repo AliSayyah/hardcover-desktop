@@ -165,10 +165,7 @@ fn validate_entry(args: &Map<String, Value>) -> Result<(), String> {
 fn entry_properties() -> Map<String, Value> {
     let Value::Object(map) = json!({
         "book_id": integer(),
-        "entry_id": json!({
-            "type": "integer",
-            "description": "The library entry (user_books row) of the book.",
-        }),
+        "entry_id": integer(),
         "title": string(),
         "subtitle": string(),
         "authors": strings(),
@@ -181,14 +178,8 @@ fn entry_properties() -> Map<String, Value> {
         "progress": object(
             json!({
                 "unit": { "type": "string", "enum": ["pages", "seconds"] },
-                "value": json!({
-                    "type": "integer",
-                    "description": "Pages read, or seconds listened to an audiobook.",
-                }),
-                "total": json!({
-                    "type": "integer",
-                    "description": "The length in the same unit, when known.",
-                }),
+                "value": integer(),
+                "total": integer(),
                 "percent": number(),
             }),
             &["unit"],
@@ -196,7 +187,7 @@ fn entry_properties() -> Map<String, Value> {
         "started": date(),
         "finished": date(),
         "added": date(),
-        "updated_at": json!({ "type": "string", "description": "When the entry last changed (UTC, RFC 3339)." }),
+        "updated_at": string(),
         "has_review": json!({
             "type": "boolean",
             "description": "Whether the reader reviewed the book. Left out while unknown.",
@@ -229,13 +220,19 @@ fn edition_schema() -> Value {
         json!({
             "edition_id": integer(),
             "title": string(),
-            "format": json!({ "type": "string", "description": "Such as Paperback, Kindle Edition, Audible Audio." }),
+            "format": string(),
             "pages": integer(),
             "audio_seconds": integer(),
             "audiobook": boolean(),
         }),
         &["edition_id", "audiobook"],
     )
+}
+
+/// [`entry_schema`], built once.
+pub(super) fn full_entry_schema() -> &'static Value {
+    static SCHEMA: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    SCHEMA.get_or_init(entry_schema)
 }
 
 /// What `library_entry` says of an entry, and the write tools of its new

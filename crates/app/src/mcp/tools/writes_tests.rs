@@ -197,8 +197,10 @@ fn reply(slot: &Slot, cx: &mut VisualTestContext) -> CallReply {
 fn answer(tool: &str, args: Value, cx: &mut VisualTestContext) -> ToolOutput {
     let slot = start(tool, args, None, cx);
     let output = reply(&slot, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
-    let schema = &catalogue::tool(tool).unwrap().output_schema;
-    if let Err(e) = catalogue::conforms(schema, &output.structured) {
+    if let Err(e) = catalogue::tool(tool)
+        .unwrap()
+        .check_answer(&output.structured)
+    {
         panic!(
             "{tool}'s answer breaks its schema: {e}\n{:#}",
             output.structured
@@ -1030,8 +1032,10 @@ fn accepted_deletions_delete(cx: &mut TestAppContext) {
         let slot = start(tool, args, None, cx);
         accept(cx);
         let out = reply(&slot, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
-        let schema = &catalogue::tool(tool).unwrap().output_schema;
-        catalogue::conforms(schema, &out.structured).unwrap();
+        catalogue::tool(tool)
+            .unwrap()
+            .check_answer(&out.structured)
+            .unwrap();
         out
     };
 

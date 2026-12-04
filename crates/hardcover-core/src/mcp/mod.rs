@@ -17,6 +17,8 @@
 //! - [`catalogue`]: every tool, with its schemas, annotations, the scopes it
 //!   needs and how long it may take, and the parsers of its arguments. Here,
 //!   not in the app, so the server lists tools without the app.
+//! - [`prompts`]: the prompts (an assistant's slash commands), static text
+//!   naming the tools to call, so they work with the app closed too.
 //! - [`link`]: the internal protocol between the server and the app, one
 //!   request per connection, and both of its ends.
 //!
@@ -26,12 +28,13 @@
 
 pub mod catalogue;
 pub mod link;
+pub mod prompts;
 pub mod server;
 
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::{Error, Result};
 
@@ -73,24 +76,45 @@ pub fn socket_path() -> Result<PathBuf> {
 }
 
 /// Where the demo build listens. It never claims the instance, so it has a
-/// socket of its own: `$XDG_RUNTIME_DIR/hardcover-desktop/mcp-demo/mcp.sock`,
-/// else `hardcover-desktop-mcp-demo-<uid>/mcp.sock` in the temporary
-/// directory. Either directory is the socket's own, private to the user.
+/// socket of its own: `$XDG_RUNTIME_DIR/hardcover-desktop/mcp-demo/mcp.sock`;
+/// without `XDG_RUNTIME_DIR`, the same under `/run/user/<uid>`, where it
+/// usually points (Codex starts its servers with only `HOME`, `PATH` and a
+/// few others, so the server finds the app the app's way); else
+/// `hardcover-desktop-mcp-demo-<uid>/mcp.sock` in the temporary directory.
+/// Each directory is the socket's own, private to the user. The real build
+/// never uses it ([`socket_path`]).
 ///
 /// # Errors
 ///
 /// Returns an error if the home directory can't be located.
 pub fn demo_socket_path() -> Result<PathBuf> {
     let dirs = crate::project_dirs()?;
-    let dir = match dirs.runtime_dir() {
-        Some(dir) => dir.join(DEMO_SOCKET_DIR),
-        None => {
-            let uid = link::current_uid()
-                .map_err(|e| Error::Storage(format!("could not tell who is running: {e}")))?;
-            std::env::temp_dir().join(format!("{}-{DEMO_SOCKET_DIR}-{uid}", crate::APP_DIR_NAME))
-        }
-    };
+    let uid = link::current_uid()
+        .map_err(|e| Error::Storage(format!("could not tell who is running: {e}")))?;
+    let dir = demo_socket_dir(
+        dirs.runtime_dir(),
+        uid,
+        Path::new("/run/user"),
+        &std::env::temp_dir(),
+    );
     Ok(dir.join(SOCKET_FILE))
+}
+
+/// [`demo_socket_path`]'s directory: in the app's runtime directory
+/// (`runtime`, `$XDG_RUNTIME_DIR/hardcover-desktop`), else under
+/// `<run_user>/<uid>` when that is a real directory of `uid`'s, else in
+/// `temp`.
+fn demo_socket_dir(runtime: Option<&Path>, uid: u32, run_user: &Path, temp: &Path) -> PathBuf {
+    use std::os::unix::fs::MetadataExt as _;
+    if let Some(dir) = runtime {
+        return dir.join(DEMO_SOCKET_DIR);
+    }
+    let own = run_user.join(uid.to_string());
+    if std::fs::symlink_metadata(&own).is_ok_and(|m| m.is_dir() && m.uid() == uid) {
+        own.join(crate::APP_DIR_NAME).join(DEMO_SOCKET_DIR)
+    } else {
+        temp.join(format!("{}-{DEMO_SOCKET_DIR}-{uid}", crate::APP_DIR_NAME))
+    }
 }
 
 /// The running app's `instance.sock`, which answers whenever the app runs,

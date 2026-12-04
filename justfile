@@ -40,6 +40,12 @@ mcp-demo theme="":
 mcp-demo-server:
     cargo run -q -p {{ app }} --features demo -- mcp
 
+# Drive each installed MCP client (claude, codex, opencode; or those named) against a running `just mcp-demo`: pass, fail or skip each
+[group('run')]
+mcp-clients *clients:
+    cargo build -q -p {{ app }} --features demo
+    scripts/mcp-clients.sh target/debug/{{ app }} "$@"
+
 # The shared components' gallery (demo build). Theme: light, dark, paper, graphite, hardcover or e.g. hardcover-light (default: Settings)
 [group('run')]
 gallery theme="":

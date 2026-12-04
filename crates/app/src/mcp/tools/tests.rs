@@ -78,8 +78,10 @@ fn call(tool: &str, args: Value, cx: &mut TestAppContext) -> CallReply {
 /// Runs `tool` and checks its answer against its output schema.
 fn answer(tool: &str, args: Value, cx: &mut TestAppContext) -> ToolOutput {
     let output = call(tool, args, cx).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
-    let schema = &catalogue::tool(tool).unwrap().output_schema;
-    if let Err(e) = catalogue::conforms(schema, &output.structured) {
+    if let Err(e) = catalogue::tool(tool)
+        .unwrap()
+        .check_answer(&output.structured)
+    {
         panic!(
             "{tool}'s answer breaks its schema: {e}\n{:#}",
             output.structured
@@ -585,7 +587,9 @@ fn each_read_counts_in_its_own_edition() {
     );
 
     let output = super::library::entry_output(&entry, Ok(None));
-    let schema = &catalogue::tool("library_entry").unwrap().output_schema;
-    catalogue::conforms(schema, &output.structured).unwrap();
+    catalogue::tool("library_entry")
+        .unwrap()
+        .check_answer(&output.structured)
+        .unwrap();
     assert_eq!(output.structured["reads"][1]["progress"]["unit"], "seconds");
 }

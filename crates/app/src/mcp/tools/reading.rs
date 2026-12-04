@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::{App, AsyncApp, Task};
 use hardcover_core::auth::scopes::{READ_CATALOG, READ_SOCIAL};
 use hardcover_core::mcp::catalogue::{
-    StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort, status_name,
+    StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort, status_name, want_to_read_limit,
 };
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
@@ -79,10 +79,10 @@ pub fn reading_digest(
     cx: &mut App,
 ) -> Task<CallReply> {
     let started = (|| {
-        (tool("reading_digest").validate)(&args).map_err(invalid)?;
-        session_for(tool("reading_digest"), cx)
+        let limit = want_to_read_limit(&args).map_err(invalid)?;
+        Ok((session_for(tool("reading_digest"), cx)?, limit))
     })();
-    let session = match started {
+    let (session, want_to_read_limit) = match started {
         Ok(session) => session,
         Err(e) => return ready(Err(e)),
     };
@@ -105,7 +105,15 @@ pub fn reading_digest(
             let set = followed.as_ref().cloned().unwrap_or_default();
             let digest = digest::compute(library.entries(), today, &unreleased, &set);
             let (to_rate, unrated) = digest::to_rate(library.entries(), today, &HashSet::new());
-            digest_output(library, &digest, &to_rate, unrated, followed.err(), today)
+            digest_output(
+                library,
+                &digest,
+                &to_rate,
+                unrated,
+                followed.err(),
+                want_to_read_limit,
+                today,
+            )
         }))
     })
 }
@@ -116,6 +124,7 @@ pub fn digest_output(
     to_rate: &[digest::ToRate],
     unrated: usize,
     up_next_unavailable: Option<String>,
+    want_to_read_limit: usize,
     today: Date,
 ) -> ToolOutput {
     let entry = |id| library.entry(id);
@@ -233,10 +242,15 @@ pub fn digest_output(
         (None, None) => {}
     }
 
-    let want: Vec<Value> = digest
+    // The newest first, as many as asked for; the text lists the same.
+    let newest: Vec<&LibraryEntry> = digest
         .up_next
         .iter()
         .filter_map(|id| entry(*id))
+        .take(want_to_read_limit)
+        .collect();
+    let want: Vec<Value> = newest
+        .iter()
         .map(|e| {
             let mut map = brief(e);
             put(&mut map, "added", e.date_added.map(|d| d.to_string()));
@@ -248,11 +262,9 @@ pub fn digest_output(
             "\nNewest on Want to read ({} there in all):",
             digest.want_to_read
         ));
-        for id in &digest.up_next {
-            if let Some(e) = entry(*id) {
-                text.push('\n');
-                text.push_str(&brief_line(e));
-            }
+        for e in &newest {
+            text.push('\n');
+            text.push_str(&brief_line(e));
         }
     }
     structured.insert("want_to_read".into(), Value::Array(want));
