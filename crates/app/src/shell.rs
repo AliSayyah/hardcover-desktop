@@ -29,7 +29,7 @@ use crate::app_state::{CoverService, Startup, startup};
 use crate::book::detail_view::{BookDetailView, Subject};
 use crate::catalog::author_view::AuthorView;
 use crate::catalog::discover_view::DiscoverView;
-use crate::catalog::navigation::{NavigationEvent, Navigator, Page, PageStack};
+use crate::catalog::navigation::{self, NavigationEvent, Navigator, Page, PageStack};
 use crate::catalog::series_view::SeriesView;
 use crate::catalog::tag_view::TagView;
 use crate::catalog::trending_view::TrendingView;
@@ -46,6 +46,8 @@ use crate::library::shelf_tags::ShelfTagsModel;
 use crate::lists::list_view::ListView;
 use crate::lists::model::{ListsEvent, ListsModel};
 use crate::lists::sidebar::lists_section;
+use crate::mcp::activity::ActivityModel;
+use crate::mcp::activity::view::{self as activity_view, ActivityView};
 use crate::mcp::tools::proposals::model::ProposalsModel;
 use crate::mcp::tools::proposals::view::ProposalView;
 use crate::picks::{PicksModel, PicksView};
@@ -56,16 +58,14 @@ use crate::series::follows::FollowsModel;
 use crate::series::model::SeriesModel;
 use crate::series::tracker_view::SeriesTrackerView;
 use crate::session::{self, SessionScope};
-use crate::settings_view::{SettingsView, SignOutRequested};
+use crate::settings_view::{ActivityRequested, SettingsView, SignOutRequested};
 use crate::sidebar_keys::SidebarKeys;
 use crate::sign_in::reauthorize::{Reauthorize, Reauthorized};
 use crate::sign_in::sign_in_view::{SignInView, SignedIn};
 use crate::stats::stats_view::StatsView;
 use crate::ui::focus::{remember_focus, return_focus};
 use crate::ui::kit::SmallControl as _;
-use crate::ui::kit::{
-    gutter_scrollbar, open_alert_dialog, open_alert_dialog_on_result, open_dialog,
-};
+use crate::ui::kit::{gutter_scrollbar, open_alert_dialog, open_alert_dialog_on_result};
 use crate::ui::reveal::RevealScroll as _;
 use crate::ui::{
     AccountRow, Avatar, BackTo, ExternalLink, NavRow, ObjectBar, back_label, brand_row,
@@ -297,15 +297,18 @@ pub struct Workspace {
     add_series_page: Entity<AddSeriesView>,
     /// The assistants' proposals of this run, and their page.
     _proposals: Entity<ProposalsModel>,
+    /// What assistants did, for the Activity page and Settings.
+    activity: Entity<ActivityModel>,
     proposal_page: Entity<ProposalView>,
+    activity_page: Entity<ActivityView>,
     signing_out: bool,
     /// Whether the sidebar shows its keyboard shortcuts: only while Ctrl is
     /// held, so the rest of the time the rows stay clean.
     key_hints: bool,
     /// Shows the hints once Ctrl has been held for [`KEY_HINT_DELAY`].
     key_hint_delay: Option<Task<()>>,
-    /// The open Settings dialog's sign-out request.
-    settings_subscription: Option<Subscription>,
+    /// The open Settings dialog's requests: sign out, show the activity.
+    settings_subscription: Vec<Subscription>,
     /// Re-renders periodically so "Updated 5 min ago" stays true, and so a
     /// window left open across midnight moves every view to the new day
     /// (`dates`).
@@ -393,6 +396,8 @@ impl Workspace {
         let add_series_page =
             cx.new(|cx| AddSeriesView::new(model.clone(), follows.clone(), window, cx));
         let proposals = ProposalsModel::init(session.clone(), &model, cx);
+        let activity = ActivityModel::init(session.clone(), &model, cx);
+        let activity_page = cx.new(|cx| ActivityView::new(activity.clone(), &model, window, cx));
         let proposal_page = cx.new(|cx| ProposalView::new(proposals.clone(), &model, window, cx));
         // For the assistants' calls, which have no view to hand them over.
         GoalsModel::install(&goals, cx);
@@ -466,11 +471,13 @@ impl Workspace {
             follows,
             add_series_page,
             _proposals: proposals,
+            activity,
             proposal_page,
+            activity_page,
             signing_out: false,
             key_hints: false,
             key_hint_delay: None,
-            settings_subscription: None,
+            settings_subscription: Vec::new(),
             _clock: clock,
             subscriptions: Vec::new(),
         };
@@ -641,7 +648,7 @@ impl Workspace {
                 .book_page
                 .update(cx, |p, cx| p.revalidate(shown_again, cx)),
             // Follows the library and the upcoming books.
-            Some(Page::Upcoming | Page::Proposal(_)) => {}
+            Some(Page::Upcoming | Page::Proposal(_) | Page::AssistantActivity) => {}
             Some(Page::AddSeries) => self.follows.update(cx, |f, cx| {
                 f.request(crate::catalog::book_list::demand(shown_again), cx);
             }),
@@ -747,6 +754,9 @@ impl Workspace {
             Some(Page::Proposal(id)) => self
                 .proposal_page
                 .update(cx, |p, cx| p.show(id, window, cx)),
+            Some(Page::AssistantActivity) => {
+                self.activity_page.update(cx, |p, cx| p.show(window, cx))
+            }
             Some(Page::Vibe(id)) => self.vibe_page.update(cx, |p, cx| p.show(id, window, cx)),
             Some(Page::Tag { tag, within }) => self
                 .tag_page
@@ -793,6 +803,9 @@ impl Workspace {
             }
             Some(Page::AddSeries) => self.add_series_page.update(cx, |p, cx| p.focus(window, cx)),
             Some(Page::Proposal(_)) => self.proposal_page.update(cx, |p, cx| p.focus(window, cx)),
+            Some(Page::AssistantActivity) => {
+                self.activity_page.update(cx, |p, cx| p.focus(window, cx));
+            }
             Some(Page::Book(_) | Page::Upcoming) => window.focus(&self.page_focus, cx),
             None => {}
         }
@@ -813,6 +826,7 @@ impl Workspace {
             Page::Upcoming => self.upcoming_page.clone().into_any_element(),
             Page::AddSeries => self.add_series_page.clone().into_any_element(),
             Page::Proposal(_) => self.proposal_page.clone().into_any_element(),
+            Page::AssistantActivity => self.activity_page.clone().into_any_element(),
             Page::Vibe(_) => self.vibe_page.clone().into_any_element(),
             Page::Tag { .. } => self.tag_page.clone().into_any_element(),
             Page::Trending(_) => self.trending_page.clone().into_any_element(),
@@ -884,6 +898,7 @@ impl Workspace {
             Page::Tag { tag, .. } => BackTo::Named(tag.name()),
             Page::Trending(_) => BackTo::Named("Trending"),
             Page::Picks(_) => named.as_deref().map_or(BackTo::Unnamed, BackTo::Named),
+            Page::AssistantActivity => BackTo::Named(activity_view::TITLE),
         });
         back_label(previous, &destination)
     }
@@ -919,20 +934,18 @@ impl Workspace {
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
         let view = cx.new(|cx| SettingsView::new(model, window, cx));
-        self.settings_subscription =
-            Some(
-                cx.subscribe_in(&view, window, |_, _, _: &SignOutRequested, window, cx| {
-                    // One overlay at a time: the confirmation replaces Settings.
-                    window.close_all_dialogs(cx);
-                    Self::confirm_sign_out(window, cx);
-                }),
-            );
-        open_dialog(window, cx, move |dialog, window, _| {
-            dialog
-                .title("Settings")
-                .w(size::DIALOG_FORM.to_pixels(window.rem_size()))
-                .child(view.clone())
-        });
+        self.settings_subscription = vec![
+            cx.subscribe_in(&view, window, |_, _, _: &SignOutRequested, window, cx| {
+                // One overlay at a time: the confirmation replaces Settings.
+                window.close_all_dialogs(cx);
+                Self::confirm_sign_out(window, cx);
+            }),
+            cx.subscribe_in(&view, window, |_, _, _: &ActivityRequested, window, cx| {
+                window.close_all_dialogs(cx);
+                navigation::open(Page::AssistantActivity, cx);
+            }),
+        ];
+        crate::settings_view::open_settings_dialog(view, window, cx);
     }
 
     fn confirm_sign_out(window: &mut Window, cx: &mut Context<Self>) {
@@ -1354,6 +1367,11 @@ impl Workspace {
             .map(|u| format!("https://hardcover.app/@{}", u.username));
         let view = cx.entity().downgrade();
         let focus = self.account_focus.clone();
+        // Once assistants are on, or have been: what they did.
+        let show_activity = cx
+            .try_global::<crate::preferences::AppPreferences>()
+            .is_some_and(|p| p.0.read(cx).ai_assistants())
+            || !self.activity.read(cx).entries().is_empty();
         // After "Later", the permissions notice is one menu item away.
         let reauthorize = self.reauthorize.clone();
         let offer_permissions = {
@@ -1389,6 +1407,15 @@ impl Workspace {
                                     .update(cx, |_, cx| Workspace::check_for_updates(cx));
                             }),
                     )
+                    .when(show_activity, |menu| {
+                        menu.item(
+                            PopupMenuItem::new(activity_view::TITLE)
+                                .icon(crate::icons::assistant())
+                                .on_click(|_, _, cx| {
+                                    navigation::open(Page::AssistantActivity, cx);
+                                }),
+                        )
+                    })
                     .menu_with_icon("Settings…", IconName::Settings, Box::new(OpenSettings))
                     .menu_with_icon(
                         "About Hardcover Desktop…",

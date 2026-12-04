@@ -17,7 +17,7 @@
 //! [`HANDLERS`]), and a test that runs it against the demo and checks its
 //! answer against the tool's output schema.
 
-mod announce;
+pub mod announce;
 mod app;
 mod catalog;
 mod confirm;
@@ -26,6 +26,7 @@ mod journal;
 mod library;
 mod lists;
 mod matching;
+pub mod mode;
 mod pages;
 pub mod proposals;
 mod reading;
@@ -50,6 +51,7 @@ use hardcover_core::mcp::link::{
 };
 use serde_json::{Map, Value};
 
+use super::activity::{CallRecord, Recorder};
 use crate::format;
 use crate::library::model::{
     LibraryModel, LibraryWrite, STILL_SAVING, WriteOutcome, WriteTarget, Written,
@@ -76,6 +78,9 @@ pub struct CallContext {
     /// have ([`confirm::ask`]): a change they agreed to that the call's end
     /// then stops is said in the window ([`CallContext::ended`]).
     pub agreed: Rc<RefCell<Option<String>>>,
+    /// The call's row in the activity log, which its notification and Undo
+    /// go to ([`CallContext::announce`]).
+    pub record: Recorder,
 }
 
 impl CallContext {
@@ -88,7 +93,17 @@ impl CallContext {
             deadline,
             ask_by: ask_by(deadline),
             agreed: Rc::default(),
+            record: Rc::default(),
         }
+    }
+
+    /// Shows the call's change in the window, naming the assistant (`said`
+    /// is "rated “Dune” 4 stars"), with `undo`, and gives both to the
+    /// call's row in the activity log.
+    fn announce(&self, said: &str, undo: Option<announce::Undo>, cx: &mut App) {
+        let who = announce::assistant_name(&self.client);
+        let undo = announce::announce(format!("{who} {said}"), undo, cx);
+        CallRecord::announced(&self.record, said, undo, cx);
     }
 
     /// The call was cancelled or timed out: nothing more is sent for it.
@@ -114,6 +129,7 @@ impl CallContext {
         if self.has_ended() {
             let title = announce::failed_for(&announce::assistant_name(&self.client), failed);
             announce::announce_failure(title, message.to_owned(), cx);
+            CallRecord::failed_late(&self.record, message, cx);
         }
     }
 }
@@ -210,27 +226,60 @@ const CANCEL_POLL: Duration = Duration::from_millis(250);
 /// Starts answering `request`; the reply goes to `responder` when it ends.
 /// A call cancelled or timed out meanwhile drops its handler's task.
 pub fn dispatch(request: CallRequest, responder: Responder, cx: &mut App) {
+    let cancelled = responder.cancelled_flag();
+    serve(request, cancelled, move |reply| responder.send(reply), cx);
+}
+
+/// [`dispatch`], the reply going to `send`. Every call is recorded in the
+/// activity log, whatever becomes of it ([`CallRecord`]).
+fn serve(
+    request: CallRequest,
+    cancelled: Arc<AtomicBool>,
+    send: impl FnOnce(CallReply) + 'static,
+    cx: &mut App,
+) {
+    let record = CallRecord::begin(&request.client, &request.tool, &request.arguments, cx);
     let found = HANDLERS
         .iter()
         .find(|(name, _)| *name == request.tool)
         .zip(catalogue::tool(&request.tool));
     let Some(((_, handler), tool)) = found else {
-        responder.send(Err(CallError::new(ErrorKind::Outdated, OUTDATED)));
+        let reply = Err(CallError::new(ErrorKind::Outdated, OUTDATED));
+        CallRecord::finish(&record, &reply, cx);
+        send(reply);
         return;
     };
-    let cancelled = responder.cancelled_flag();
-    let context = CallContext::starting(request.client, cancelled.clone(), tool);
+    if let Some(refused) = mode::refusal(tool, &request.client, cx) {
+        CallRecord::refused(&record, cx);
+        send(Err(refused));
+        return;
+    }
+    let mut context = CallContext::starting(request.client, cancelled.clone(), tool);
+    context.record = record.clone();
+    let deadline = context.deadline;
     let mut task = handler(request.arguments, context, cx);
     cx.spawn(async move |cx| {
         let executor = cx.background_executor().clone();
         loop {
             match (&mut task).with_timeout(CANCEL_POLL, &executor).await {
                 Ok(reply) => {
-                    responder.send(reply);
+                    // A reply made once the call had ended (a question
+                    // closed by it) reaches nobody: the call was cancelled.
+                    if cancelled.load(Ordering::Acquire) {
+                        let timed_out = Instant::now() >= deadline;
+                        cx.update(|cx| CallRecord::abandoned(&record, timed_out, cx));
+                    } else {
+                        cx.update(|cx| CallRecord::finish(&record, &reply, cx));
+                    }
+                    send(reply);
                     return;
                 }
                 // Dropping the task ends the handler.
-                Err(_) if cancelled.load(Ordering::Acquire) => return,
+                Err(_) if cancelled.load(Ordering::Acquire) => {
+                    let timed_out = Instant::now() >= deadline;
+                    cx.update(|cx| CallRecord::abandoned(&record, timed_out, cx));
+                    return;
+                }
                 Err(_) => {}
             }
         }
@@ -504,6 +553,8 @@ fn ready(reply: CallReply) -> Task<CallReply> {
     Task::ready(reply)
 }
 
+#[cfg(test)]
+mod activity_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

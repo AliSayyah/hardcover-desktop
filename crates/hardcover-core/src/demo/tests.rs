@@ -637,12 +637,13 @@ fn notes_privacy_and_shelving_are_written() {
         .add_to_library(BookId::new(427_314), ReadingStatus::WantToRead)
         .unwrap();
     assert_eq!(library(&client).len(), CATALOGUE.library.len() + 1);
-    // Already shelved: refused.
-    assert!(
-        client
-            .add_to_library(BookId::new(427_314), ReadingStatus::Read)
-            .is_err()
-    );
+    // Already shelved: as Hardcover, the same entry, its status overwritten.
+    let again = client
+        .add_to_library(BookId::new(427_314), ReadingStatus::Read)
+        .unwrap();
+    assert_eq!(again.user_book_id, added.user_book_id);
+    assert_eq!(again.status, ReadingStatus::Read);
+    assert_eq!(library(&client).len(), CATALOGUE.library.len() + 1);
     client.remove_from_library(added.user_book_id).unwrap();
     assert_eq!(library(&client).len(), CATALOGUE.library.len());
     // A book still to come can be added from Coming soon.

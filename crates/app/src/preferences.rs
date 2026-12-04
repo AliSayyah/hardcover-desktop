@@ -5,13 +5,16 @@
 //! frame already has the right theme and size. Every later write runs in the
 //! background.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Window, WindowAppearance};
 use hardcover_core::Vibe;
-use hardcover_core::prefs::{Preferences, ThemeFamily, ThemePreference, VibeExclusion};
+use hardcover_core::prefs::{
+    AssistantMode, AssistantSetting, Preferences, ThemeFamily, ThemePreference, VibeExclusion,
+};
 
 /// `HARDCOVER_THEME` forces the theme, the mode or both (a development aid
 /// for screenshots): `light` or `dark` the mode, in the theme Settings chose;
@@ -95,6 +98,45 @@ impl PreferencesModel {
     /// about without asking (`crate::mcp::tools::confirm`).
     pub fn ai_changes_without_asking(&self) -> bool {
         self.preferences.ai_changes_without_asking
+    }
+
+    /// How much the assistant keyed `key` (`announce::assistant_key`) may
+    /// do: its own mode, else the default the switch above sets.
+    pub fn assistant_mode(&self, key: &str) -> AssistantMode {
+        self.preferences.assistant_mode(key)
+    }
+
+    /// The mode of an assistant without one of its own, which "Make
+    /// changes without asking" sets.
+    pub fn assistant_mode_default(&self) -> AssistantMode {
+        self.preferences.assistant_mode_default()
+    }
+
+    /// The assistants given a mode of their own, by key.
+    pub fn assistant_settings(&self) -> &BTreeMap<String, AssistantSetting> {
+        &self.preferences.ai_assistant_modes
+    }
+
+    /// Gives the assistant keyed `key`, shown as `name`, a mode of its own.
+    pub fn set_assistant_mode(
+        &mut self,
+        key: String,
+        name: String,
+        mode: AssistantMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.update(cx, |p| {
+            p.ai_assistant_modes
+                .insert(key, AssistantSetting { name, mode });
+        });
+    }
+
+    /// Takes the assistant keyed `key`'s own mode away, so it follows "Make
+    /// changes without asking" again.
+    pub fn clear_assistant_mode(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.update(cx, |p| {
+            p.ai_assistant_modes.remove(key);
+        });
     }
 
     /// The books left out of a vibe that Hardcover may still list

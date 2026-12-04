@@ -17,12 +17,12 @@ use hardcover_core::mcp::catalogue::{
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
 use hardcover_core::{
-    BookId, EditionId, Error, Length, LibraryEntry, ProgressUpdate, Rating, ReadingStatus, Review,
-    UserBookId,
+    BookId, Date, EditionId, Error, Length, LibraryEntry, ProgressUpdate, Rating, ReadingStatus,
+    Review, UserBookId,
 };
 use serde_json::{Value, json};
 
-use super::announce::{Undo, announce, assistant_name};
+use super::announce::{Undo, assistant_name};
 use super::confirm::{self, Question};
 use super::library::{entry_output, entry_state};
 use super::{
@@ -122,14 +122,19 @@ fn undo_entry<T: crate::library::model::Written>(
     still: impl Fn(&LibraryEntry) -> bool + 'static,
     write: impl FnOnce(&LibraryEntry) -> LibraryWrite<T> + 'static,
 ) -> Undo {
-    Box::new(move |window, cx| {
-        let Some(entry) = model.read(cx).entry(id).cloned() else {
-            return;
-        };
-        if still(&entry) {
-            write_now(&model, write(&entry), window, cx);
-        }
-    })
+    let still = Rc::new(still);
+    let check = (model.clone(), still.clone());
+    Undo::new(
+        move |cx| check.0.read(cx).entry(id).is_some_and(|e| (check.1)(e)),
+        move |window, cx| {
+            let Some(entry) = model.read(cx).entry(id).cloned() else {
+                return;
+            };
+            if still(&entry) {
+                write_now(&model, write(&entry), window, cx);
+            }
+        },
+    )
 }
 
 // ----- set_status -----
@@ -151,7 +156,7 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
     let who = assistant_name(&context.client);
     let to = args.status;
     let Some(entry) = model.read(cx).entry_for_book(args.book).cloned() else {
-        return add(args.book, to, who, model, context, cx);
+        return add(args.book, to, model, context, cx);
     };
     let Some(change) = status_change(&entry, to) else {
         let said = format!(
@@ -249,7 +254,7 @@ pub fn set_status(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
             )
         });
         let said = status_said(&written.book.title, to);
-        cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
+        cx.update(|cx| context.announce(&said, undo, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -262,30 +267,39 @@ fn changed_meanwhile() -> CallError {
 }
 
 /// Adds `book` with `status`; Undo removes the entry while it is as added.
+/// Hardcover answers an add of a book it already has (put in the library on
+/// the website since the last sync) with that entry, its status
+/// overwritten: that is a move, which Undo never takes back by removing it
+/// ([`fresh_add`]), and the previous status isn't known to put back.
 fn add(
     book: BookId,
     status: ReadingStatus,
-    who: String,
     model: Entity<LibraryModel>,
     context: CallContext,
     cx: &mut App,
 ) -> Task<CallReply> {
     finishing(cx, async move |cx| {
         let written = run_write(&model, add_write(book, status), &context, cx).await?;
-        let added = written.clone();
-        let id = written.user_book_id;
-        let undo = undo_entry(
-            model.clone(),
-            id,
-            move |e| *e == added,
-            move |_| remove_write(id),
-        );
-        let said = format!(
-            "added {} to your library as {}",
-            quoted(&written.book.title),
-            status_label(status)
-        );
-        cx.update(|cx| announce(format!("{who} {said}"), Some(undo), cx));
+        let title = quoted(&written.book.title);
+        let (said, undo) = if fresh_add(&written, status, None, crate::dates::today()) {
+            let added = written.clone();
+            let id = written.user_book_id;
+            let undo = undo_entry(
+                model.clone(),
+                id,
+                move |e| as_left(&added, e),
+                move |_| remove_write(id),
+            );
+            let said = format!("added {title} to your library as {}", status_label(status));
+            (said, Some(undo))
+        } else {
+            let said = format!(
+                "moved {title} to {} (it was already in your library on Hardcover)",
+                status_label(status)
+            );
+            (said, None)
+        };
+        cx.update(|cx| context.announce(&said, undo, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -297,6 +311,68 @@ pub(super) fn remove_write(id: UserBookId) -> LibraryWrite<Removed> {
         "Couldn't remove the book",
         move |c| c.remove_from_library(id).map(|()| Removed),
     )
+}
+
+/// Whether `entry`, what adding a book not in the library with `status`
+/// returned, can only be the add's own: Hardcover answers an add of a book
+/// it already has with that entry, its status overwritten (its rating,
+/// review, notes and reads kept), and removing that would lose them.
+///
+/// It is the add's only with no rating, review, notes or read beyond the
+/// one the add makes, and when it was added today (`today`, here) or the
+/// day before (Hardcover dates `date_added` in the account's time zone,
+/// which needn't be this computer's) or on `sent`, the day the add sent
+/// for its read (unverified whether a new entry's `date_added` follows it).
+/// An entry added on the website today with nothing on it still passes;
+/// removing it loses only its being there.
+pub(super) fn fresh_add(
+    entry: &LibraryEntry,
+    status: ReadingStatus,
+    sent: Option<Date>,
+    today: Date,
+) -> bool {
+    let reads = usize::from(matches!(
+        status,
+        ReadingStatus::CurrentlyReading | ReadingStatus::Read
+    ));
+    let recent = |day: Date| day.succ_opt().is_some_and(|next| next >= today) || Some(day) == sent;
+    entry.rating.is_none()
+        && entry.has_review != Some(true)
+        && entry
+            .private_notes
+            .as_deref()
+            .is_none_or(|n| n.trim().is_empty())
+        && entry.reads.len() <= reads
+        && entry.date_added.is_none_or(recent)
+}
+
+/// Whether `now` is still the entry the job left (`left`) in all the reader
+/// or the website can change: a sync that only renews its times or the
+/// book's catalogue facts leaves it so.
+pub(super) fn as_left(left: &LibraryEntry, now: &LibraryEntry) -> bool {
+    let reads = |e: &LibraryEntry| {
+        e.reads
+            .iter()
+            .map(|r| {
+                (
+                    r.id,
+                    r.started_at,
+                    r.finished_at,
+                    r.progress_pages,
+                    r.progress_seconds,
+                    r.edition_id,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    left.user_book_id == now.user_book_id
+        && left.status == now.status
+        && left.rating == now.rating
+        && left.has_review.unwrap_or(false) == now.has_review.unwrap_or(false)
+        && left.private_notes.as_deref().unwrap_or("") == now.private_notes.as_deref().unwrap_or("")
+        && left.edition.as_ref().map(|e| e.id) == now.edition.as_ref().map(|e| e.id)
+        && (left.privacy.is_none() || now.privacy.is_none() || left.privacy == now.privacy)
+        && reads(left) == reads(now)
 }
 
 // ----- update_progress -----
@@ -546,11 +622,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
                 }
             };
             cx.update(|cx| {
-                announce(
-                    format!("{who} moved {title} to Currently reading"),
-                    None,
-                    cx,
-                );
+                context.announce(&format!("moved {title} to Currently reading"), None, cx);
                 context.failed_late("Couldn't update progress", &said, cx);
             });
             return Err(CallError::failed(message));
@@ -573,7 +645,7 @@ pub fn update_progress(args: Map, context: CallContext, cx: &mut App) -> Task<Ca
         if status != ReadingStatus::Read && written.status == ReadingStatus::Read {
             said.push_str(", and marked it as Read");
         }
-        cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
+        cx.update(|cx| context.announce(&said, undo, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -592,7 +664,6 @@ fn rating_said(title: &str, rating: Option<Rating>) -> String {
 pub fn set_rating(args: Map, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let (args, _, model) = started!(start("set_rating", || RatingArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
-    let who = assistant_name(&context.client);
     let rating = args.rating;
     if entry.rating == rating {
         let said = match rating {
@@ -628,7 +699,7 @@ pub fn set_rating(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
             move |e| rating_write(id, before, e.status, "Couldn't undo the rating"),
         );
         let said = rating_said(&written.book.title, rating);
-        cx.update(|cx| announce(format!("{who} {said}"), Some(undo), cx));
+        cx.update(|cx| context.announce(&said, Some(undo), cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -638,7 +709,6 @@ pub fn set_rating(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
 pub fn set_notes(args: Map, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let (args, _, model) = started!(start("set_notes", || NotesArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
-    let who = assistant_name(&context.client);
     let text = if args.text.trim().is_empty() {
         String::new()
     } else {
@@ -678,7 +748,7 @@ pub fn set_notes(args: Map, context: CallContext, cx: &mut App) -> Task<CallRepl
         } else {
             format!("changed your notes on {}", quoted(&written.book.title))
         };
-        cx.update(|cx| announce(format!("{who} {said}"), Some(undo), cx));
+        cx.update(|cx| context.announce(&said, Some(undo), cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -746,7 +816,6 @@ fn reviewed_answer(
 pub fn set_review(args: Map, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let (args, session, model) = started!(start("set_review", || ReviewArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
-    let who = assistant_name(&context.client);
     finishing(cx, async move |cx| {
         let saved = current_review(&model, &session, &entry, cx).await?;
         let saved = saved.filter(Review::exists);
@@ -809,7 +878,7 @@ pub fn set_review(args: Map, context: CallContext, cx: &mut App) -> Task<CallRep
             format!("wrote a review of {}", quoted(&entry.book.title))
         };
         Ok(cx.update(|cx| {
-            announce(format!("{who} {said}"), None, cx);
+            context.announce(&said, None, cx);
             reviewed_answer(
                 &model,
                 written.entry,
@@ -889,7 +958,7 @@ pub fn delete_review(args: Map, context: CallContext, cx: &mut App) -> Task<Call
         }
         let said = format!("deleted your review of {}", quoted(&entry.book.title));
         Ok(cx.update(|cx| {
-            announce(format!("{who} {said}"), None, cx);
+            context.announce(&said, None, cx);
             reviewed_answer(
                 &model,
                 written.entry,
@@ -949,7 +1018,6 @@ pub fn set_read_dates(args: Map, context: CallContext, cx: &mut App) -> Task<Cal
             "The read already has those dates.".into(),
         )));
     }
-    let who = assistant_name(&context.client);
     let (id, read) = (entry.user_book_id, read.id);
     finishing(cx, async move |cx| {
         let write = LibraryWrite::entry(
@@ -960,7 +1028,7 @@ pub fn set_read_dates(args: Map, context: CallContext, cx: &mut App) -> Task<Cal
         );
         let written = run_write(&model, write, &context, cx).await?;
         let said = format!("changed the dates of a read of {title}");
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -968,7 +1036,6 @@ pub fn set_read_dates(args: Map, context: CallContext, cx: &mut App) -> Task<Cal
 pub fn add_past_read(args: Map, context: CallContext, cx: &mut App) -> Task<CallReply> {
     let (args, _, model) = started!(start("add_past_read", || PastReadArgs::parse(&args), cx));
     let entry = started!(entry_of(&model, args.book, cx));
-    let who = assistant_name(&context.client);
     let id = entry.user_book_id;
     let edition = entry.edition.as_ref().map(|e| e.id);
     let (started, finished) = (args.started, args.finished);
@@ -978,7 +1045,7 @@ pub fn add_past_read(args: Map, context: CallContext, cx: &mut App) -> Task<Call
         });
         let written = run_write(&model, write, &context, cx).await?;
         let said = format!("added a past read of {}", quoted(&written.book.title));
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -1026,7 +1093,7 @@ pub fn delete_read(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
             });
         let written = run_write(&model, write, &context, cx).await?;
         let said = format!("deleted a read of {}", quoted(&written.book.title));
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(entry_answer(&written, true, format!("Done: {said}.")))
     })
 }
@@ -1078,7 +1145,6 @@ pub fn set_edition(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
             format!("{title} is already that edition."),
         )));
     }
-    let who = assistant_name(&context.client);
     let id = entry.user_book_id;
     finishing(cx, async move |cx| {
         if !edition_of(&session, args.book, args.edition, cx).await? {
@@ -1101,7 +1167,7 @@ pub fn set_edition(args: Map, context: CallContext, cx: &mut App) -> Task<CallRe
             .read_left_behind
             .map(|error| cx.update(|cx| session.error_message(&error, Some(WRITE_LIBRARY), cx)));
         let (announced, output) = edition_answer(&written, &said, why);
-        cx.update(|cx| announce(format!("{who} {announced}"), None, cx));
+        cx.update(|cx| context.announce(&announced, None, cx));
         Ok(output)
     })
 }
@@ -1161,7 +1227,7 @@ pub fn remove_from_library(args: Map, context: CallContext, cx: &mut App) -> Tas
         ask.await?;
         run_write(&model, remove_write(id), &context, cx).await?;
         let said = format!("removed {} from your library", quoted(&entry.book.title));
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(ToolOutput {
             structured: json!({ "book_id": book.get(), "removed": true }),
             text: format!("Done: {said}."),

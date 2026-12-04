@@ -30,13 +30,14 @@ use hardcover_core::{
     BookId, Date, LibraryEntry, ProgressChange, ReadingStatus, SeriesId, UserBookId,
 };
 
-use super::super::announce::{announce, announce_failure, announce_kept};
+use super::super::announce::{Undo, announce, announce_failure, announce_kept};
 use super::super::writes_account::{
     ThisRun, book_rows_pending, follows_known, follows_model, list_of, list_removal, lists_model,
     not_owned_list, owned_plan, owned_rows, rows_of, this_run,
 };
 use super::super::writes_library::{
-    current_position, edition_of, position, progress_write, quoted, remove_write, reversible,
+    as_left, current_position, edition_of, fresh_add, position, progress_write, quoted,
+    remove_write, reversible,
 };
 use super::super::{CallContext, loaded_library, run_write, run_write_with, when_free};
 use super::model::{Outcome, ProposalsModel};
@@ -44,6 +45,7 @@ use super::plan::{Plan, Projected, plan};
 use crate::format::{count_text, needs_permission, rating_text, status_label};
 use crate::library::model::{LibraryModel, LibraryWrite, WriteKind, WriteOutcome, WriteTarget};
 use crate::library::writes::{edition_write, rating_write};
+use crate::mcp::activity::ActivityModel;
 
 /// How long one change may take, waits for a busy book or a loading list
 /// included.
@@ -132,6 +134,8 @@ pub(super) async fn run(
             deadline: Instant::now() + CHANGE_TIMEOUT,
             ask_by: Instant::now(),
             agreed: Rc::default(),
+            // The proposal's own row stands for its changes.
+            record: Rc::default(),
         };
         let outcome = match apply_one(&changes[ix], &agreed, &context, &mut batch, cx).await {
             Ok(Applied::Done) => {
@@ -167,53 +171,6 @@ fn left_meanwhile() -> CallError {
     CallError::failed("The book left your library meanwhile.")
 }
 
-/// Whether `entry`, what adding a book not in the library with `status`
-/// returned, can only be the add's own: Hardcover answers an add of a book
-/// it already has with that entry, its status overwritten (its rating,
-/// review, notes and reads kept), and removing that would lose them.
-pub(super) fn fresh_add(entry: &LibraryEntry, status: ReadingStatus) -> bool {
-    let reads = usize::from(matches!(
-        status,
-        ReadingStatus::CurrentlyReading | ReadingStatus::Read
-    ));
-    entry.rating.is_none()
-        && entry.has_review != Some(true)
-        && entry
-            .private_notes
-            .as_deref()
-            .is_none_or(|n| n.trim().is_empty())
-        && entry.reads.len() <= reads
-}
-
-/// Whether `now` is still the entry the job left (`left`) in all the reader
-/// or the website can change: a sync that only renews its times or the
-/// book's catalogue facts leaves it so.
-pub(super) fn as_left(left: &LibraryEntry, now: &LibraryEntry) -> bool {
-    let reads = |e: &LibraryEntry| {
-        e.reads
-            .iter()
-            .map(|r| {
-                (
-                    r.id,
-                    r.started_at,
-                    r.finished_at,
-                    r.progress_pages,
-                    r.progress_seconds,
-                    r.edition_id,
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    left.user_book_id == now.user_book_id
-        && left.status == now.status
-        && left.rating == now.rating
-        && left.has_review.unwrap_or(false) == now.has_review.unwrap_or(false)
-        && left.private_notes.as_deref().unwrap_or("") == now.private_notes.as_deref().unwrap_or("")
-        && left.edition.as_ref().map(|e| e.id) == now.edition.as_ref().map(|e| e.id)
-        && (left.privacy.is_none() || now.privacy.is_none() || left.privacy == now.privacy)
-        && reads(left) == reads(now)
-}
-
 /// "Applied 40 of 42 changes from Claude Code", with Undo.
 fn announce_batch(
     assistant: &str,
@@ -238,13 +195,29 @@ fn announce_batch(
         );
         return;
     }
+    // Each step checks itself as it goes, and the end names those it
+    // couldn't take back, so the batch's Undo stays while it is unused.
     let undo = (!batch.steps.is_empty()).then(|| {
         let assistant = assistant.to_owned();
-        Box::new(move |window: &mut Window, cx: &mut App| undo_batch(assistant, batch, window, cx))
-            as super::super::announce::Undo
+        Undo::new(
+            |_| true,
+            move |window: &mut Window, cx: &mut App| undo_batch(assistant, batch, window, cx),
+        )
     });
     // A long job's Undo stays until the reader closes it.
-    announce_kept(text, undo, cx);
+    let undo = announce_kept(text, undo, cx);
+    // And in the activity log, after the notification is gone.
+    if let Some(log) = ActivityModel::global(cx) {
+        let summary = format!(
+            "You applied {} of its proposed changes",
+            if applied == total {
+                count_text(applied)
+            } else {
+                format!("{} of {}", count_text(applied), count_text(total))
+            }
+        );
+        log.update(cx, |m, cx| m.record_applied(assistant, summary, undo, cx));
+    }
 }
 
 fn changes_text(n: usize) -> String {
@@ -527,7 +500,7 @@ async fn library_change(
             let written = run_write(&library, write, context, cx).await?;
             remember(&written);
             let id = written.user_book_id;
-            if fresh_add(&written, status) {
+            if fresh_add(&written, status, date, crate::dates::today()) {
                 let (model, last) = (library.clone(), batch.last_written.clone());
                 batch.steps.push(Step {
                     entry: Some(id),
@@ -1079,8 +1052,10 @@ mod tests {
 
     #[test]
     fn only_an_entry_the_add_made_counts_as_added() {
-        assert!(fresh_add(&added(ReadingStatus::Read), ReadingStatus::Read));
-        assert!(fresh_add(
+        let today: Date = "2026-12-05".parse().unwrap();
+        let fresh = |entry: &LibraryEntry, status| fresh_add(entry, status, None, today);
+        assert!(fresh(&added(ReadingStatus::Read), ReadingStatus::Read));
+        assert!(fresh(
             &added(ReadingStatus::WantToRead),
             ReadingStatus::WantToRead
         ));
@@ -1088,19 +1063,40 @@ mod tests {
         // overwritten: removing it would lose these.
         let mut rated = added(ReadingStatus::WantToRead);
         rated.rating = Rating::new(4.0);
-        assert!(!fresh_add(&rated, ReadingStatus::WantToRead));
+        assert!(!fresh(&rated, ReadingStatus::WantToRead));
         let mut reviewed = added(ReadingStatus::Read);
         reviewed.has_review = Some(true);
-        assert!(!fresh_add(&reviewed, ReadingStatus::Read));
+        assert!(!fresh(&reviewed, ReadingStatus::Read));
         let mut noted = added(ReadingStatus::WantToRead);
         noted.private_notes = Some("Lent to Sam".into());
-        assert!(!fresh_add(&noted, ReadingStatus::WantToRead));
+        assert!(!fresh(&noted, ReadingStatus::WantToRead));
         let mut read_before = added(ReadingStatus::Read);
         read_before.reads.push(ReadSession::new(ReadId::new(2)));
-        assert!(!fresh_add(&read_before, ReadingStatus::Read));
-        assert!(!fresh_add(
+        assert!(!fresh(&read_before, ReadingStatus::Read));
+        assert!(!fresh(
             &added(ReadingStatus::Read),
             ReadingStatus::WantToRead
+        ));
+        // Added today, or yesterday in an account's time zone behind this
+        // computer's: the add's. Added a week ago: the reader's, bare as it
+        // is, unless the add itself sent that day.
+        let on = |day: &str| {
+            let mut entry = added(ReadingStatus::WantToRead);
+            entry.date_added = Some(day.parse().unwrap());
+            entry
+        };
+        assert!(fresh(&on("2026-12-05"), ReadingStatus::WantToRead));
+        assert!(fresh(&on("2026-12-04"), ReadingStatus::WantToRead));
+        assert!(fresh(&on("2026-12-06"), ReadingStatus::WantToRead));
+        assert!(!fresh(&on("2026-11-28"), ReadingStatus::WantToRead));
+        let mut dated = on("2024-03-03");
+        dated.status = ReadingStatus::Read;
+        dated.reads.push(ReadSession::new(ReadId::new(1)));
+        assert!(fresh_add(
+            &dated,
+            ReadingStatus::Read,
+            Some("2024-03-03".parse().unwrap()),
+            today
         ));
     }
 

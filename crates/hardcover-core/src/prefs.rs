@@ -11,6 +11,7 @@
 //! temporary file that is renamed into place, so a crash never leaves half a
 //! file.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -70,8 +71,40 @@ pub struct Preferences {
     pub ai_assistants: bool,
     /// Let assistants make the changes the app would otherwise ask the
     /// reader about first (removing, deleting, starting or finishing a
-    /// read) without asking. Off unless the user turns it on.
+    /// read) without asking. Off unless the user turns it on. The default
+    /// for an assistant with no mode of its own in `ai_assistant_modes`.
     pub ai_changes_without_asking: bool,
+    /// How much each assistant may do, set in Settings, by its name as the
+    /// app shows it, lowercased (the app's `assistant_key`). An assistant
+    /// not here follows `ai_changes_without_asking`.
+    pub ai_assistant_modes: BTreeMap<String, AssistantSetting>,
+}
+
+/// How much one AI assistant may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistantMode {
+    /// It may read, show and open things in the window, and change nothing.
+    ReadOnly,
+    /// It changes the library, asking in the window first where the app
+    /// would ask.
+    AskFirst,
+    /// It changes the library without the app's questions.
+    WithoutAsking,
+}
+
+impl AssistantMode {
+    /// Every mode, in Settings' order.
+    pub const ALL: [Self; 3] = [Self::ReadOnly, Self::AskFirst, Self::WithoutAsking];
+}
+
+/// One assistant's mode, with its name as the app showed it when the mode
+/// was set: the activity log, where the others are found, goes with signing
+/// out, and this doesn't.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssistantSetting {
+    pub name: String,
+    pub mode: AssistantMode,
 }
 
 /// A book the user left out of a vibe ("Never recommend…"). Hardcover drops
@@ -124,6 +157,29 @@ impl Default for Preferences {
             vibe_exclusions: Vec::new(),
             ai_assistants: false,
             ai_changes_without_asking: false,
+            ai_assistant_modes: BTreeMap::new(),
+        }
+    }
+}
+
+impl Preferences {
+    /// The mode of the assistant keyed `key`: its own, else the default
+    /// that "Make changes without asking" sets.
+    #[must_use]
+    pub fn assistant_mode(&self, key: &str) -> AssistantMode {
+        self.ai_assistant_modes
+            .get(key)
+            .map_or_else(|| self.assistant_mode_default(), |setting| setting.mode)
+    }
+
+    /// The mode of an assistant without one of its own: the one "Make
+    /// changes without asking" sets.
+    #[must_use]
+    pub fn assistant_mode_default(&self) -> AssistantMode {
+        if self.ai_changes_without_asking {
+            AssistantMode::WithoutAsking
+        } else {
+            AssistantMode::AskFirst
         }
     }
 }
@@ -147,6 +203,7 @@ impl<'de> Deserialize<'de> for Preferences {
                 "ai_changes_without_asking",
                 defaults.ai_changes_without_asking,
             ),
+            ai_assistant_modes: entries(&map, "ai_assistant_modes"),
         })
     }
 }
@@ -156,6 +213,21 @@ fn field<T: DeserializeOwned>(map: &Map<String, Value>, name: &str, default: T) 
     map.get(name)
         .and_then(|v| T::deserialize(v).ok())
         .unwrap_or(default)
+}
+
+/// `name`'s object in `map` as a map, each entry read on its own: one an
+/// older or newer version wrote in another shape is dropped, the others
+/// kept.
+fn entries<T: DeserializeOwned>(map: &Map<String, Value>, name: &str) -> BTreeMap<String, T> {
+    map.get(name)
+        .and_then(Value::as_object)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|(k, v)| Some((k.clone(), T::deserialize(v).ok()?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl Preferences {
@@ -319,6 +391,13 @@ mod tests {
             }],
             ai_assistants: true,
             ai_changes_without_asking: true,
+            ai_assistant_modes: BTreeMap::from([(
+                "claude code".to_owned(),
+                AssistantSetting {
+                    name: "Claude Code".to_owned(),
+                    mode: AssistantMode::ReadOnly,
+                },
+            )]),
         };
         prefs.save(&path).unwrap();
         assert_eq!(Preferences::load(&path), prefs);
@@ -435,5 +514,43 @@ mod tests {
         let loaded = Preferences::load(&path);
         assert_eq!(loaded.theme, ThemePreference::Dark);
         assert!(loaded.vibe_exclusions.is_empty());
+    }
+
+    #[test]
+    fn each_assistants_mode_is_read_on_its_own() {
+        let dir = temp();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            br#"{"theme": "dark", "ai_assistant_modes": {
+                "claude code": {"name": "Claude Code", "mode": "read_only"},
+                "codex": {"name": "Codex", "mode": "yolo"},
+                "cursor": "without_asking",
+                "zed": {"name": "Zed", "mode": "without_asking"}
+            }}"#,
+        )
+        .unwrap();
+        let loaded = Preferences::load(&path);
+        assert_eq!(loaded.theme, ThemePreference::Dark);
+        assert_eq!(
+            loaded.ai_assistant_modes.keys().collect::<Vec<_>>(),
+            ["claude code", "zed"],
+            "a mode this version doesn't know drops only its own assistant"
+        );
+        assert_eq!(
+            loaded.assistant_mode("claude code"),
+            AssistantMode::ReadOnly
+        );
+        assert_eq!(loaded.assistant_mode("zed"), AssistantMode::WithoutAsking);
+        // Anyone else follows the switch.
+        assert_eq!(loaded.assistant_mode("codex"), AssistantMode::AskFirst);
+        fs::write(
+            &path,
+            br#"{"ai_changes_without_asking": true, "ai_assistant_modes": []}"#,
+        )
+        .unwrap();
+        let loaded = Preferences::load(&path);
+        assert!(loaded.ai_assistant_modes.is_empty());
+        assert_eq!(loaded.assistant_mode("codex"), AssistantMode::WithoutAsking);
     }
 }

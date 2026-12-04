@@ -31,6 +31,9 @@ gpui_kit::assets::icon_assets!(
         CircleFadingArrowUp,
         LogIn,
         LogOut,
+        // AI assistants: the activity page and its private-text mark.
+        Bot,
+        Lock,
         // The genre icons (`chip::genre`); search, heart and palette are
         // among the kit's defaults.
         Backpack,
@@ -133,6 +136,18 @@ pub fn unfollow() -> IconName {
 /// "Check for updates", in the account menu.
 pub fn check_for_updates() -> IconName {
     IconName::CircleFadingArrowUp
+}
+
+/// AI assistants' activity: the account menu's item and the page's empty
+/// state.
+pub fn assistant() -> IconName {
+    IconName::Bot
+}
+
+/// A call that read the reader's private text (notes, their reviews), in
+/// the activity log.
+pub fn private_text() -> IconName {
+    IconName::Lock
 }
 
 /// "Sign in again…", in the account menu.

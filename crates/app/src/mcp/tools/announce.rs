@@ -88,22 +88,89 @@ pub fn assistant_name(client: &ClientInfo) -> String {
     }
 }
 
-/// Takes an assistant's change back, once.
-pub type Undo = Box<dyn FnOnce(&mut Window, &mut App)>;
+/// The key an assistant's mode (Settings) and its rows in the activity log
+/// go by: its name as the reader sees it, lowercased, so "claude",
+/// "claude-ai" and "claude-desktop" are one Claude, as they read.
+pub fn assistant_key(client: &ClientInfo) -> String {
+    key_of(&assistant_name(client))
+}
 
-/// Shows `text` in the app's window, with Undo when `undo` is given.
-pub fn announce(text: String, undo: Option<Undo>, cx: &mut App) {
-    show(text, undo, true, cx);
+/// [`assistant_key`] of a name as shown.
+pub fn key_of(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Takes an assistant's change back: `run`, while `still` holds, that is
+/// while the change is still as the assistant left it, so Undo is still
+/// exact. The activity log asks `still` to show Undo or not; `run` checks
+/// again as it sends.
+pub struct Undo {
+    still: Box<dyn Fn(&App) -> bool>,
+    run: UndoRun,
+}
+
+/// What an [`Undo`] sends.
+type UndoRun = Box<dyn FnOnce(&mut Window, &mut App)>;
+
+impl Undo {
+    pub fn new(
+        still: impl Fn(&App) -> bool + 'static,
+        run: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            still: Box::new(still),
+            run: Box::new(run),
+        }
+    }
+}
+
+/// One change's Undo, shared by its notification and its row in the
+/// activity log: used once, from either.
+#[derive(Clone)]
+pub struct UndoHandle(Rc<RefCell<Option<Undo>>>);
+
+impl UndoHandle {
+    pub fn new(undo: Undo) -> Self {
+        Self(Rc::new(RefCell::new(Some(undo))))
+    }
+
+    /// Whether Undo would still take the change back exactly: not used
+    /// yet, and nothing changed it since.
+    pub fn available(&self, cx: &App) -> bool {
+        self.0
+            .borrow()
+            .as_ref()
+            .is_some_and(|undo| (undo.still)(cx))
+    }
+
+    /// Takes the change back, if it is still [`Self::available`]; once.
+    pub fn run(&self, window: &mut Window, cx: &mut App) {
+        if !self.available(cx) {
+            return;
+        }
+        if let Some(undo) = self.0.borrow_mut().take() {
+            (undo.run)(window, cx);
+        }
+    }
+}
+
+/// Shows `text` in the app's window, with Undo when `undo` is given; the
+/// Undo, to share with the activity log.
+pub fn announce(text: String, undo: Option<Undo>, cx: &mut App) -> Option<UndoHandle> {
+    let undo = undo.map(UndoHandle::new);
+    show(text, undo.clone(), true, cx);
+    undo
 }
 
 /// [`announce`], kept until the reader closes it: a proposal's batch,
 /// whose Undo takes back many changes.
-pub fn announce_kept(text: String, undo: Option<Undo>, cx: &mut App) {
-    show(text, undo, false, cx);
+pub fn announce_kept(text: String, undo: Option<Undo>, cx: &mut App) -> Option<UndoHandle> {
+    let undo = undo.map(UndoHandle::new);
+    show(text, undo.clone(), false, cx);
+    undo
 }
 
-fn show(text: String, undo: Option<Undo>, autohide: bool, cx: &mut App) {
-    let undo = undo.map(|undo| Rc::new(RefCell::new(Some(undo))));
+fn show(text: String, undo: Option<UndoHandle>, autohide: bool, cx: &mut App) {
     #[cfg(test)]
     shown::NOTES.with_borrow_mut(|notes| notes.push((text.clone(), undo.clone())));
     let Some(window) = cx.windows().into_iter().next() else {
@@ -117,9 +184,7 @@ fn show(text: String, undo: Option<Undo>, autohide: bool, cx: &mut App) {
             Button::new("undo-assistant-change")
                 .label("Undo")
                 .on_click(move |_, window, cx| {
-                    if let Some(undo) = undo.borrow_mut().take() {
-                        undo(window, cx);
-                    }
+                    undo.run(window, cx);
                     let _ = note.update(cx, |note, cx| note.dismiss(window, cx));
                 })
         }),
@@ -158,11 +223,10 @@ pub fn announce_failure(title: String, message: String, cx: &mut App) {
 #[cfg(test)]
 pub mod shown {
     use std::cell::RefCell;
-    use std::rc::Rc;
 
-    use super::Undo;
+    use super::UndoHandle;
 
-    type Note = (String, Option<Rc<RefCell<Option<Undo>>>>);
+    type Note = (String, Option<UndoHandle>);
 
     thread_local! {
         pub static NOTES: RefCell<Vec<Note>> = const { RefCell::new(Vec::new()) };

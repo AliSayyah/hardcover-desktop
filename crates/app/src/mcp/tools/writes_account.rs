@@ -23,7 +23,7 @@ use hardcover_core::{
 };
 use serde_json::{Map, Value, json};
 
-use super::announce::{Undo, announce, assistant_name};
+use super::announce::{Undo, assistant_name};
 use super::confirm::{self, Question};
 use super::writes_library::started;
 use super::{
@@ -253,7 +253,6 @@ fn follow_write(
 ) -> Task<CallReply> {
     let (id, _) = started!(start(name, || series_only(&args), cx));
     let model = started!(follows_model(cx));
-    let who = assistant_name(&context.client);
     finishing(cx, async move |cx| {
         // Whether the series is followed must be known: otherwise a follow
         // the reader made long ago would read as this one, and its Undo
@@ -293,26 +292,29 @@ fn follow_write(
             },
         );
         task.await?;
-        let undo_model = model.clone();
-        let undo: Undo = Box::new(move |window, cx| {
-            if undo_model.read(cx).is_followed(id) != follow {
-                return;
-            }
-            let task = undo_model.update(cx, |m, cx| {
-                if follow {
-                    m.unfollow(id, cx)
-                } else {
-                    m.follow(id, cx)
+        let (undo_model, check) = (model.clone(), model.clone());
+        let undo = Undo::new(
+            move |cx| check.read(cx).is_followed(id) == follow,
+            move |window, cx| {
+                if undo_model.read(cx).is_followed(id) != follow {
+                    return;
                 }
-            });
-            notify_failure(task, "Couldn't undo the follow", window, cx);
-        });
+                let task = undo_model.update(cx, |m, cx| {
+                    if follow {
+                        m.unfollow(id, cx)
+                    } else {
+                        m.follow(id, cx)
+                    }
+                });
+                notify_failure(task, "Couldn't undo the follow", window, cx);
+            },
+        );
         let said = if follow {
             format!("followed {called}")
         } else {
             format!("unfollowed {called}")
         };
-        cx.update(|cx| announce(format!("{who} {said}"), Some(undo), cx));
+        cx.update(|cx| context.announce(&said, Some(undo), cx));
         Ok(follow_answer(
             id,
             series.as_deref(),
@@ -551,10 +553,11 @@ fn list_book_write(
         let undo = match &agreed {
             Some(removal) if removal.question.is_some() => None,
             _ => {
-                let lists = lists.clone();
+                let (lists, check) = (lists.clone(), lists.clone());
                 let row = agreed.as_ref().and_then(|r| r.rows.first().copied());
-                Some(
-                    Box::new(move |window: &mut gpui_kit::Window, cx: &mut App| {
+                Some(Undo::new(
+                    move |cx| check.read(cx).is_on(id, book) == Some(add),
+                    move |window, cx| {
                         if lists.read(cx).is_on(id, book) != Some(add) {
                             return;
                         }
@@ -563,8 +566,8 @@ fn list_book_write(
                             Some(row) => m.add(id, book, row.edition_id, row.position, cx),
                         });
                         notify_failure(task, "Couldn't change the list", window, cx);
-                    }) as Undo,
-                )
+                    },
+                ))
             }
         };
         let said = if add {
@@ -573,7 +576,7 @@ fn list_book_write(
             format!("took {title} off {name}")
         };
         Ok(cx.update(|cx| {
-            announce(format!("{who} {said}"), undo, cx);
+            context.announce(&said, undo, cx);
             list_answer(
                 &list_now(&lists, &list, cx),
                 Some((book, add)),
@@ -656,7 +659,6 @@ pub fn create_list(
 ) -> Task<CallReply> {
     let (args, _) = started!(start("create_list", || NewListArgs::parse(&args), cx));
     let lists = started!(lists_model(cx));
-    let who = assistant_name(&context.client);
     let draft = ListDraft {
         name: args.name,
         description: args.description,
@@ -675,7 +677,7 @@ pub fn create_list(
         .await?;
         // The write put it in the model: a fetch now could still miss it.
         let said = format!("created the list {name}");
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         let list = cx
             .update(|cx| lists.read(cx).list(id).cloned())
             .ok_or_else(|| created_unseen(&said, id))?;
@@ -695,7 +697,6 @@ pub fn update_list(
 ) -> Task<CallReply> {
     let (args, _) = started!(start("update_list", || ListEditArgs::parse(&args), cx));
     let lists = started!(lists_model(cx));
-    let who = assistant_name(&context.client);
     finishing(cx, async move |cx| {
         let list = list_of(&lists, args.list, &context, cx).await?;
         not_owned_list(&list)?;
@@ -730,7 +731,7 @@ pub fn update_list(
         task.await?;
         let said = format!("changed the list {name}");
         Ok(cx.update(|cx| {
-            announce(format!("{who} {said}"), None, cx);
+            context.announce(&said, None, cx);
             list_answer(
                 &list_now(&lists, &list, cx),
                 None,
@@ -786,7 +787,7 @@ pub fn delete_list(
         );
         task.await?;
         let said = format!("deleted the list {}", quoted(&list.name));
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(ToolOutput {
             structured: json!({ "list_id": id.get(), "deleted": true }),
             text: format!("Done: {said}."),
@@ -898,9 +899,10 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         // back as the Owned list's page puts a row back.
         let undo = match agreed.rows.as_slice() {
             [row] if !owned && agreed.question.is_none() => {
-                let (lists, row) = (lists.clone(), *row);
-                Some(
-                    Box::new(move |window: &mut gpui_kit::Window, cx: &mut App| {
+                let (lists, check, row) = (lists.clone(), lists.clone(), *row);
+                Some(Undo::new(
+                    move |cx| check.read(cx).is_on(row.list_id, book) == Some(false),
+                    move |window, cx| {
                         if lists.read(cx).is_on(row.list_id, book) != Some(false) {
                             return;
                         }
@@ -908,8 +910,8 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
                             m.add(row.list_id, book, row.edition_id, row.position, cx)
                         });
                         notify_failure(task, "Couldn't put the book back", window, cx);
-                    }) as Undo,
-                )
+                    },
+                ))
             }
             _ => None,
         };
@@ -918,7 +920,7 @@ pub fn set_owned(args: Map<String, Value>, context: CallContext, cx: &mut App) -
         } else {
             format!("took {} off your Owned list", quoted(&title))
         };
-        cx.update(|cx| announce(format!("{who} {said}"), undo, cx));
+        cx.update(|cx| context.announce(&said, undo, cx));
         Ok(answer(true, format!("Done: {said}.")))
     })
 }
@@ -1109,7 +1111,6 @@ pub fn create_goal(
 ) -> Task<CallReply> {
     let (args, _) = started!(start("create_goal", || NewGoalArgs::parse(&args), cx));
     let goals = started!(goals_model(cx));
-    let who = assistant_name(&context.client);
     let (start, end) = match goal_dates(args.start, args.end, today()) {
         Ok(dates) => dates,
         Err(message) => return ready(Err(invalid(message))),
@@ -1133,7 +1134,7 @@ pub fn create_goal(
         .await?;
         // The write put it in the model: a fetch now could still miss it.
         let said = format!("created a reading goal: {description}");
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         let goal = cx
             .update(|cx| goals.read(cx).goal(id).cloned())
             .ok_or_else(|| created_unseen(&said, id))?;
@@ -1152,7 +1153,6 @@ pub fn update_goal(
 ) -> Task<CallReply> {
     let (args, _) = started!(start("update_goal", || GoalTargetArgs::parse(&args), cx));
     let goals = started!(goals_model(cx));
-    let who = assistant_name(&context.client);
     let target = args.target;
     finishing(cx, async move |cx| {
         let goal = goal_of(&goals, args.goal, &context, cx).await?;
@@ -1191,7 +1191,7 @@ pub fn update_goal(
                 goal
             });
         let said = format!("changed the {period} reading goal's target to {target}");
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(goal_answer(&goal, true, format!("Done: {said}.")))
     })
 }
@@ -1241,7 +1241,7 @@ pub fn delete_goal(
             "deleted the {} reading goal",
             goal_period(goal.start, goal.end)
         );
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         Ok(ToolOutput {
             structured: json!({ "goal_id": id.get(), "deleted": true }),
             text: format!("Done: {said}."),
@@ -1367,7 +1367,7 @@ pub fn never_recommend(
         );
         task.await?;
         let said = format!("told Hardcover never to recommend {}", quoted(&title));
-        cx.update(|cx| announce(format!("{who} {said}"), None, cx));
+        cx.update(|cx| context.announce(&said, None, cx));
         let mut output = answer(true);
         output.text = format!("Done: {said}.");
         Ok(output)

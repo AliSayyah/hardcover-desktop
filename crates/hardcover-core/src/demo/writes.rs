@@ -10,9 +10,12 @@
 //! stays; adding a book already on a list returns its row; an empty list
 //! description clears it; `delete_goal` answers with `id: null`.
 //!
-//! Assumed where it is unverified: adding a book that is already in the
-//! library is refused; moving to Read with no open read adds a read finished
-//! today; a new read without an edition takes the entry's; a goal counts
+//! Adding a book already in the library answers with its entry, its status
+//! overwritten, as Hardcover does (verified live: no error, no second row).
+//!
+//! Assumed where it is unverified: that overwrite starts or finishes a read
+//! as a status change does; moving to Read with no open read adds a read
+//! finished today; a new read without an edition takes the entry's; a goal counts
 //! the reads finished within its dates, both included; a book put on a
 //! ranked list at a `position` takes it, and no other row moves; a book
 //! left out of a vibe ("Never recommend…") goes from its books at once,
@@ -159,13 +162,20 @@ fn insert_user_book(state: &mut State, object: &Value) -> Result<Value, String> 
     if CATALOGUE.book(book).is_none() && CATALOGUE.upcoming(book).is_none() {
         return Ok(json!({ "insert_user_book": refused("Book not found.") }));
     }
+    let now = state.clock.now();
+    // As Hardcover: the entry it has, its status overwritten, nothing else.
     if state.library.iter().any(|e| e.book == book) {
-        return Ok(json!({
-            "insert_user_book": refused("This book is already in your library."),
-        }));
+        let read_id = state.new_id();
+        let entry = state
+            .library
+            .iter_mut()
+            .find(|e| e.book == book)
+            .expect("found above");
+        set_status(entry, status, day.unwrap_or(now.date_naive()), read_id);
+        entry.updated_at = now.to_utc();
+        return Ok(json!({ "insert_user_book": user_book_payload(entry) }));
     }
     let id = state.new_id();
-    let now = state.clock.now();
     let mut entry = Entry {
         id,
         book,
