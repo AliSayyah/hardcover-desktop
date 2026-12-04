@@ -462,6 +462,32 @@ fn a_status_change_dates_its_read_with_the_day_sent() {
     assert_eq!(added.reads[0].finished_at, Some(day("2026-11-20")));
 }
 
+/// An import's dated add and move: one read, on the day given.
+#[test]
+fn a_status_change_dated_by_the_caller_makes_one_read_that_day() {
+    let client = client();
+    let added = client
+        .add_to_library_on(
+            BookId::new(427_314),
+            ReadingStatus::Read,
+            Some(day("2024-03-03")),
+        )
+        .unwrap();
+    assert_eq!(added.reads.len(), 1);
+    assert_eq!(added.reads[0].finished_at, Some(day("2024-03-03")));
+    let started = client
+        .set_status_on(
+            UserBookId::new(511),
+            ReadingStatus::CurrentlyReading,
+            Some(day("2025-01-05")),
+        )
+        .unwrap();
+    assert_eq!(
+        started.open_read().unwrap().started_at,
+        Some(day("2025-01-05"))
+    );
+}
+
 #[test]
 fn a_rating_alone_means_read_and_a_kept_status_stays() {
     let client = client();

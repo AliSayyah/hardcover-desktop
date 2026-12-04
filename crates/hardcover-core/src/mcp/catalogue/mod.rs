@@ -19,6 +19,7 @@ mod library;
 mod lists;
 mod matching;
 mod pages;
+mod proposals;
 mod reading;
 mod writes_account;
 mod writes_library;
@@ -50,6 +51,10 @@ pub use library::{
 pub use lists::{LIST_BOOKS_PAGE, ListBooksQuery};
 pub use matching::{MATCH_BOOKS_MAX, MatchQuery};
 pub use pages::{BookPageQuery, EDITIONS_PAGE, REVIEWS_PAGE, author_id, series_id};
+pub use proposals::{
+    CHANGE_NAMES, ChangeKind, MAX_CHANGES, MAX_WAIT_SECONDS, OUTCOME_NAMES, ProposalArgs,
+    ProposalStatusArgs, ProposedChange, STATE_NAMES, STATUS_PAGE, Subject,
+};
 pub use reading::{
     StatsPeriod, TrackerFilter, TrackerQuery, TrackerSort, WANT_TO_READ_MAX, WANT_TO_READ_SHOWN,
     want_to_read_limit,
@@ -191,6 +196,7 @@ pub fn tools() -> &'static [Tool] {
         tools.extend(writes_account::tools());
         tools.extend(journal::tools());
         tools.extend(matching::tools());
+        tools.extend(proposals::tools());
         tools
     })
 }
