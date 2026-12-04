@@ -8,7 +8,7 @@
 //! Way of Kings, each with its book and edition as read live (2026-12-04);
 //! the rest are made up but shaped as Hardcover stores them (Goodreads
 //! digits, an Open Library `/books/OL…M` path; StoryGraph's form is
-//! unverified). One row has no edition, as the schema allows. No book is a
+//! unverified). Three rows have no edition, as the schema allows. No book is a
 //! merged duplicate: `canonical_id` is null.
 //!
 //! The editions of Dune and The Way of Kings named here are Hardcover's, not
