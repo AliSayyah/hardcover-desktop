@@ -112,19 +112,14 @@ fn kind_label(kind: &ChangeKind) -> Option<&'static str> {
 fn row_words(item: &Item, plan: &Plan, state: State) -> (String, String, Tone) {
     let reason = item.change.reason.clone();
     let (words, mut caption, tone) = match plan {
-        Plan::Change {
-            before,
-            after,
-            note,
-            ..
-        } => {
+        Plan::Change { before, after, .. } => {
             let words = match before {
                 Some(before) => format!("{before} → {after}"),
                 None => after.clone(),
             };
             (
                 words,
-                note.clone().into_iter().collect::<Vec<_>>(),
+                plan.caption().map(str::to_owned).into_iter().collect(),
                 Tone::Plain,
             )
         }

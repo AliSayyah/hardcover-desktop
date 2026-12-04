@@ -1,14 +1,15 @@
 //! What each change of a proposal would do to the reader's account as it is
 //! now: the before and after the review page shows ("Want to read → Read,
-//! finished Mar 3, 2024", "★ — → ★ 4"), that it is already so, or why it
-//! can't be made. Pure: the caller gathers the facts from the models.
+//! finished Mar 3, 2024", "Not rated → ★ 4"), that it is already so, or why
+//! it can't be made. Pure: the caller gathers the facts from the models.
 //!
 //! A book's changes are planned in order, each against the book as the
 //! approved changes before it would leave it ([`Projected`]), so a rating
 //! after the add that puts the book in the library isn't "not in your
 //! library". The words a change's question would have said (it starts or
-//! finishes a read, it shows in the reader's activity) go in its `note`:
-//! the page asks nothing, so the row says it.
+//! finishes a read, it shows in the reader's activity) go in its `note`,
+//! which is what the reader agrees to; the page asks nothing, so the row
+//! says it, less what its before and after already say (`said`).
 
 use hardcover_core::mcp::catalogue::{ChangeKind, Field, ProposedChange};
 use hardcover_core::{Date, LibraryEntry, ListId, ProgressUpdate, Rating, ReadingStatus};
@@ -26,6 +27,10 @@ pub enum Plan {
         before: Option<String>,
         after: String,
         note: Option<String>,
+        /// What the row's caption says of the note (perhaps nothing), when
+        /// the before and after already say part of it ("finished Mar 3,
+        /// 2024"); `None`: the note.
+        said: Option<Option<String>>,
         /// Worked out from what an earlier change of the proposal would
         /// leave, not from the library: decided again as it is sent.
         provisional: bool,
@@ -44,41 +49,42 @@ impl Plan {
             before,
             after,
             note: None,
+            said: None,
             provisional: false,
         }
     }
 
-    fn noted(self, note: Option<String>) -> Self {
-        match self {
-            Self::Change {
-                before,
-                after,
-                provisional,
-                ..
-            } => Self::Change {
-                before,
-                after,
-                note,
-                provisional,
-            },
-            other => other,
+    fn noted(mut self, noted: Option<String>) -> Self {
+        if let Self::Change { note, .. } = &mut self {
+            *note = noted;
         }
+        self
     }
 
-    fn provisional(self, provisional: bool) -> Self {
+    /// The caption for the note, when not the note itself.
+    fn said(mut self, caption: Option<String>) -> Self {
+        if let Self::Change { said, .. } = &mut self {
+            *said = Some(caption);
+        }
+        self
+    }
+
+    fn provisional(mut self, is: bool) -> Self {
+        if let Self::Change { provisional, .. } = &mut self {
+            *provisional = is;
+        }
+        self
+    }
+
+    /// What the row's caption says of the change, beyond its before and
+    /// after.
+    pub fn caption(&self) -> Option<&str> {
         match self {
             Self::Change {
-                before,
-                after,
-                note,
-                ..
-            } => Self::Change {
-                before,
-                after,
-                note,
-                provisional,
-            },
-            other => other,
+                said: Some(said), ..
+            } => said.as_deref(),
+            Self::Change { note, .. } => note.as_deref(),
+            _ => None,
         }
     }
 
@@ -212,11 +218,11 @@ fn status_words(status: ReadingStatus, date: Option<Date>, today: Date) -> Strin
     }
 }
 
-/// "★ 4", "★ —".
+/// "★ 4", "Not rated".
 pub fn rating_words(rating: Option<Rating>) -> String {
     match rating {
         Some(r) => format!("★ {}", rating_text(r)),
-        None => "★ —".to_owned(),
+        None => "Not rated".to_owned(),
     }
 }
 
@@ -233,6 +239,27 @@ fn status_note(
             Some(day) if day != today => description.replace("today", &date_text(day)),
             _ => description,
         }),
+    }
+}
+
+/// What moving `entry` to `to` does that "Paused → Currently reading,
+/// started today" doesn't say: the read it starts is a new one, and what
+/// becomes of the one it had; the read moving to Read finishes. `None` when
+/// the before and after say it all (Read with no read open: one finished
+/// that day). Its question's words are the note.
+fn status_caption(entry: &LibraryEntry, to: ReadingStatus) -> Option<String> {
+    match (to, status_change(entry, to)?) {
+        (_, StatusChange::Now) => None,
+        (ReadingStatus::CurrentlyReading, StatusChange::Confirm { description, .. }) => {
+            let kept = description
+                .strip_prefix("This starts a new read, from today.")
+                .unwrap_or_default();
+            Some(format!("It starts a new read.{kept}"))
+        }
+        (ReadingStatus::Read, _) => entry
+            .open_read()
+            .map(|_| "It finishes the read you have open.".to_owned()),
+        _ => None,
     }
 }
 
@@ -257,36 +284,25 @@ pub fn plan(
     let real = entry.filter(|_| !projected.changed);
     let provisional = projected.changed;
     let plan = match &change.kind {
+        // An add leaves a book already in the library as it is: moving it
+        // is set_status's, which the reader sees as a move.
         ChangeKind::AddToLibrary {
             status,
             edition,
             date,
         } => {
-            let other_edition = edition
-                .filter(|e| entry.and_then(|en| en.edition.as_ref()).map(|ed| ed.id) != Some(*e));
-            let mut plan =
-                status_plan(*status, *date, change.book(), entry, real, projected, today);
-            if let (Some(edition), Plan::Already(_) | Plan::Change { .. }) = (other_edition, &plan)
-            {
-                plan = match plan {
-                    Plan::Already(_) => {
-                        Plan::change(Some("Another edition".into()), format!("Edition {edition}"))
-                    }
-                    Plan::Change {
-                        before,
-                        after,
-                        note,
-                        provisional,
-                    } => Plan::Change {
-                        before,
-                        after: format!("{after} · edition {edition}"),
-                        note,
-                        provisional,
-                    },
-                    other => other,
-                };
+            if projected.in_library {
+                return Plan::Already(format!(
+                    "Already in your library: {}",
+                    status_label(projected.status.unwrap_or(*status))
+                ));
             }
-            plan
+            let after = status_words(*status, *date, today);
+            let after = match edition {
+                Some(edition) => format!("{after} · edition {edition}"),
+                None => after,
+            };
+            Plan::change(Some("Not in your library".into()), after)
         }
         ChangeKind::SetStatus { status, date } => {
             status_plan(*status, *date, change.book(), entry, real, projected, today)
@@ -420,8 +436,11 @@ fn status_plan(
         )),
         (None, None, None) => None,
     };
-    let note = basis.and_then(|e| status_note(&e, to, date, today));
-    Plan::change(Some(status_label(from).to_owned()), after).noted(note)
+    let note = basis.as_ref().and_then(|e| status_note(e, to, date, today));
+    let said = basis.as_ref().and_then(|e| status_caption(e, to));
+    Plan::change(Some(status_label(from).to_owned()), after)
+        .noted(note)
+        .said(said)
 }
 
 fn read_dates_plan(
@@ -670,7 +689,10 @@ mod tests {
         else {
             panic!("{:?}", plans[1]);
         };
-        assert_eq!((before.as_deref(), after.as_str()), (Some("★ —"), "★ 4"));
+        assert_eq!(
+            (before.as_deref(), after.as_str()),
+            (Some("Not rated"), "★ 4")
+        );
         assert!(provisional, "after the add, decided again as it is sent");
         assert_eq!(
             plans[2],
@@ -702,7 +724,80 @@ mod tests {
         assert_eq!(plans[1], Plan::Already("Already rated 4".into()));
         assert!(matches!(plans[2], Plan::Cannot(_)), "not in the library");
         assert_eq!(plans[3], Plan::Unknown, "the follows aren't known");
-        assert_eq!(plans[4], Plan::Already("Already Read".into()));
+        assert_eq!(
+            plans[4],
+            Plan::Already("Already in your library: Read".into())
+        );
+    }
+
+    #[test]
+    fn an_add_leaves_a_book_already_in_the_library_as_it_is() {
+        let ignored = entry(1, ReadingStatus::Ignored);
+        let mut read = entry(2, ReadingStatus::Read);
+        read.reads.push(hardcover_core::ReadSession::new(
+            hardcover_core::ReadId::new(9),
+        ));
+        let plans = plans(
+            json!([
+                { "change": "add_to_library", "book_id": 1 },
+                { "change": "add_to_library", "book_id": 2, "status": "want_to_read", "edition_id": 5 },
+                { "change": "set_status", "book_id": 1, "status": "want_to_read" },
+            ]),
+            &[ignored, read],
+        );
+        assert_eq!(
+            plans[0],
+            Plan::Already("Already in your library: Ignored".into()),
+            "an Ignored book stays Ignored"
+        );
+        assert_eq!(
+            plans[1],
+            Plan::Already("Already in your library: Read".into()),
+            "a Read book isn't put back on Want to read"
+        );
+        assert!(
+            matches!(&plans[2], Plan::Change { before: Some(b), .. } if b == "Ignored"),
+            "set_status moves it: {:?}",
+            plans[2]
+        );
+    }
+
+    #[test]
+    fn a_status_row_says_only_what_its_before_and_after_dont() {
+        let mut paused = entry(1, ReadingStatus::Paused);
+        let mut open = hardcover_core::ReadSession::new(hardcover_core::ReadId::new(9));
+        open.progress_pages = Some(200);
+        paused.reads.push(open);
+        let plans = plans(
+            json!([
+                { "change": "set_status", "book_id": 1, "status": "currently_reading" },
+                { "change": "set_status", "book_id": 2, "status": "read", "date": "2025-10-12" },
+                { "change": "set_status", "book_id": 3, "status": "read" },
+            ]),
+            &[paused, entry(2, ReadingStatus::WantToRead), {
+                let mut reading = entry(3, ReadingStatus::CurrentlyReading);
+                reading.reads.push(hardcover_core::ReadSession::new(
+                    hardcover_core::ReadId::new(4),
+                ));
+                reading
+            }],
+        );
+        let caption = plans[0].caption().unwrap();
+        assert!(caption.starts_with("It starts a new read."), "{caption}");
+        assert!(caption.contains("paused read stays"), "{caption}");
+        assert_eq!(
+            plans[1].caption(),
+            None,
+            "“Want to read → Read, finished Oct 12, 2025” says it all"
+        );
+        assert!(
+            matches!(&plans[1], Plan::Change { note: Some(_), .. }),
+            "its question's words are still what the reader agrees to"
+        );
+        assert_eq!(
+            plans[2].caption(),
+            Some("It finishes the read you have open.")
+        );
     }
 
     #[test]
@@ -739,7 +834,7 @@ mod tests {
         assert!(!agreed.still_agreed(&Plan::change(None, "Read".into())));
         assert!(!agreed.still_agreed(&Plan::Already("Read".into())));
         let provisional = Plan::change(None, "★ 4".into()).provisional(true);
-        assert!(provisional.still_agreed(&Plan::change(Some("★ —".into()), "★ 4".into())));
+        assert!(provisional.still_agreed(&Plan::change(Some("Not rated".into()), "★ 4".into())));
         assert!(Plan::Unknown.still_agreed(&Plan::change(None, "Add".into())));
         assert!(
             !provisional

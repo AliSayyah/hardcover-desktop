@@ -1470,10 +1470,11 @@ question of its own, so each row says what its question would have said.
   the title as a text button that opens the book, the authors muted) or
   series (a cloth cover, its name, "Series"), 16 above, then each change in
   the order given, as list rows: a checkbox, the change in `body` ("Status:"
-  muted, then "Want to read → Read, finished Mar 3, 2024", "★ — → ★ 4", "Add
-  to “Book club picks”"), and one caption line: what its question would
-  have said ("It moves to your Read shelf, finished Mar 3, 2024.") and the
-  assistant's reason, joined by " · ". A change already so is muted with
+  muted, then "Want to read → Read, finished Mar 3, 2024", "Not rated →
+  ★ 4", "Add to “Book club picks”"), and one caption line: what its
+  question would have said that the change doesn't ("It starts a new read.
+  Your paused read stays at page 200.", "It finishes the read you have
+  open.") and the assistant's reason, joined by " · ". A change already so is muted with
   "Nothing to change" and can't be checked; one that can't be made reads
   "Can't be applied" with why in `danger`, unchecked and not checkable.
   Once applied, a row keeps the change as it was agreed (a failed one shows
