@@ -135,11 +135,10 @@ pub fn daily<Tz: TimeZone>(entries: &[JournalEntry], zone: &Tz) -> Vec<(Date, Da
             continue;
         };
         let day = days.entry(day_in(entry.at, zone)).or_default();
-        if progress.is_time() {
-            day.seconds += progress.seconds_listened().unwrap_or(0);
-        } else {
-            day.pages += progress.pages_read().unwrap_or(0);
-        }
+        // Both, whatever the row's unit: an audiobook row may carry pages
+        // of 0 rather than none, and a page row a seconds change of 0.
+        day.pages += progress.pages_read().unwrap_or(0);
+        day.seconds += progress.seconds_listened().unwrap_or(0);
     }
     days.into_iter()
         .rev()

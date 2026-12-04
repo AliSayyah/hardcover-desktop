@@ -292,6 +292,23 @@ fn book_names_its_characters_but_no_spoiler(cx: &mut TestAppContext) {
     assert!(dune.structured.get("spoiler_characters").is_none());
 }
 
+/// At most 20 characters are named, spoilers left out before counting.
+#[test]
+fn book_names_at_most_twenty_characters() {
+    use hardcover_core::{BookCharacter, BookDetails, BookId, BookSummary};
+    let mut details = BookDetails::new(BookSummary::new(BookId::new(9), "Crowded"));
+    details.characters = (1..=30)
+        .map(|n| BookCharacter::new(format!("Person {n}"), false, n % 10 == 0))
+        .collect();
+    let output = super::catalog::book_output(&details, None);
+    let named = output.structured["characters"].as_array().unwrap();
+    assert_eq!(named.len(), 20);
+    assert_eq!(named[19]["name"], "Person 22");
+    assert_eq!(output.structured["spoiler_characters"], 3);
+    assert!(!output.structured.to_string().contains("Person 10\""));
+    assert!(!output.text.contains("Person 10,") && !output.text.contains("Person 30"));
+}
+
 #[gpui_kit::test]
 fn open_in_app_opens_books_and_lists(cx: &mut TestAppContext) {
     let _model = signed_in(cx);
