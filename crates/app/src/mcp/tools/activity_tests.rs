@@ -530,6 +530,37 @@ fn settings_scrolls_to_keyboard_focus(cx: &mut TestAppContext) {
     assert!(shown, "Tab to Sign out scrolls it into view");
 }
 
+/// Settings in a tall window: all of it shows, the dialog ending under the
+/// account section, with nothing to scroll.
+#[gpui_kit::test]
+fn settings_that_fit_show_whole(cx: &mut TestAppContext) {
+    let (ws, cx) = workspace(cx);
+    cx.update(|_, cx| crate::update::init(None, cx));
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(1600.)));
+    let library = ws.library.clone();
+    cx.update(|window, cx| {
+        let view = cx.new(|cx| SettingsView::new(library, window, cx));
+        crate::settings_view::open_settings_dialog(view, window, cx);
+    });
+    redraw(cx);
+    let account = cx.debug_bounds("settings-account").expect("drawn");
+    assert!(account.bottom() < gpui_kit::px(1000.), "{account:?}");
+    // The scroller is as tall as its content: the dialog shrinks to it.
+    let scroller = cx.debug_bounds("settings-body").expect("drawn");
+    let content = cx.debug_bounds("settings-content").expect("drawn");
+    assert_eq!(scroller.size.height, content.size.height);
+    assert!(content.bottom() - account.bottom() < gpui_kit::px(1.));
+    for _ in 0..12 {
+        press(cx, "tab");
+        redraw(cx);
+    }
+    assert_eq!(
+        cx.debug_bounds("settings-account"),
+        Some(account),
+        "nothing scrolled"
+    );
+}
+
 #[gpui_kit::test]
 fn only_the_newest_rows_are_kept(cx: &mut TestAppContext) {
     let cache = Arc::new(LibraryCache::open_in_memory().unwrap());

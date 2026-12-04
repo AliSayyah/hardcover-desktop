@@ -671,6 +671,13 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                 ensure(e.status == ReadingStatus::WantToRead, "on Want to read")?;
                 ensure(e.privacy == Some(Privacy::Private), "private")?;
                 ensure(e.user_id == me.id, "the account's")?;
+                // The app's add Undo counts an entry added more than a day
+                // from today as one Hardcover already had (`fresh_add`).
+                ensure(
+                    e.date_added
+                        .is_none_or(|d| (d - today).num_days().abs() <= 1),
+                    "added today (date_added)",
+                )?;
                 Ok(e)
             })
     }) else {
@@ -977,7 +984,15 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
             let id = e.user_book_id;
             let checked = settle(|| {
                 let e = c.library_entry(id)?.ok_or("the entry")?;
+                // `fresh_add` takes an entry added today, or on the day
+                // the add sent, as the add's own.
+                let added = e
+                    .date_added
+                    .is_none_or(|d| d == day || (d - today).num_days().abs() <= 1);
                 Ok(match e.reads.as_slice() {
+                    _ if !added => {
+                        Err(format!("date_added today or {day}, not {:?}", e.date_added))
+                    }
                     [r] if r.finished_at == Some(day) && e.status == ReadingStatus::Read => Ok(()),
                     reads => Err(format!("Read, one read finished {day}: {reads:?}")),
                 })

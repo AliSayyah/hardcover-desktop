@@ -70,6 +70,11 @@
 //!   reach, so it stays paper.
 //! - **A dialog's shadow** is set after its style is applied, so it keeps
 //!   the kit's.
+//! - **A dialog's body scroller** (what `.child` adds) doesn't keep keyboard
+//!   focus in view, and leaves its children no height of their own to
+//!   scroll in. A tall dialog (Settings) passes its body as the dialog's
+//!   `content` and scrolls it itself (`ui::reveal`), putting back the kit's
+//!   16 px side padding (`size::DIALOG_KIT_INSET`).
 //! - **Only the newest dialog can be closed**: the kit's `close_dialog`
 //!   takes no dialog, so one under another (an assistant's question under
 //!   the reader's own dialog) can't be closed from outside. It closes when

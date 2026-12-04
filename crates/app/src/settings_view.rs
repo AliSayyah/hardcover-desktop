@@ -689,11 +689,13 @@ impl Render for SettingsView {
         // shell's family, so the roles set it.
         v_flex()
             .id("settings-body")
+            .debug_selector(|| "settings-body".into())
             .flex_1()
             .min_h_0()
             .scroll_y_revealing_focus()
             .child(
                 v_flex()
+                    .debug_selector(|| "settings-content".into())
                     .px(size::DIALOG_KIT_INSET)
                     .pt_2()
                     .gap_6()

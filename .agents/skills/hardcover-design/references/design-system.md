@@ -1726,6 +1726,9 @@ commit that fixes it.
   `HARDCOVER_THEME` as text rather than disabled controls; a form's radios are disabled only while it saves.
 - The `DatePicker`'s field stays paper.
 - A dialog keeps the kit's shadow.
+- A dialog's own body scroller doesn't keep keyboard focus in view. A
+  dialog that can outgrow the window (Settings) scrolls its body itself,
+  with the kit's 16 px side padding put back inside it.
 - Only the newest dialog can be closed: the kit's `close_dialog` takes no
   dialog. An assistant's question whose call ended while the reader's own
   dialog is over it stays open, saying the request has ended, until the
