@@ -656,7 +656,8 @@ fn plain_words(text: &str) -> Vec<String> {
 ///   `Exact`; a high search match elsewhere is taken as `Medium`, with the
 ///   id's book as an alternative; otherwise the id's book is `Medium`.
 /// - Hits leading to several books: the one the title and author fit best
-///   (`High` at most, else `Medium`), the others as alternatives.
+///   (`High` at most, `Low` at least; `Medium` without a title), the others
+///   as alternatives.
 /// - No hits: the search's best ([`judge`]).
 ///
 /// Searches go in the items' order. Once one stops (the budget, or a
@@ -701,11 +702,8 @@ pub(crate) fn decide(
             results.push(found(BookMatch {
                 book: chosen.book.clone(),
                 edition: chosen.edition,
-                confidence: if fit >= Confidence::High {
-                    Confidence::High
-                } else {
-                    Confidence::Medium
-                },
+                // A title that fits none of them can't vouch for one.
+                confidence: fit.clamp(Confidence::Low, Confidence::High),
                 matched_by: chosen.by,
                 alternatives: ranked[1..]
                     .iter()

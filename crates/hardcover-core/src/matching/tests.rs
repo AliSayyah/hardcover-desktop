@@ -414,18 +414,17 @@ fn an_id_whose_book_has_another_title_is_checked_by_a_search() {
 fn ids_that_disagree_are_settled_by_the_title() {
     let dune = book(11, "Dune", "Frank Herbert", 1000);
     let other = book(12, "Dune Messiah", "Frank Herbert", 500);
+    let hits = vec![
+        id_hit(MatchedBy::Isbn, other, Some(1)),
+        id_hit(MatchedBy::Goodreads, dune, Some(2)),
+    ];
     let out = decide(
-        &[item("Dune", "Frank Herbert"), MatchItem::default()],
-        vec![
-            vec![
-                id_hit(MatchedBy::Isbn, other.clone(), Some(1)),
-                id_hit(MatchedBy::Goodreads, dune.clone(), Some(2)),
-            ],
-            vec![
-                id_hit(MatchedBy::Isbn, other, Some(1)),
-                id_hit(MatchedBy::Goodreads, dune, Some(2)),
-            ],
+        &[
+            item("Dune", "Frank Herbert"),
+            MatchItem::default(),
+            item("Circe", "Madeline Miller"),
         ],
+        vec![hits.clone(), hits.clone(), hits],
         |_| panic!("no search"),
     );
     let m = found(&out.items[0]);
@@ -444,6 +443,12 @@ fn ids_that_disagree_are_settled_by_the_title() {
     assert_eq!(
         (m.book.id, m.confidence),
         (BookId::new(12), Confidence::Medium)
+    );
+    // A title that fits neither: low, to show the reader.
+    let m = found(&out.items[2]);
+    assert_eq!(
+        (m.book.id, m.confidence, m.alternatives.len()),
+        (BookId::new(12), Confidence::Low, 1)
     );
 }
 
