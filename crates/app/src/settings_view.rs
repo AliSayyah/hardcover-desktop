@@ -4,10 +4,12 @@
 //! Every change applies at once and is saved; there is nothing to confirm, so
 //! the dialog only has its close button.
 
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
@@ -16,10 +18,12 @@ use gpui_kit::{
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _,
 };
-use hardcover_core::prefs::ThemePreference;
+use hardcover_core::prefs::{AssistantMode, ThemePreference};
 
 use crate::design::TypeRoles as _;
+use crate::design::size;
 use crate::library::model::LibraryModel;
+use crate::mcp::activity::ActivityModel;
 use crate::mcp::{LaunchCommand, Listening, McpHost};
 use crate::preferences::{AppPreferences, PreferencesModel, theme_family_override, theme_override};
 use crate::ui::Avatar;
@@ -68,8 +72,62 @@ const PRIVACY: &str = "Assistants can read and change your library, notes and re
 const WITHOUT_ASKING: &str = "Make changes without asking";
 
 /// What skipping the questions means.
-const WITHOUT_ASKING_HELP: &str = "Assistants don't ask here first, even to remove or delete \
-    something or make a change you can't undo. Each change still shows in a notification.";
+const WITHOUT_ASKING_HELP: &str = "For assistants not set below: they don't ask here first, even \
+    to remove or delete something or make a change you can't undo. Each change still shows in a \
+    notification.";
+
+/// What the list of assistants is.
+const ASSISTANTS_HELP: &str = "What each assistant that has used your library may do.";
+
+/// Said in the list's place before any assistant has used the library.
+const NO_ASSISTANTS: &str = "Assistants show here once they've used your library.";
+
+/// An assistant's mode, as its select names it.
+pub fn assistant_mode_name(mode: AssistantMode) -> &'static str {
+    match mode {
+        AssistantMode::ReadOnly => "Read only",
+        AssistantMode::AskFirst => "Ask first",
+        AssistantMode::WithoutAsking => "Without asking",
+    }
+}
+
+/// What a mode lets the assistant do, under its name.
+fn assistant_mode_description(mode: AssistantMode) -> &'static str {
+    match mode {
+        AssistantMode::ReadOnly => "Reads and shows things here. Changes nothing.",
+        AssistantMode::AskFirst => {
+            "Asks here before removing, deleting, or starting or \
+            finishing a read."
+        }
+        AssistantMode::WithoutAsking => "Changes anything without asking.",
+    }
+}
+
+/// An assistant without a mode of its own.
+const FOLLOWS_DEFAULT: &str = "As “Make changes without asking” says.";
+
+#[derive(Clone)]
+struct ModeOption(AssistantMode);
+
+impl SelectItem for ModeOption {
+    type Value = AssistantMode;
+
+    fn title(&self) -> SharedString {
+        assistant_mode_name(self.0).into()
+    }
+
+    fn value(&self) -> &AssistantMode {
+        &self.0
+    }
+}
+
+/// One assistant in the list, with its mode's select.
+struct AssistantRow {
+    key: String,
+    name: String,
+    select: Entity<SelectState<Vec<ModeOption>>>,
+    _subscription: Subscription,
+}
 
 /// [`PRIVACY`] once assistants no longer ask first.
 const PRIVACY_WITHOUT_ASKING: &str = "Assistants can read and change your library, notes and \
@@ -84,6 +142,9 @@ fn copy(text: &str, said: &'static str, window: &mut Window, cx: &mut gpui_kit::
 /// Asks the workspace to sign out (after its own confirmation).
 pub struct SignOutRequested;
 
+/// Asks the workspace to show the assistants' activity, closing Settings.
+pub struct ActivityRequested;
+
 pub struct SettingsView {
     preferences: Entity<PreferencesModel>,
     updates: Entity<UpdateModel>,
@@ -92,10 +153,15 @@ pub struct SettingsView {
     assistants: Option<Entity<McpHost>>,
     /// The command assistants start, shown read-only so it can be selected.
     command: Entity<InputState>,
+    /// What assistants did, and so which ones have used the library.
+    activity: Option<Entity<ActivityModel>>,
+    /// The assistants seen, each with its mode's select.
+    assistant_rows: Vec<AssistantRow>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<SignOutRequested> for SettingsView {}
+impl EventEmitter<ActivityRequested> for SettingsView {}
 
 impl SettingsView {
     pub fn new(library: Entity<LibraryModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -103,8 +169,12 @@ impl SettingsView {
         let updates = Updates::global(cx).clone();
         let assistants = McpHost::global(cx);
         let command = cx.new(|cx| InputState::new(window, cx));
+        let activity = ActivityModel::global(cx);
         let mut subscriptions = vec![
-            cx.observe(&preferences, |_, _, cx| cx.notify()),
+            cx.observe_in(&preferences, window, |this, _, window, cx| {
+                this.sync_assistants(window, cx);
+                cx.notify();
+            }),
             cx.observe(&updates, |_, _, cx| cx.notify()),
             cx.observe(&library, |_, _, cx| cx.notify()),
         ];
@@ -114,15 +184,23 @@ impl SettingsView {
                 cx.notify();
             }));
         }
+        if let Some(activity) = &activity {
+            subscriptions.push(cx.observe_in(activity, window, |this, _, window, cx| {
+                this.sync_assistants(window, cx);
+            }));
+        }
         let mut view = Self {
             preferences,
             updates,
             library,
             assistants,
             command,
+            activity,
+            assistant_rows: Vec::new(),
             _subscriptions: subscriptions,
         };
         view.show_command(window, cx);
+        view.sync_assistants(window, cx);
         view
     }
 
@@ -131,6 +209,99 @@ impl SettingsView {
         self.assistants
             .as_ref()
             .and_then(|host| host.read(cx).command().cloned())
+    }
+
+    /// The assistants to list, as `(key, name)`: those in the activity log,
+    /// the most recently seen first, then those given a mode whose calls
+    /// the log no longer has (it goes with signing out; the modes don't).
+    fn assistants_seen(&self, cx: &gpui_kit::App) -> Vec<(String, String)> {
+        let mut seen = self
+            .activity
+            .as_ref()
+            .map(|a| a.read(cx).assistants())
+            .unwrap_or_default();
+        for (key, setting) in self.preferences.read(cx).assistant_settings() {
+            if !seen.iter().any(|(k, _)| k == key) {
+                seen.push((key.clone(), setting.name.clone()));
+            }
+        }
+        seen
+    }
+
+    /// Makes a select for each assistant newly seen, and shows each its
+    /// mode as it is now: its own, else the default the switch sets.
+    fn sync_assistants(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seen = self.assistants_seen(cx);
+        let keys: Vec<&String> = seen.iter().map(|(k, _)| k).collect();
+        let shown: Vec<&String> = self.assistant_rows.iter().map(|r| &r.key).collect();
+        if keys != shown {
+            let mut rows: Vec<AssistantRow> = Vec::new();
+            for (key, name) in seen {
+                match self.assistant_rows.iter().position(|r| r.key == key) {
+                    Some(ix) => rows.push(self.assistant_rows.remove(ix)),
+                    None => rows.push(self.assistant_row(key, name, window, cx)),
+                }
+            }
+            self.assistant_rows = rows;
+            cx.notify();
+        }
+        let preferences = self.preferences.read(cx);
+        let modes: Vec<AssistantMode> = self
+            .assistant_rows
+            .iter()
+            .map(|r| preferences.assistant_mode(&r.key))
+            .collect();
+        for (row, mode) in self.assistant_rows.iter().zip(modes) {
+            row.select.update(cx, |select, cx| {
+                if select.selected_value() != Some(&mode) {
+                    select.set_selected_value(&mode, window, cx);
+                }
+            });
+        }
+    }
+
+    fn assistant_row(
+        &self,
+        key: String,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AssistantRow {
+        let mode = self.preferences.read(cx).assistant_mode(&key);
+        let ix = AssistantMode::ALL.iter().position(|m| *m == mode);
+        let select = cx.new(|cx| {
+            SelectState::new(
+                AssistantMode::ALL.map(ModeOption).to_vec(),
+                ix.map(IndexPath::new),
+                window,
+                cx,
+            )
+        });
+        let preferences = self.preferences.clone();
+        let (k, n) = (key.clone(), name.clone());
+        let subscription = cx.subscribe(
+            &select,
+            move |_, _, event: &SelectEvent<Vec<ModeOption>>, cx| {
+                let SelectEvent::Confirm(Some(mode)) = event else {
+                    return;
+                };
+                let mode = *mode;
+                let (key, name) = (k.clone(), n.clone());
+                preferences.update(cx, |p, cx| {
+                    // Choosing what it already follows changes nothing.
+                    if p.assistant_mode(&key) != mode || !p.assistant_settings().contains_key(&key)
+                    {
+                        p.set_assistant_mode(key, name, mode, cx);
+                    }
+                });
+            },
+        );
+        AssistantRow {
+            key,
+            name,
+            select,
+            _subscription: subscription,
+        }
     }
 
     fn show_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -299,10 +470,62 @@ impl SettingsView {
                     this.child(div().caption(cx).child(problem))
                 })
                 .children(without_asking)
+                .when(on, |this| this.child(self.render_assistant_list(cx)))
                 .when_some(command, |this, command| {
                     this.child(self.render_command(command, cx))
                 }),
         )
+    }
+
+    /// Each assistant seen with its mode, then "Show activity".
+    fn render_assistant_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let preferences = self.preferences.read(cx);
+        let rows: Vec<AnyElement> = self
+            .assistant_rows
+            .iter()
+            .map(|row| {
+                let caption = match preferences.assistant_settings().get(&row.key) {
+                    Some(setting) => assistant_mode_description(setting.mode),
+                    None => FOLLOWS_DEFAULT,
+                };
+                setting_row(
+                    row.name.clone(),
+                    Some(caption.into()),
+                    div().w(size::SELECT).child(
+                        Select::new(&row.select)
+                            .accessibility_label(format!("What {} may do", row.name))
+                            .raised_field(false, cx),
+                    ),
+                    cx,
+                )
+            })
+            .collect();
+        let view = cx.entity().downgrade();
+        let activity = setting_row(
+            "Activity",
+            Some("What assistants read and changed, with Undo.".into()),
+            Button::new("show-assistant-activity")
+                .small_control()
+                .label("Show activity")
+                .on_click(move |_, _, cx| {
+                    let _ = view.update(cx, |_, cx| cx.emit(ActivityRequested));
+                }),
+            cx,
+        );
+        v_flex()
+            .gap_4()
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(div().body_strong().child("Assistants"))
+                    .child(div().caption(cx).child(if rows.is_empty() {
+                        NO_ASSISTANTS
+                    } else {
+                        ASSISTANTS_HELP
+                    })),
+            )
+            .children(rows)
+            .child(activity)
     }
 
     fn render_command(&self, command: LaunchCommand, cx: &Context<Self>) -> impl IntoElement {

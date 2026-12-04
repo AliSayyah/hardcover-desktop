@@ -47,6 +47,9 @@ pub enum Page {
     /// An assistant's proposed changes, for the reader to review and apply
     /// (`mcp::tools::proposals`), by the proposal's id.
     Proposal(SharedString),
+    /// What AI assistants did (`mcp::activity`), opened from the account
+    /// menu and Settings.
+    AssistantActivity,
 }
 
 impl Page {

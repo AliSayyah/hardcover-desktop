@@ -110,7 +110,6 @@ pub struct ActivityModel {
     /// Each row's Undo, this run only.
     undos: HashMap<EntryId, UndoHandle>,
     last_id: EntryId,
-    revision: u64,
     _hydrate: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -136,7 +135,6 @@ impl ActivityModel {
                         this._hydrate = Task::ready(());
                         this.entries.clear();
                         this.undos.clear();
-                        this.revision += 1;
                         cx.notify();
                     }),
                 ];
@@ -146,7 +144,6 @@ impl ActivityModel {
                 entries: Vec::new(),
                 undos: HashMap::new(),
                 last_id: 0,
-                revision: 0,
                 _hydrate: hydrate,
                 _subscriptions: subscriptions,
             }
@@ -163,11 +160,6 @@ impl ActivityModel {
     /// Every row, oldest first.
     pub fn entries(&self) -> &[Entry] {
         &self.entries
-    }
-
-    /// Bumped whenever a row is added or changes.
-    pub fn revision(&self) -> u64 {
-        self.revision
     }
 
     /// Row `id`'s Undo, while it is still exact.
@@ -319,7 +311,6 @@ impl ActivityModel {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        self.revision += 1;
         cx.notify();
     }
 
