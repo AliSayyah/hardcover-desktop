@@ -27,6 +27,19 @@ pub fn local_day(at: Timestamp) -> Date {
     day_in(at, &Local)
 }
 
+/// When `day` starts in `zone`, in UTC. A midnight a clock change skips
+/// counts from the first time that day has.
+pub fn start_of_day<Tz: TimeZone>(day: Date, zone: &Tz) -> Timestamp {
+    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight exists");
+    zone.from_local_datetime(&midnight)
+        .earliest()
+        .or_else(|| {
+            zone.from_local_datetime(&(midnight + chrono::Duration::hours(1)))
+                .earliest()
+        })
+        .map_or_else(|| midnight.and_utc(), |t| t.to_utc())
+}
+
 /// The day `at` falls on in `zone`.
 pub fn day_in<Tz: TimeZone>(at: DateTime<Utc>, zone: &Tz) -> Date {
     at.with_timezone(zone).date_naive()

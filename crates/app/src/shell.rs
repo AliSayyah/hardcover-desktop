@@ -39,6 +39,7 @@ use crate::format::{SIDEBAR_SHELVES, count_text, relative_time, status_label};
 use crate::goals::model::GoalsModel;
 use crate::goals::sidebar::GoalsSection;
 use crate::home::home_view::HomeView;
+use crate::home::recent_model::RecentProgressModel;
 use crate::io::{self, Priority};
 use crate::library::library_view::LibraryView;
 use crate::library::model::{LibraryModel, SyncStatus};
@@ -175,6 +176,7 @@ impl Shell {
         LibraryModel::release(cx);
         ListsModel::release(cx);
         GoalsModel::release(cx);
+        RecentProgressModel::release(cx);
         VibesModel::release(cx);
         FollowsModel::release(cx);
         PicksModel::release(cx);
@@ -269,6 +271,8 @@ pub struct Workspace {
     /// Asks a session that lacks scopes to sign in again.
     reauthorize: Entity<Reauthorize>,
     goals: Entity<GoalsModel>,
+    /// The progress updates behind the pace (Home, the book page).
+    recent: Entity<RecentProgressModel>,
     goals_section: Entity<GoalsSection>,
     /// The sidebar's destinations, which scroll between the brand and the
     /// account; a row that gains focus scrolls into view in it.
@@ -334,6 +338,7 @@ impl Workspace {
         let lists = ListsModel::init(session.clone(), &model, cx);
         let vibes = VibesModel::init(session.clone(), &model, cx);
         let follows = FollowsModel::init(session.clone(), &model, cx);
+        let recent = RecentProgressModel::init(session.clone(), &model, cx);
         let vibe_page = cx.new(|cx| VibeView::new(model.clone(), window, cx));
         let tag_page = cx.new(|cx| TagView::new(model.clone(), window, cx));
         let trending_page = cx.new(|cx| TrendingView::new(&model, window, cx));
@@ -370,6 +375,7 @@ impl Workspace {
                 goals.clone(),
                 upcoming.clone(),
                 follows.clone(),
+                recent.clone(),
                 window,
                 cx,
             )
@@ -451,6 +457,7 @@ impl Workspace {
             page_focus: cx.focus_handle(),
             reauthorize,
             goals,
+            recent,
             goals_section,
             sidebar_scroll,
             sidebar_keys,
@@ -513,6 +520,7 @@ impl Workspace {
                         session.warm_up();
                     }
                     this.model.update(cx, LibraryModel::sync_if_stale);
+                    this.recent.update(cx, RecentProgressModel::revalidate);
                     this.revalidate_visible(false, cx);
                 }
             }),
@@ -911,6 +919,7 @@ impl Workspace {
     fn on_reauthorized(&mut self, event: &Reauthorized, cx: &mut Context<Self>) {
         self.session.set_scopes(event.scopes.clone(), cx);
         self.goals.update(cx, GoalsModel::load);
+        self.recent.update(cx, RecentProgressModel::load);
         self.lists.update(cx, ListsModel::reload);
         self.upcoming.update(cx, UpcomingModel::load);
         self.series.update(cx, SeriesModel::load);
@@ -924,6 +933,7 @@ impl Workspace {
         self.revalidate_visible(true, cx);
         self.model.update(cx, LibraryModel::sync);
         self.goals.update(cx, GoalsModel::load);
+        self.recent.update(cx, RecentProgressModel::load);
         self.lists.update(cx, ListsModel::reload);
         self.upcoming.update(cx, UpcomingModel::load);
         self.series.update(cx, SeriesModel::load);

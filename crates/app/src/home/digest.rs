@@ -1,15 +1,17 @@
 //! What Home shows, worked out from the library on this computer: the books
 //! being read with their pace, a paused book, books finished lately with no
 //! rating, the next book of a series the reader has started, and the top of
-//! the Want to Read shelf. Plain functions
-//! of the entries and the date, so they can be tested; nothing here asks
-//! Hardcover for anything.
+//! the Want to Read shelf. Plain functions of the entries, the date and the
+//! recent progress updates (`recent`), so they can be tested; nothing here
+//! asks Hardcover for anything.
 
 use std::collections::HashSet;
 
 use hardcover_core::{
     BookId, Date, Goal, GoalMetric, Length, LibraryEntry, ReadingStatus, SeriesId, UserBookId,
 };
+
+use super::recent::{RecentProgress, window_start};
 
 /// A read younger than this, in days, has no pace yet: one evening's reading
 /// would predict nonsense.
@@ -59,7 +61,8 @@ pub struct Reading {
     pub idle_days: Option<i64>,
 }
 
-/// How fast a book is being read, from its start date and the page reached.
+/// How fast a book is being read lately, from the pages it moved over the
+/// last [`WINDOW_DAYS`](super::recent::WINDOW_DAYS) days, and when it should end at that speed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pace {
     pub pages_per_day: f64,
@@ -86,6 +89,7 @@ pub fn compute(
     today: Date,
     unreleased: &HashSet<BookId>,
     followed: &HashSet<SeriesId>,
+    recent: Option<&RecentProgress>,
 ) -> Digest {
     let shelf = |status: ReadingStatus| entries.iter().filter(move |e| e.status == status);
     let released = |e: &LibraryEntry| is_released(e, today, unreleased);
@@ -96,8 +100,8 @@ pub fn compute(
         .into_iter()
         .map(|e| Reading {
             id: e.user_book_id,
-            pace: pace(e, today),
-            idle_days: idle_days(e, today),
+            pace: pace(e, today, recent),
+            idle_days: idle_days(e, today, recent),
         })
         .collect();
 
@@ -159,12 +163,18 @@ pub fn is_released(entry: &LibraryEntry, today: Date, unreleased: &HashSet<BookI
         && entry.book.release_year.is_none_or(|y| y <= today.year())
 }
 
-/// Pages per day since the open read started, and the finish that implies.
-/// Only for books being read (Currently Reading), counted in pages, with a
-/// start date and a page reached. A paused read has no pace: the days it
-/// sits on the Paused shelf would drag the figure down, and the finish date
-/// would promise what nobody is doing.
-pub fn pace(entry: &LibraryEntry, today: Date) -> Option<Pace> {
+/// Pages per day over the last [`WINDOW_DAYS`](super::recent::WINDOW_DAYS) days (or since the open read
+/// started, when that is later), and the finish that implies. Only for
+/// books being read (Currently Reading), counted in pages, with a start date
+/// and a page reached. A paused read has no pace: the days it sits on the
+/// Paused shelf would drag the figure down, and the finish date would
+/// promise what nobody is doing.
+///
+/// Where a read older than the window stood when it began comes from
+/// `recent`, the reading journal's progress updates: a read that didn't
+/// move in the window has no pace. Without them (not loaded, failed, no
+/// `read:journal`) the pace is the whole read's.
+pub fn pace(entry: &LibraryEntry, today: Date, recent: Option<&RecentProgress>) -> Option<Pace> {
     if entry.status != ReadingStatus::CurrentlyReading {
         return None;
     }
@@ -174,27 +184,58 @@ pub fn pace(entry: &LibraryEntry, today: Date) -> Option<Pace> {
     };
     let page = read.progress_pages.filter(|p| *p > 0)?;
     let started = read.started_at.filter(|s| *s <= today)?;
-    // The start day counts: a book started yesterday has been read two days.
-    let days = u32::try_from((today - started).num_days() + 1).ok()?;
+    let window = window_start(today);
+    let (from, start_page) = if started >= window {
+        (started, 0.0)
+    } else {
+        match recent.and_then(|r| r.of_read(entry, read, window, today)) {
+            Some(Some(w)) => (window, w.start_page(read, total)),
+            // Not read in the window.
+            Some(None) => return None,
+            None => (started, 0.0),
+        }
+    };
+    // The first day counts: a book started yesterday has been read two days.
+    let days = u32::try_from((today - from).num_days() + 1).ok()?;
     if days < MIN_PACE_DAYS {
         return None;
     }
-    let pages_per_day = f64::from(page) / f64::from(days);
+    let pages = f64::from(page) - start_page;
+    if pages <= 0.0 {
+        return None;
+    }
+    let days = f64::from(days);
     let finish = (page < total)
-        .then(|| (u64::from(total - page) * u64::from(days)).div_ceil(u64::from(page)))
-        .filter(|d| *d <= MAX_ESTIMATE_DAYS)
-        .and_then(|d| today.checked_add_days(chrono::Days::new(d)));
+        .then(|| (f64::from(total - page) * days / pages).ceil())
+        .filter(|d| *d <= MAX_ESTIMATE_DAYS as f64)
+        .and_then(|d| today.checked_add_days(chrono::Days::new(d as u64)));
     Some(Pace {
-        pages_per_day,
+        pages_per_day: pages / days,
         finish,
     })
 }
 
-/// Days since the entry last changed, if that is at least [`IDLE_DAYS`].
-/// A progress update changes the entry, and so does any other edit.
-fn idle_days(entry: &LibraryEntry, today: Date) -> Option<i64> {
-    let updated = crate::dates::local_day(entry.updated_at?);
-    Some((today - updated).num_days()).filter(|d| *d >= IDLE_DAYS)
+/// Days since the book was last read, if that is at least [`IDLE_DAYS`]:
+/// the last progress update of its open read, from `recent`; without them
+/// the last day the entry changed, which any other edit changes too.
+fn idle_days(entry: &LibraryEntry, today: Date, recent: Option<&RecentProgress>) -> Option<i64> {
+    let updated = entry.updated_at.map(crate::dates::local_day);
+    let last = match entry.open_read() {
+        Some(read) => {
+            let window = window_start(today);
+            match recent.and_then(|r| r.of_read(entry, read, window, today)) {
+                Some(Some(w)) => Some(w.last_update),
+                // Not moved in the window: at least as long ago as its start.
+                Some(None) => match read.started_at.filter(|s| *s >= window) {
+                    Some(started) => Some(started),
+                    None => updated.map(|u| u.min(window - chrono::Days::new(1))),
+                },
+                None => updated,
+            }
+        }
+        None => updated,
+    }?;
+    Some((today - last).num_days()).filter(|d| *d >= IDLE_DAYS)
 }
 
 /// The Want to Read book that follows a finished book of the same series,
@@ -359,8 +400,9 @@ pub fn finished_per_month(goal: &Goal, entries: &[LibraryEntry]) -> Option<[u32;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::home::recent::Update;
     use hardcover_core::{
-        BookId, BookSummary, GoalId, ReadId, ReadSession, SeriesRef, Timestamp, UserId,
+        BookId, BookSummary, EditionId, GoalId, ReadId, ReadSession, SeriesRef, Timestamp, UserId,
     };
 
     /// The digest with every series of `entries` followed.
@@ -369,7 +411,7 @@ mod tests {
             .iter()
             .flat_map(|e| e.series.iter().filter_map(|s| s.id))
             .collect();
-        super::compute(entries, today, unreleased, &followed)
+        super::compute(entries, today, unreleased, &followed, None)
     }
 
     fn day(s: &str) -> Date {
@@ -385,6 +427,11 @@ mod tests {
         let mut book = BookSummary::new(BookId::new(id), format!("Book {id}"));
         book.pages = pages;
         LibraryEntry::new(UserBookId::new(id), UserId::new(1), book, status)
+    }
+
+    /// The pace without the journal's updates: over the whole read.
+    fn whole_read_pace(entry: &LibraryEntry, today: Date) -> Option<Pace> {
+        pace(entry, today, None)
     }
 
     fn reading(id: i64, pages: u32, started: Option<&str>, page: Option<u32>) -> LibraryEntry {
@@ -415,7 +462,7 @@ mod tests {
     fn pace_is_pages_per_day_since_the_start_day() {
         let today = day("2026-11-20");
         // 312 pages over 20 days (Nov 1 to 20) is 15.6 a day: 164 left take 11 days.
-        let p = pace(&reading(1, 476, Some("2026-11-01"), Some(312)), today).unwrap();
+        let p = whole_read_pace(&reading(1, 476, Some("2026-11-01"), Some(312)), today).unwrap();
         assert!((p.pages_per_day - 15.6).abs() < 1e-9);
         assert_eq!(p.finish, Some(day("2026-12-01")));
     }
@@ -424,7 +471,7 @@ mod tests {
     fn an_exact_finish_estimate_does_not_round_up_an_extra_day() {
         // 13 pages in three days: the remaining 65 take exactly 15 days.
         let entry = reading(1, 78, Some("2026-11-01"), Some(13));
-        let estimate = pace(&entry, day("2026-11-03")).unwrap();
+        let estimate = whole_read_pace(&entry, day("2026-11-03")).unwrap();
         assert_eq!(estimate.finish, Some(day("2026-11-18")));
     }
 
@@ -432,40 +479,178 @@ mod tests {
     fn no_pace_without_enough_to_go_on() {
         let today = day("2026-11-20");
         // No start date, no page, started today or yesterday, or in the future.
-        assert_eq!(pace(&reading(1, 300, None, Some(50)), today), None);
         assert_eq!(
-            pace(&reading(1, 300, Some("2026-11-01"), None), today),
+            whole_read_pace(&reading(1, 300, None, Some(50)), today),
             None
         );
         assert_eq!(
-            pace(&reading(1, 300, Some("2026-11-01"), Some(0)), today),
+            whole_read_pace(&reading(1, 300, Some("2026-11-01"), None), today),
             None
         );
         assert_eq!(
-            pace(&reading(1, 300, Some("2026-11-19"), Some(80)), today),
+            whole_read_pace(&reading(1, 300, Some("2026-11-01"), Some(0)), today),
             None
         );
         assert_eq!(
-            pace(&reading(1, 300, Some("2026-11-25"), Some(80)), today),
+            whole_read_pace(&reading(1, 300, Some("2026-11-19"), Some(80)), today),
             None
         );
-        assert!(pace(&reading(1, 300, Some("2026-11-18"), Some(80)), today).is_some());
+        assert_eq!(
+            whole_read_pace(&reading(1, 300, Some("2026-11-25"), Some(80)), today),
+            None
+        );
+        assert!(whole_read_pace(&reading(1, 300, Some("2026-11-18"), Some(80)), today).is_some());
         // No page count, or an audiobook.
         let mut unknown = reading(1, 300, Some("2026-11-01"), Some(80));
         unknown.book.pages = None;
-        assert_eq!(pace(&unknown, today), None);
+        assert_eq!(whole_read_pace(&unknown, today), None);
         let mut audio = reading(1, 300, Some("2026-11-01"), Some(80));
         let mut edition = hardcover_core::EditionSummary::new(hardcover_core::EditionId::new(5));
         edition.audio_seconds = Some(36_000);
         audio.edition = Some(edition);
-        assert_eq!(pace(&audio, today), None);
+        assert_eq!(whole_read_pace(&audio, today), None);
+    }
+
+    /// Updates known from `since`, fetched on `fetched`.
+    fn updates(since: &str, fetched: &str, rows: Vec<Update>) -> RecentProgress {
+        RecentProgress {
+            since: day(since),
+            fetched: day(fetched),
+            updates: rows,
+        }
+    }
+
+    /// Read `read` of book `book` moved on `on` from page `was`.
+    fn update(book: i64, read: i64, on: &str, was: Option<i64>) -> Update {
+        Update {
+            at: at(on),
+            day: day(on),
+            book: Some(BookId::new(book)),
+            read: Some(ReadId::new(read)),
+            edition: None,
+            pages_was: was,
+            percent_was: None,
+            in_time: false,
+        }
+    }
+
+    #[test]
+    fn a_read_older_than_the_window_is_paced_by_its_last_two_weeks() {
+        let today = day("2026-11-30");
+        // Started Nov 1; the window is Nov 17 to 30. Page 200 on its first
+        // update there, 300 now: 100 pages in 14 days.
+        let e = reading(1, 500, Some("2026-11-01"), Some(300));
+        let recent = updates(
+            "2026-11-17",
+            "2026-11-30",
+            vec![
+                update(1, 1, "2026-11-10", Some(150)),
+                update(1, 1, "2026-11-20", Some(200)),
+                update(1, 1, "2026-11-28", Some(250)),
+                // Another read, another book.
+                update(1, 9, "2026-11-25", Some(0)),
+                update(2, 2, "2026-11-25", Some(0)),
+            ],
+        );
+        let p = pace(&e, today, Some(&recent)).unwrap();
+        assert!((p.pages_per_day - 100.0 / 14.0).abs() < 1e-9);
+        // 200 left at 100 a fortnight take 28 days.
+        assert_eq!(p.finish, Some(day("2026-12-28")));
+        // The whole read's would be 10 a day.
+        let whole = whole_read_pace(&e, today).unwrap();
+        assert!((whole.pages_per_day - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_read_not_moved_in_the_window_has_no_pace() {
+        let today = day("2026-11-30");
+        let mut e = reading(1, 500, Some("2026-11-01"), Some(300));
+        // A note written today changes the entry, but not the read.
+        e.updated_at = Some(at("2026-11-30"));
+        let recent = updates("2026-11-17", "2026-11-30", vec![]);
+        assert_eq!(pace(&e, today, Some(&recent)), None);
+        let d = super::compute(&[e], today, &HashSet::new(), &HashSet::new(), Some(&recent));
+        assert_eq!(d.reading[0].idle_days, Some(14));
+    }
+
+    #[test]
+    fn idle_days_count_from_the_last_progress_update() {
+        let today = day("2026-11-30");
+        let mut e = reading(1, 500, Some("2026-11-01"), Some(300));
+        e.updated_at = Some(at("2026-11-30"));
+        let recent = updates(
+            "2026-11-17",
+            "2026-11-30",
+            vec![update(1, 1, "2026-11-21", Some(200))],
+        );
+        let d = super::compute(
+            &[e.clone()],
+            today,
+            &HashSet::new(),
+            &HashSet::new(),
+            Some(&recent),
+        );
+        assert_eq!(d.reading[0].idle_days, Some(9));
+        // Without the journal, the entry's last change is all there is.
+        let d = super::compute(&[e], today, &HashSet::new(), &HashSet::new(), None);
+        assert_eq!(d.reading[0].idle_days, None);
+    }
+
+    #[test]
+    fn updates_that_may_be_out_of_date_fall_back_to_the_whole_read() {
+        let today = day("2026-11-30");
+        let e = reading(1, 500, Some("2026-11-01"), Some(300));
+        let whole = whole_read_pace(&e, today);
+        // Fetched yesterday, with nothing for the read: it may have moved
+        // since.
+        let yesterday = updates("2026-11-16", "2026-11-29", vec![]);
+        assert_eq!(pace(&e, today, Some(&yesterday)), whole);
+        // Known only from after the window began.
+        let short = updates("2026-11-20", "2026-11-30", vec![]);
+        assert_eq!(pace(&e, today, Some(&short)), whole);
+        // Fetched yesterday, with an update: where the window began is known.
+        let known = updates(
+            "2026-11-16",
+            "2026-11-29",
+            vec![update(1, 1, "2026-11-20", Some(200))],
+        );
+        assert!(pace(&e, today, Some(&known)).unwrap().pages_per_day < 8.0);
+    }
+
+    #[test]
+    fn a_read_started_in_the_window_counts_from_its_start() {
+        let today = day("2026-11-30");
+        let e = reading(1, 500, Some("2026-11-21"), Some(100));
+        // The journal isn't needed, and an older read's updates don't count.
+        let recent = updates(
+            "2026-11-17",
+            "2026-11-30",
+            vec![update(1, 1, "2026-11-25", Some(60))],
+        );
+        assert_eq!(pace(&e, today, Some(&recent)), whole_read_pace(&e, today));
+        assert!((whole_read_pace(&e, today).unwrap().pages_per_day - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_edition_change_in_the_window_counts_by_the_share_read() {
+        let today = day("2026-11-30");
+        let mut e = reading(1, 400, Some("2026-11-01"), Some(300));
+        e.reads[0].edition_id = Some(EditionId::new(2));
+        // The first update in the window was on another edition, at 50%:
+        // page 200 of this one.
+        let mut first = update(1, 1, "2026-11-18", Some(120));
+        first.edition = Some(EditionId::new(1));
+        first.percent_was = Some(50.0);
+        let recent = updates("2026-11-17", "2026-11-30", vec![first]);
+        let p = pace(&e, today, Some(&recent)).unwrap();
+        assert!((p.pages_per_day - 100.0 / 14.0).abs() < 1e-9);
     }
 
     #[test]
     fn a_book_not_being_read_has_no_pace() {
         let today = day("2026-11-20");
         let reading_now = reading(1, 476, Some("2026-11-01"), Some(312));
-        assert!(pace(&reading_now, today).is_some());
+        assert!(whole_read_pace(&reading_now, today).is_some());
         for status in [
             ReadingStatus::Paused,
             ReadingStatus::DidNotFinish,
@@ -473,7 +658,7 @@ mod tests {
         ] {
             let mut e = reading_now.clone();
             e.status = status;
-            assert_eq!(pace(&e, today), None, "{status:?}");
+            assert_eq!(whole_read_pace(&e, today), None, "{status:?}");
         }
     }
 
@@ -481,12 +666,13 @@ mod tests {
     fn a_far_or_finished_book_gets_no_finish_date() {
         let today = day("2026-11-20");
         // One page a day, 900 to go.
-        let slow = pace(&reading(1, 1000, Some("2026-08-13"), Some(100)), today).unwrap();
+        let slow =
+            whole_read_pace(&reading(1, 1000, Some("2026-08-13"), Some(100)), today).unwrap();
         assert_eq!(slow.finish, None);
         // On the last page, or past it (a longer edition read than recorded).
-        let done = pace(&reading(1, 300, Some("2026-11-01"), Some(300)), today).unwrap();
+        let done = whole_read_pace(&reading(1, 300, Some("2026-11-01"), Some(300)), today).unwrap();
         assert_eq!(done.finish, None);
-        let past = pace(&reading(1, 300, Some("2026-11-01"), Some(320)), today).unwrap();
+        let past = whole_read_pace(&reading(1, 300, Some("2026-11-01"), Some(320)), today).unwrap();
         assert_eq!(past.finish, None);
     }
 
@@ -524,10 +710,11 @@ mod tests {
             today,
             &HashSet::new(),
             &HashSet::new(),
+            None,
         );
         assert_eq!(none.series_next, None);
         let followed = [SeriesId::new(7)].into();
-        let d = super::compute(&[one, two], today, &HashSet::new(), &followed);
+        let d = super::compute(&[one, two], today, &HashSet::new(), &followed, None);
         assert_eq!(d.series_next.map(|n| n.id.get()), Some(2));
     }
 

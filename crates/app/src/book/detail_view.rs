@@ -355,6 +355,10 @@ impl BookDetailView {
         if let Some(lists) = ListsModel::global(cx) {
             subscriptions.push(cx.observe(&lists, |_, _, cx| cx.notify()));
         }
+        // The pace under the progress meter follows the recent updates.
+        if let Some(recent) = crate::home::recent_model::RecentProgressModel::global(cx) {
+            subscriptions.push(cx.observe(&recent, |_, _, cx| cx.notify()));
+        }
         let catalog = Catalog::global(cx);
         if let Some(catalog) = &catalog {
             subscriptions.extend(Self::follow_catalog(catalog, cx));
