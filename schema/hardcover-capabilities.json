@@ -206,6 +206,14 @@
     },
     {
       "calls_internal": true,
+      "operation": "books_growth",
+      "tables": [
+        "books"
+      ],
+      "type": "read"
+    },
+    {
+      "calls_internal": true,
       "operation": "books_trending",
       "tables": [
         "books"
@@ -2139,6 +2147,7 @@
         "books",
         "books_aggregate",
         "books_by_pk",
+        "books_growth",
         "books_trending",
         "characters",
         "characters_by_pk",
@@ -2403,6 +2412,7 @@
         "books",
         "books_aggregate",
         "books_by_pk",
+        "books_growth",
         "books_trending",
         "characters",
         "characters_by_pk",
@@ -2485,6 +2495,7 @@
         "books",
         "books_aggregate",
         "books_by_pk",
+        "books_growth",
         "books_trending",
         "characters",
         "characters_by_pk",
@@ -2566,6 +2577,7 @@
         "books",
         "books_aggregate",
         "books_by_pk",
+        "books_growth",
         "books_trending",
         "characters",
         "characters_by_pk",
@@ -2981,7 +2993,7 @@
       "columns": [
         "user_setting"
       ],
-      "description": "Your settings (release filters, Shelf Showdown preferences)",
+      "description": "Your settings (release filters, shopping preferences, Shelf Showdown preferences)",
       "implies": [],
       "operations": [
         "user_settings",
