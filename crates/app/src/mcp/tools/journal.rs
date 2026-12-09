@@ -26,7 +26,7 @@ use hardcover_core::mcp::catalogue::{
 };
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
-use hardcover_core::{Date, JournalEntry, JournalFilter, JournalRead, LibraryEntry, Timestamp};
+use hardcover_core::{Date, JournalEntry, JournalFilter, JournalRead, LibraryEntry};
 use serde_json::{Map, Value, json};
 
 use super::reads::{fenced, more_line};
@@ -92,26 +92,13 @@ pub fn reading_log(
 pub fn filter_for<Tz: TimeZone>(query: &ReadingLogQuery, zone: &Tz) -> JournalFilter {
     JournalFilter {
         book: query.book,
-        since: query.since.map(|d| start_of_day(d, zone)),
+        since: query.since.map(|d| crate::dates::start_of_day(d, zone)),
         until: query
             .until
             .and_then(|d| d.succ_opt())
-            .map(|d| start_of_day(d, zone)),
+            .map(|d| crate::dates::start_of_day(d, zone)),
         kinds: query.kinds.clone(),
     }
-}
-
-/// When `day` starts in `zone`, in UTC. A midnight a clock change skips
-/// counts from the first time that day has.
-fn start_of_day<Tz: TimeZone>(day: Date, zone: &Tz) -> Timestamp {
-    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight exists");
-    zone.from_local_datetime(&midnight)
-        .earliest()
-        .or_else(|| {
-            zone.from_local_datetime(&(midnight + chrono::Duration::hours(1)))
-                .earliest()
-        })
-        .map_or_else(|| midnight.and_utc(), |t| t.to_utc())
 }
 
 /// Pages read and seconds listened on one day.

@@ -3,3 +3,5 @@
 mod coming_soon;
 pub mod digest;
 pub mod home_view;
+pub mod recent;
+pub mod recent_model;

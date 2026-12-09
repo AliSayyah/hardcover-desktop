@@ -28,6 +28,8 @@ use crate::design::{TypeRoles as _, colors, size};
 use crate::format::{
     date_text, edition_text, needs_permission, progress_summary, read_dates_text, short_position,
 };
+use crate::home::recent::RecentProgress;
+use crate::home::recent_model::RecentProgressModel;
 use crate::library::model::WriteKind;
 use crate::lists::book_lists;
 use crate::ui::kit::RaisedField as _;
@@ -70,7 +72,8 @@ impl BookDetailView {
         // do behind the reader's back.
         let open = entry.open_read().is_some() || entry.status == ReadingStatus::CurrentlyReading;
         let today = crate::dates::today();
-        let meta = pace_line(entry, today);
+        let recent = RecentProgressModel::current(cx);
+        let meta = pace_line(entry, today, recent.as_deref());
         let model = self.model.clone();
         let id = entry.user_book_id;
         panel(cx)
@@ -416,13 +419,17 @@ impl BookDetailView {
 /// The muted line under the meter: "Started Nov 1 · 16 pages a day · done
 /// around Dec 1", as much of it as is known. A paused book has no pace and
 /// no finish date: only when it started.
-fn pace_line(entry: &LibraryEntry, today: Date) -> Option<SharedString> {
+fn pace_line(
+    entry: &LibraryEntry,
+    today: Date,
+    recent: Option<&RecentProgress>,
+) -> Option<SharedString> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(started) = entry.open_read().and_then(|r| r.started_at) {
         parts.push(format!("Started {}", short_date(started, today)));
     }
     let pace = (entry.status != ReadingStatus::Paused)
-        .then(|| crate::home::digest::pace(entry, today))
+        .then(|| crate::home::digest::pace(entry, today, recent))
         .flatten();
     if let Some(pace) = pace {
         parts.push(crate::format::pages_per_day_text(
@@ -534,11 +541,11 @@ mod tests {
         read.progress_pages = Some(312);
         entry.reads.push(read);
         assert_eq!(
-            pace_line(&entry, today).unwrap(),
+            pace_line(&entry, today, None).unwrap(),
             "Started Nov 1 · 16 pages a day · done around Dec 1"
         );
         entry.status = ReadingStatus::Paused;
-        assert_eq!(pace_line(&entry, today).unwrap(), "Started Nov 1");
+        assert_eq!(pace_line(&entry, today, None).unwrap(), "Started Nov 1");
     }
 
     #[test]

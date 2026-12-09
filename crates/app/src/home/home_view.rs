@@ -47,6 +47,7 @@ use super::digest::{
     Digest, Reading, SeriesNext, UP_NEXT_IN_RAIL, compute, finished_per_month, finishing_by, lead,
     to_rate,
 };
+use super::recent_model::RecentProgressModel;
 use crate::app_state::release_cover_image;
 use crate::bidi::is_rtl;
 use crate::book::progress_dialog::open_progress;
@@ -99,15 +100,17 @@ struct HomeData {
 }
 
 /// What [`HomeData`] was worked out from: the library's, the upcoming
-/// books' and the follows' revisions, the day, the generation of the books
-/// rated here, and whether the session can write the library.
-type HomeKey = (u64, u64, u64, Date, u64, bool);
+/// books', the follows' and the recent progress updates' revisions, the
+/// day, the generation of the books rated here, and whether the session can
+/// write the library.
+type HomeKey = (u64, u64, u64, u64, Date, u64, bool);
 
 impl HomeData {
     fn new(
         library: &LibraryModel,
         upcoming: &UpcomingModel,
         follows: &FollowsModel,
+        recent: &RecentProgressModel,
         today: Date,
         rated_here: &HashSet<UserBookId>,
         can_write: bool,
@@ -116,7 +119,13 @@ impl HomeData {
         let unreleased = upcoming.unreleased(today);
         // Up next looks only at the series followed; none until they are
         // known.
-        let digest = compute(library.entries(), today, &unreleased, &follows.id_set());
+        let digest = compute(
+            library.entries(),
+            today,
+            &unreleased,
+            &follows.id_set(),
+            recent.progress(),
+        );
         let (to_rate, unrated) = if can_write {
             to_rate(library.entries(), today, rated_here)
         } else {
@@ -150,6 +159,7 @@ pub struct HomeView {
     goals: Entity<GoalsModel>,
     upcoming: Entity<UpcomingModel>,
     follows: Entity<FollowsModel>,
+    recent: Entity<RecentProgressModel>,
     focus_handle: FocusHandle,
     /// What Home shows, and what it was worked out from.
     computed: Option<(HomeKey, Rc<HomeData>)>,
@@ -181,6 +191,7 @@ impl HomeView {
         goals: Entity<GoalsModel>,
         upcoming: Entity<UpcomingModel>,
         follows: Entity<FollowsModel>,
+        recent: Entity<RecentProgressModel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -201,6 +212,7 @@ impl HomeView {
             cx.observe(&ratings, |_, _, cx| cx.notify()),
             cx.observe(&upcoming, |_, _, cx| cx.notify()),
             cx.observe(&follows, |_, _, cx| cx.notify()),
+            cx.observe(&recent, |_, _, cx| cx.notify()),
             // What it offers follows the grant (goals, rating, writes).
             session::observe_grant(cx, |_, cx| cx.notify()),
         ];
@@ -209,6 +221,7 @@ impl HomeView {
             goals,
             upcoming,
             follows,
+            recent,
             focus_handle: cx.focus_handle(),
             computed: None,
             months: None,
@@ -240,11 +253,13 @@ impl HomeView {
         let model = self.model.read(cx);
         let upcoming = self.upcoming.read(cx);
         let follows = self.follows.read(cx);
+        let recent = self.recent.read(cx);
         let can_write = session::has_scope(cx, WRITE_LIBRARY);
         let key = (
             model.revision(),
             upcoming.revision(),
             follows.revision(),
+            recent.revision(),
             today,
             self.rated_generation,
             can_write,
@@ -256,6 +271,7 @@ impl HomeView {
                     model,
                     upcoming,
                     follows,
+                    recent,
                     today,
                     &self.rated_here,
                     can_write,
@@ -1305,10 +1321,11 @@ mod tests {
         cx.run_until_parked();
         let goals = cx.new(|cx| GoalsModel::new(session.clone(), &model, cx));
         let follows = cx.update(|cx| FollowsModel::init(session.clone(), &model, cx));
+        let recent = cx.update(|cx| RecentProgressModel::init(session.clone(), &model, cx));
         let upcoming = cx.new(|cx| UpcomingModel::new(session, model.clone(), follows.clone(), cx));
         let id = model.read_with(cx, |m, _| m.entries()[0].user_book_id);
         let (home, cx) = cx.add_window_view(|window, cx| {
-            HomeView::new(model.clone(), goals, upcoming, follows, window, cx)
+            HomeView::new(model.clone(), goals, upcoming, follows, recent, window, cx)
         });
         cx.update(|window, cx| {
             home.update(cx, |home, cx| home.rate(id, Rating::new(4.0), window, cx));

@@ -26,6 +26,7 @@ use crate::format::{goal_pace, status_label};
 use crate::goals::model::GoalsModel;
 use crate::home::digest::{self, Digest};
 use crate::home::home_view::goal_sentence;
+use crate::home::recent_model::RecentProgressModel;
 use crate::library::model::LibraryModel;
 use crate::library::shelf_tags::{ShelfTags, ShelfTagsModel};
 use crate::resource::{Demand, LoadStatus};
@@ -103,7 +104,14 @@ pub fn reading_digest(
                 .unwrap_or_default();
             let library = library.read(cx);
             let set = followed.as_ref().cloned().unwrap_or_default();
-            let digest = digest::compute(library.entries(), today, &unreleased, &set);
+            let recent = RecentProgressModel::current(cx);
+            let digest = digest::compute(
+                library.entries(),
+                today,
+                &unreleased,
+                &set,
+                recent.as_deref(),
+            );
             let (to_rate, unrated) = digest::to_rate(library.entries(), today, &HashSet::new());
             digest_output(
                 library,
@@ -309,8 +317,11 @@ pub fn goals(args: Map<String, Value>, context: CallContext, cx: &mut App) -> Ta
             // names them.
             let library = super::library_model(cx).ok();
             let library = library.as_ref().map(|m| m.read(cx));
-            let digest = library
-                .map(|l| digest::compute(l.entries(), today, &HashSet::new(), &HashSet::new()));
+            let recent = RecentProgressModel::current(cx);
+            let digest = library.map(|l| {
+                let (books, series) = (HashSet::new(), HashSet::new());
+                digest::compute(l.entries(), today, &books, &series, recent.as_deref())
+            });
             goals_output(&goals, today, |goal| {
                 let (Some(l), Some(d)) = (library, digest.as_ref()) else {
                     return Vec::new();
