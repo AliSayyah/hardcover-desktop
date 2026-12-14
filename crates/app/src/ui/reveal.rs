@@ -211,14 +211,6 @@ struct Region {
     child: Option<AnyElement>,
 }
 
-impl IntoElement for Region {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Region {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -346,14 +338,6 @@ pub fn probe(child: impl IntoElement) -> FocusProbe {
 /// See [`probe`].
 pub struct FocusProbe {
     child: Option<AnyElement>,
-}
-
-impl IntoElement for FocusProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for FocusProbe {

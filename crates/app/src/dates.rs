@@ -45,6 +45,26 @@ pub fn day_in<Tz: TimeZone>(at: DateTime<Utc>, zone: &Tz) -> Date {
     at.with_timezone(zone).date_naive()
 }
 
+/// A day as the kit's date pickers hold it.
+pub fn picker_date(day: Option<Date>) -> gpui_kit::component::calendar::Date {
+    gpui_kit::component::calendar::Date::Single(day.and_then(|day| {
+        use chrono::Datelike as _;
+        let year = i16::try_from(day.year()).ok()?;
+        // Months and days are 1-based and in range for any chrono date.
+        jiff::civil::Date::new(year, day.month() as i8, day.day() as i8).ok()
+    }))
+}
+
+/// The day a date picker holds, or its range starts on.
+pub fn picked(date: gpui_kit::component::calendar::Date) -> Option<Date> {
+    let day = date.start()?;
+    Date::from_ymd_opt(
+        i32::from(day.year()),
+        u32::try_from(day.month()).ok()?,
+        u32::try_from(day.day()).ok()?,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

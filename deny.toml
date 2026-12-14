@@ -10,9 +10,9 @@ all-features = false
 # them directly; transitive ones (mostly under GPUI) are not ours to replace.
 unmaintained = "workspace"
 ignore = [
-  # chrono is unmaintained, but GPUI and gpui-component depend on it too, so
-  # dropping it here would not remove it from the build.
-  { id = "RUSTSEC-2026-0543", reason = "transitively required by GPUI" },
+  # chrono is unmaintained. GPUI Kit moved to jiff in 0.11, so only the app
+  # and the core use it now; moving them to jiff too is left for later.
+  { id = "RUSTSEC-2026-0543", reason = "the app's and core's dates; jiff is the way out" },
 ]
 
 [licenses]

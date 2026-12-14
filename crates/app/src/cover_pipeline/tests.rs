@@ -152,12 +152,19 @@ impl Asset for TestCover {
 
 #[gpui_kit::test]
 fn a_released_cover_takes_its_texture_with_it(cx: &mut TestAppContext) {
-    let cx = host(cx, |window, cx| {
-        let image = window.use_asset::<TestCover>(&url(1), cx).flatten();
-        div()
-            .size(px(40.))
-            .children(image.map(|image| img(image).size_full()))
-            .into_any_element()
+    let shown = Rc::new(Cell::new(true));
+    let cx = host(cx, {
+        let shown = shown.clone();
+        move |window, cx| {
+            let image = shown
+                .get()
+                .then(|| window.use_asset::<TestCover>(&url(1), cx).flatten())
+                .flatten();
+            div()
+                .size(px(40.))
+                .children(image.map(|image| img(image).size_full()))
+                .into_any_element()
+        }
     });
     cx.run_until_parked();
     redraw(cx);
@@ -170,7 +177,10 @@ fn a_released_cover_takes_its_texture_with_it(cx: &mut TestAppContext) {
     // As `release_unused` runs: deferred, outside any window's update.
     cx.update(|_, cx| cx.defer(|cx| release::<TestCover>(&url(1), None, cx)));
     cx.run_until_parked();
-    assert!(!cx.update(|window, cx| {
-        cx.has_asset::<TestCover>(&url(1)) || window.has_image_atlas_entry(&image)
-    }));
+    assert!(!cx.update(|_, cx| cx.has_asset::<TestCover>(&url(1))));
+    // GPUI keeps a texture the last frame painted until a frame doesn't.
+    shown.set(false);
+    redraw(cx);
+    cx.run_until_parked();
+    assert!(!cx.update(|window, _| window.has_image_atlas_entry(&image)));
 }

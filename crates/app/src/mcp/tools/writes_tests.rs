@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
-    AnyView, AppContext as _, Context, Entity, IntoElement, Render, TestAppContext,
-    VisualTestContext, Window, div,
+    AnyView, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, TestAppContext, VisualTestContext, Window, div,
 };
 use hardcover_core::mcp::catalogue;
 use hardcover_core::mcp::link::{CallReply, ClientInfo, ErrorKind};
@@ -1341,10 +1341,11 @@ fn progress_left_out_after_the_call_ended_tells_the_reader(cx: &mut TestAppConte
     );
 }
 
-/// A question whose call ends while focus is on the dialog itself (its
-/// shell, not a button) still closes: it is the dialog in front.
+/// A question whose call ends under the reader's own dialog closes by its
+/// id: the reader's dialog stays open, focus where the reader had it, and
+/// nothing changes.
 #[gpui_kit::test]
-fn a_question_closes_with_focus_on_the_dialog_itself(cx: &mut TestAppContext) {
+fn an_ended_question_under_the_readers_dialog_closes(cx: &mut TestAppContext) {
     let (ws, cx) = workspace(cx);
     let soon = Instant::now() + Duration::from_secs(1);
     let slot = start(
@@ -1354,102 +1355,35 @@ fn a_question_closes_with_focus_on_the_dialog_itself(cx: &mut TestAppContext) {
         cx,
     );
     assert!(dialog_open(cx), "the reader is asked");
-    let shell = super::confirm::shown::shell();
-    // The handle kept is the dialog's own: Cancel, which has the focus, is
-    // inside it.
-    cx.update(|window, cx| {
-        assert!(!shell.is_focused(window));
-        assert!(shell.contains_focused(window, cx));
-        shell.focus(window, cx);
-    });
-    redraw(cx);
-    std::thread::sleep(Duration::from_millis(1100));
-    let e = reply(&slot, cx).expect_err("unanswered");
-    assert_eq!(e.kind, ErrorKind::Timeout);
-    assert!(!dialog_open(cx), "the question closed");
-    assert!(entry(DUNE, &ws, cx).is_some());
-}
-
-/// A question whose call ends under the reader's own dialog never closes
-/// the reader's: it stays, saying the request ended, and changes nothing.
-#[gpui_kit::test]
-fn an_ended_question_leaves_the_readers_dialog_open(cx: &mut TestAppContext) {
-    let (ws, cx) = workspace(cx);
-    let soon = Instant::now() + Duration::from_secs(1);
-    let slot = start(
-        "remove_from_library",
-        json!({ "book_id": DUNE }),
-        Some(soon),
-        cx,
-    );
-    assert!(dialog_open(cx), "the reader is asked");
+    let readers = cx.update(|_, cx| cx.focus_handle());
     let drawn = Rc::new(std::cell::Cell::new(0));
     cx.update(|window, cx| {
-        let drawn = drawn.clone();
+        let (drawn, readers) = (drawn.clone(), readers.clone());
         window.open_dialog(cx, move |dialog, _, _| {
             drawn.set(drawn.get() + 1);
-            dialog.title("The reader's own")
+            dialog
+                .title("The reader's own")
+                .child(div().track_focus(&readers).child("Theirs"))
         });
     });
+    cx.update(|window, cx| readers.focus(window, cx));
     redraw(cx);
     std::thread::sleep(Duration::from_millis(1100));
     let e = reply(&slot, cx).expect_err("unanswered");
     assert_eq!(e.kind, ErrorKind::Timeout);
+    settle(cx);
     let before = drawn.get();
     redraw(cx);
     assert!(drawn.get() > before, "the reader's dialog is still open");
+    assert!(
+        cx.update(|window, _| readers.is_focused(window)),
+        "focus stays in the reader's dialog"
+    );
 
-    // The reader closes theirs; the question is still there, ended.
+    // The reader closes theirs: nothing is left, the question went.
     cx.update(|window, cx| window.close_dialog(cx));
     settle(cx);
-    let before = drawn.get();
-    redraw(cx);
-    assert_eq!(drawn.get(), before, "the reader's dialog closed");
-    assert!(dialog_open(cx), "the ended question stays for the reader");
-    cx.update(|window, cx| window.close_dialog(cx));
-    settle(cx);
-    assert!(!dialog_open(cx));
-    assert!(entry(DUNE, &ws, cx).is_some(), "nothing changed");
-    assert!(shown::take().is_empty(), "nothing to announce");
-}
-
-/// An ended question back in front closes from the keyboard: focus comes
-/// back to it when the reader's own dialog closes, though Cancel is gone.
-#[gpui_kit::test]
-fn an_ended_question_closes_from_the_keyboard(cx: &mut TestAppContext) {
-    let (ws, cx) = workspace(cx);
-    for key in ["enter", "escape"] {
-        let soon = Instant::now() + Duration::from_secs(1);
-        let slot = start(
-            "remove_from_library",
-            json!({ "book_id": DUNE }),
-            Some(soon),
-            cx,
-        );
-        assert!(dialog_open(cx), "the reader is asked");
-        cx.update(|window, cx| {
-            window.open_dialog(cx, |dialog, _, _| dialog.title("The reader's own"));
-        });
-        redraw(cx);
-        std::thread::sleep(Duration::from_millis(1100));
-        let e = reply(&slot, cx).expect_err("unanswered");
-        assert_eq!(e.kind, ErrorKind::Timeout);
-
-        // Escape closes the reader's; the ended question is in front.
-        press(cx, "escape");
-        settle(cx);
-        assert!(dialog_open(cx), "the ended question stays for the reader");
-        let shell = super::confirm::shown::shell();
-        cx.update(|window, cx| {
-            assert!(
-                shell.contains_focused(window, cx),
-                "focus is in the question"
-            );
-        });
-        press(cx, key);
-        settle(cx);
-        assert!(!dialog_open(cx), "{key} closes the ended question");
-    }
+    assert!(!dialog_open(cx), "the ended question closed");
     assert!(entry(DUNE, &ws, cx).is_some(), "nothing changed");
     assert!(shown::take().is_empty(), "nothing to announce");
 }

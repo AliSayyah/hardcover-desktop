@@ -9,12 +9,21 @@ publish = false
 # Runs on a sample library instead of your account: for screenshots and
 # trying the app without signing in. See the README.
 demo = ["hardcover-core/demo"]
+# The demo build, driven from a script or a socket by GPUI Kit's driver
+# (`gpui_kit::driver`): clicks, keys, screenshots and recordings of the real
+# window, for a person or an agent checking a change. Only with the demo, so
+# a driven window never holds an account; and only in debug builds, which
+# the driver itself requires. `just drive` runs it.
+driver = ["demo", "gpui-kit/driver"]
 
 [dependencies]
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 fast_image_resize = "6"
-gpui-kit = "0.10"
+gpui-kit = "1.0"
+# The kit's date pickers hold `jiff` dates (`dates::picker_date`). Already in
+# the tree through the kit.
+jiff = "1"
 hardcover-core = { path = "../hardcover-core" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "qoi"] }
 # The bounds for what the library cache keeps beside the library
@@ -22,8 +31,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 serde = "1"
 # The assistants' tool answers (`mcp`). Already in the tree.
 serde_json = "1"
-# Already in the tree through GPUI's text system: right-to-left text is laid
-# out by the bidirectional algorithm (`bidi.rs`), with mirrored brackets.
+# Right-to-left text is laid out by the bidirectional algorithm (`bidi.rs`),
+# already in the tree through GPUI's text system, with mirrored brackets (a
+# small table of our own since GPUI 0.3 dropped rustybuzz).
 unicode-bidi = "0.3"
 unicode-bidi-mirroring = "0.4"
 # `ui_scale`: GPUI's Wayland display is a v5 uuid of the output's name.
@@ -44,12 +54,8 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [dev-dependencies]
-# GPUI's test support, for the shared components' tests (`ui/`). Turned on in
-# the crates themselves: gpui-kit's own `test-support` feature names the
-# optional GPUI Fast backend, which then can't be resolved beside this one.
-gpui-base = { version = "0.10", features = ["test-support"] }
-gpui-component = { version = "0.10", features = ["test-support"] }
-gpui-pre = { version = "=0.3.12", features = ["test-support"] }
+# GPUI's test support, for the shared components' tests (`ui/`).
+gpui-kit = { version = "1.0", features = ["test-support"] }
 # The demo client, for the library model's sync tests.
 hardcover-core = { path = "../hardcover-core", features = ["demo"] }
 tempfile = "3"

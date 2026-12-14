@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::calendar::Date as CalendarDate;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -296,7 +295,7 @@ impl YourReview {
         Draft {
             text: self.text.read(cx).value().to_string(),
             spoilers: self.spoilers,
-            date: self.date.read(cx).date().start(),
+            date: crate::dates::picked(self.date.read(cx).date()),
         }
     }
 
@@ -335,7 +334,7 @@ impl YourReview {
             }
         });
         self.date.update(cx, |s, cx| {
-            s.set_date(CalendarDate::Single(draft.date), window, cx);
+            s.set_date(crate::dates::picker_date(draft.date), window, cx);
         });
         self.spoilers = draft.spoilers;
         self.editing = Some((id, base));

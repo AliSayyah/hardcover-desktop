@@ -276,14 +276,6 @@ struct RowRing {
     color: Hsla,
 }
 
-impl IntoElement for RowRing {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for RowRing {
     type RequestLayoutState = ();
     type PrepaintState = ();

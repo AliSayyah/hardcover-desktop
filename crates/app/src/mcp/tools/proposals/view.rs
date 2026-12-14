@@ -98,6 +98,15 @@ impl ProposalRows {
 }
 
 /// "Status", "Rating": what kind of change a row is, before its words.
+/// Whether the row's checkbox shows checked.
+fn is_checked(item: &Item, plan: &Plan) -> bool {
+    match &item.outcome {
+        Outcome::Pending => item.approved && checkable(plan),
+        Outcome::Skipped | Outcome::Already => false,
+        _ => item.approved,
+    }
+}
+
 fn kind_label(kind: &ChangeKind) -> Option<&'static str> {
     match kind {
         ChangeKind::AddToLibrary { .. } | ChangeKind::SetStatus { .. } => Some("Status"),
@@ -181,6 +190,28 @@ enum Tone {
 impl ListDelegate for ProposalRows {
     type Item = ListItem;
 
+    /// The row's accessible name: the kit names the row that carries the
+    /// list item role from here, not from the `ListItem`.
+    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+        let index = self.index(ix)?;
+        let item = self.shown.items.get(index)?;
+        let plan = self.shown.plans.get(index)?;
+        let (words, _, _) = row_words(item, plan, self.shown.state?);
+        let label = kind_label(&item.change.kind);
+        Some(
+            format!(
+                "{}{words}, {}",
+                label.map(|l| format!("{l}: ")).unwrap_or_default(),
+                if is_checked(item, plan) {
+                    "checked"
+                } else {
+                    "not checked"
+                }
+            )
+            .into(),
+        )
+    }
+
     fn sections_count(&self, _: &App) -> usize {
         self.shown.groups.len()
     }
@@ -256,11 +287,7 @@ impl ListDelegate for ProposalRows {
         let (words, caption, tone) = row_words(item, plan, state);
         let reviewing = state == State::AwaitingReview;
         let can_check = reviewing && checkable(plan);
-        let checked = match &item.outcome {
-            Outcome::Pending => item.approved && checkable(plan),
-            Outcome::Skipped | Outcome::Already => false,
-            _ => item.approved,
-        };
+        let checked = is_checked(item, plan);
         let palette = colors(cx);
         let ink = match tone {
             Tone::Muted => palette.fg_muted,
@@ -271,18 +298,12 @@ impl ListDelegate for ProposalRows {
             _ => palette.fg_muted,
         };
         let label = kind_label(&item.change.kind);
-        let name = format!(
-            "{}{words}, {}",
-            label.map(|l| format!("{l}: ")).unwrap_or_default(),
-            if checked { "checked" } else { "not checked" }
-        );
         let content = h_flex();
         #[cfg(test)]
         let content = content.debug_selector(move || format!("proposal-row-{index}"));
         Some(
             ListItem::new(("proposed-change", index))
                 .list_row(focused, cx)
-                .accessibility_label(name)
                 .disabled(!can_check && reviewing)
                 .child(
                     content

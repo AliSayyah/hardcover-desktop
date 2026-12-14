@@ -21,7 +21,7 @@ use std::rc::Rc;
 use gpui_kit::component::{Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     App, BorderStyle, Bounds, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyBinding, ParentElement as _, Path, Pixels, RenderOnce, Role, SharedString,
+    KeyBinding, ParentElement as _, PathBuilder, Pixels, RenderOnce, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, actions, canvas, div, point,
     prelude::FluentBuilder as _, px, quad, rems, transparent_black,
 };
@@ -240,14 +240,15 @@ fn paint_art(bounds: Bounds<Pixels>, light: &Palette, dark: &Palette, window: &m
                 Some(line) => clip_right_of(&shape, line),
                 None => shape,
             };
-            let Some((first, rest)) = shape.split_first() else {
+            if shape.len() < 3 {
                 continue;
-            };
-            let mut path = Path::new(to_window(*first));
-            for p in rest {
-                path.line_to(to_window(*p));
             }
-            window.paint_path(path, color);
+            let points: Vec<_> = shape.iter().map(|p| to_window(*p)).collect();
+            let mut path = PathBuilder::fill();
+            path.add_polygon(&points, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
         }
     }
     // An edge that holds on any fill, in either mode.

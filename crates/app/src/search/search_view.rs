@@ -350,6 +350,12 @@ fn library_status(library: usize, total: u32, duplicates: u32) -> SharedString {
 impl<T: SearchHit> ListDelegate for ResultsDelegate<T> {
     type Item = ListItem;
 
+    /// The row's accessible name: the kit names the row that carries the
+    /// list item role from here, not from the `ListItem`.
+    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+        Some(self.hit_at(ix)?.name())
+    }
+
     fn sections_count(&self, _: &App) -> usize {
         1 + usize::from(self.has_library())
     }
@@ -395,12 +401,7 @@ impl<T: SearchHit> ListDelegate for ResultsDelegate<T> {
             .row(self.model.read(cx))
             .selected(selected)
             .compact(self.compact.get());
-        Some(
-            ListItem::new(hit.row_id())
-                .list_row(focused, cx)
-                .accessibility_label(hit.name())
-                .child(row),
-        )
+        Some(ListItem::new(hit.row_id()).list_row(focused, cx).child(row))
     }
 
     fn set_selected_index(
