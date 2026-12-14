@@ -1712,7 +1712,9 @@ commit that fixes it.
 - Menus (`PopupMenu`) and the Select dropdown round at 6, not 8, and use
   the kit's own shadow, not `shadow-popover`.
 - Menu items are 26 high (one every 28), not 32, with 12 px icons, not 16:
-  the menu sets both itself.
+  the menu sets the height itself. An icon given its own size keeps it, but
+  the check mark and an empty icon slot stay 12, so 16 px icons would need
+  every item of a menu sized; the app hasn't done that.
 - A menu's separator is a 2 px rule, not a hairline, and runs to the
   menu's edges, so menus keep to as few groups as they can.
 - Menu items hover at 10% in dark mode: the kit's `accent` serves both menu
@@ -1721,13 +1723,18 @@ commit that fixes it.
   kit's small shadow: a shadow on a control.
 - A small segment pads its label 10, not 8.
 - A disabled switch fades its track, not its thumb.
-- A radio's circle takes no style from outside: unchecked and disabled, it
-  is faint, most in dark mode. Settings shows a theme or mode fixed by
+- A radio's circle takes no style from outside: its unchecked outline is
+  `fg-muted`, halved when disabled, so an unchecked disabled radio is
+  faint, most in dark mode. Settings shows a theme or mode fixed by
   `HARDCOVER_THEME` as text rather than disabled controls; a form's radios are disabled only while it saves.
 - The `DatePicker`'s field stays paper.
-- A dialog's own body scroller doesn't keep keyboard focus in view. A
+- A dialog's own body scroller keeps only the kit's controls in view, not
+  the app's components, and gives its children no height of their own. A
   dialog that can outgrow the window (Settings) scrolls its body itself,
   with the kit's 16 px side padding put back inside it.
+- A dialog moves focus to its first control as it opens, unless the app
+  focuses one itself (a confirmation focuses Cancel): a kit button there
+  shows its ring only after keyboard input.
 - Only the newest dialog can be closed: the kit's `close_dialog` takes no
   dialog. An assistant's question whose call ended while the reader's own
   dialog is over it stays open, saying the request has ended, until the
@@ -1739,16 +1746,8 @@ commit that fixes it.
   rows, text buttons and components draw 2.
 - Some of the kit's own measures are px, so they don't follow the
   interface scale (`ui_scale`) and look a little small at 1.25: a chart's
-  labels (Stats, the goal's months) are a fixed 10 px; a segmented tab
-  bar's height and padding (Search's tabs, Trending's periods, the progress
-  dialog's units); a dialog's margins.
-- The kit's buttons and switches show their ring whenever they hold focus,
-  not only after keyboard input. A press never focuses one, so this shows
-  only where focus is handed to it after a pointer action: a menu closing
-  onto its trigger, a dialog closing onto its opener, Back. Buttons whose
-  focus the app keeps (`ui::kit::KeyboardRing`: the alert footers, and the
-  book view's buttons focus is handed to after an in-place change) follow
-  the rule; a switch can't be given a handle.
+  labels (Stats, the goal's months) are a fixed 10 px, and a dialog's
+  margins.
 - Empty-state icons are Lucide's, at stroke 2, not 1.5.
 - A list's rows are one height: the kit's list measures one row and sizes
   every row from it. A list whose rows may carry a reason (an assistant's

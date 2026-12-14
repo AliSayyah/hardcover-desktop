@@ -108,7 +108,7 @@ app.run(move |cx| {
     gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
         cx.new(|cx| Workspace::new(window, cx))
     })
-    .expect("failed to open window");
+    .detach_and_log_err(cx);
 });
 ```
 
@@ -907,5 +907,5 @@ Before opening a change for review, confirm that:
 - tests prove behavior at the appropriate layer;
 - formatting, Clippy, targeted tests, and relevant examples pass.
 
-See [Getting Started](./getting-started.md) for application setup and the
+See [Getting Started](https://gpui-kit.com/docs/getting-started) for application setup and the
 component pages for current API details.
