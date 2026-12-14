@@ -6,11 +6,17 @@
 //! - [`RaisedField`]: an `Input` or `Select` on `raised` (the kit paints
 //!   inputs paper in light mode and a tint of the outline in dark).
 //! - [`open_dialog`] and [`open_alert_dialog`]: dialogs on `raised` with
-//!   `shadow-popover` (the kit paints them paper, with its own shadow). A dialog stays open on Enter unless it says
-//!   otherwise (`on_ok`): Enter in a field is the field's (a form submits
-//!   from `InputEvent::PressEnter`), so a failed save keeps the dialog, its
-//!   input and its error. A confirmation is 384 wide and opens with focus on
-//!   Cancel, so Enter never runs a destructive command by accident.
+//!   `shadow-popover` (the kit paints them paper, with its own shadow). A
+//!   dialog stays open on Enter unless it says otherwise (`on_ok`): Enter in
+//!   a field is the field's (a form submits from `InputEvent::PressEnter`),
+//!   so a failed save keeps the dialog, its input and its error. A
+//!   confirmation is 384 wide and opens with focus on Cancel, so Enter never
+//!   runs a destructive command by accident. The kit moves focus to a new
+//!   dialog's first control unless the app focuses something in its first
+//!   build. Each returns the kit's `DialogId`: a dialog closed from outside
+//!   (the list form after its save, an assistant's question whose call
+//!   ended) closes by it (`window.close_dialog_by_id`), also under a dialog
+//!   opened over it, which keeps focus.
 //! - [`bind_keys`]: Enter on a focused button in a dialog presses that
 //!   button, as Space does, instead of the kit's dialog-wide Confirm; so
 //!   does Enter on a row's own button in a list ([`row_action`]), instead of
@@ -22,14 +28,7 @@
 //!   goes, never `.small()`. A small segmented bar's segments are
 //!   [`small_tab`]s.
 //! - [`Alert`], built by [`open_alert_dialog`]: the app's own footer, whose
-//!   buttons take focus by handle and show the ring only after keyboard
-//!   input ([`KeyboardRing`]).
-//! - [`close_own_dialog`]: a dialog that closes itself after an awaited
-//!   save (the list form) closes only while it is the one in front; the
-//!   kit's `close_dialog` closes the newest, whichever that is.
-//! - [`open_alert_dialog_closable`] and [`close_alert_in_front`]: a
-//!   confirmation closed from outside (an assistant's question whose call
-//!   ended) closes only while focus is inside it.
+//!   buttons take focus by handle ([`KeyboardRing`]).
 //! - [`OnTextSpine`]: a quiet button (ghost, or a danger label) that starts a
 //!   line puts its label, not its padding, on the content's leading edge.
 //! - [`danger_menu_item`]: a destructive menu command ("Delete read…") in
@@ -45,10 +44,13 @@
 //! - **Menus** (`PopupMenu`: dropdown and context menus) and the **Select
 //!   dropdown** take no style from outside: they round at 6, not 8, and keep
 //!   the kit's shadow, not `shadow-popover`.
-//! - **Menu items** are 26 high (one every 28 with the gap), not 32, and
-//!   their icons are 12, not 16: the menu sets both itself. An element item
-//!   only gets a minimum height, and rebuilding every item as one would lose
-//!   the kit's icon slot, check marks and key hints, and mix two heights.
+//! - **Menu items** are 26 high (one every 28 with the gap), not 32: the
+//!   menu sets it itself. An element item only gets a minimum height, and
+//!   rebuilding every item as one would lose the kit's icon slot, check
+//!   marks and key hints, and mix two heights. Their icons are 12, not 16:
+//!   an icon given its own size keeps it, but the check mark and an empty
+//!   icon slot stay 12, so 16 would need every item of a menu sized; the
+//!   app hasn't done that.
 //! - **A menu's separator** is a 2 px rule, not a hairline, and runs to the
 //!   menu's edges. Menus keep to as few groups as they can.
 //! - **Menu hover in dark mode** stays at 10%: the kit reads one colour
@@ -61,41 +63,25 @@
 //! - **A small segment** pads its label 10, not the small control's 8: the
 //!   padding sits on an inner box the tab's style doesn't reach.
 //! - **A disabled switch** fades its track only, not its thumb.
-//! - **Radios** draw their outline in `border-strong` and halve it when
-//!   disabled; a style reaches the radio's row, not its circle. An
+//! - **Radios** draw their unchecked outline in `muted_foreground` and halve
+//!   it when disabled; a style reaches the radio's row, not its circle. An
 //!   unchecked disabled radio is faint, most in dark mode, so the app avoids
 //!   one where it can (Settings shows a theme or mode fixed by
 //!   `HARDCOVER_THEME` as a value); a form's radios are disabled only while it saves.
 //! - **`DatePicker`** paints its field on an inner element the style doesn't
 //!   reach, so it stays paper.
-//! - **A dialog's body scroller** (what `.child` adds) doesn't keep keyboard
-//!   focus in view, and leaves its children no height of their own to
-//!   scroll in. A tall dialog (Settings) passes its body as the dialog's
+//! - **A dialog's body scroller** (what `.child` adds) keeps only the kit's
+//!   own controls in view, not the app's components, and leaves its
+//!   children no height of their own to scroll in. A tall dialog (Settings) passes its body as the dialog's
 //!   `content` and scrolls it itself (`ui::reveal`), putting back the kit's
 //!   16 px side padding (`size::DIALOG_KIT_INSET`).
-//! - **Only the newest dialog can be closed**: the kit's `close_dialog`
-//!   takes no dialog, so one under another (an assistant's question under
-//!   the reader's own dialog) can't be closed from outside. It closes when
-//!   it is in front again, or is left to the reader.
 //! - **A notification's action** ("Undo") is built with the kit's own
 //!   `Size::Small` after the app's style, so its label is 14 px, not 12.
 //! - **The kit's focus ring** is 3 px, not the system's 2: its width is a
 //!   private constant. The app's own rows, text buttons and components draw
 //!   2 (`ui::focus`).
 //! - **Px measures** don't follow the interface scale (`ui_scale`): chart
-//!   labels are a fixed 10 px, and a segmented `TabBar`'s height and padding
-//!   and a dialog's margins are px.
-//! - **The kit's buttons and switches show their ring whenever they hold
-//!   focus**, not only after keyboard input: they check only that they are
-//!   focused. A press never focuses them, so the ring shows where focus is
-//!   handed to one after a pointer action: a menu closing onto its trigger,
-//!   a dialog closing onto the button that opened it, Back returning to the
-//!   control that opened the page. A button that takes its focus from a
-//!   handle the app keeps follows the rule ([`KeyboardRing`]: the alert
-//!   footers, and the book view's buttons focus is handed to: the status,
-//!   "more" and read menus' triggers, the panel's button, "Add to library",
-//!   "Add a past read…" and the Notes and review openers); a switch can't
-//!   be given one.
+//!   labels are a fixed 10 px, and a dialog's margins are px.
 //! - **Empty-state icons** are Lucide's fixed SVGs, drawn at stroke 2, not
 //!   the system's 1.5.
 //! - **A list's rows are one height**: the kit's `List` measures one row
@@ -108,7 +94,7 @@
 use gpui_kit::base::FocusableExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::{Dialog, DialogContent, DialogFooter};
+use gpui_kit::component::dialog::{Dialog, DialogContent, DialogFooter, DialogId};
 use gpui_kit::component::list::{List, ListDelegate, ListState};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle, ScrollbarThumbStyle};
@@ -299,44 +285,20 @@ pub fn open_dialog(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
-) {
+) -> DialogId {
     window.open_dialog(cx, move |dialog, window, cx| {
         let palette = colors(cx);
         build(dialog.on_ok(|_, _, _| false), window, cx)
             .bg(palette.raised)
             .shadow(palette.shadow_popover())
-    });
-}
-
-/// Whether the dialog holding `content` (a handle its content tracks on its
-/// root) is the one in front: focus is in the content, on the dialog around
-/// it, or nowhere. A dialog opened over it takes focus into itself.
-///
-/// The kit closes only the newest dialog (`close_dialog`), so a dialog that
-/// closes itself after an awaited save checks this first, and waits for
-/// focus to come back otherwise ([`close_own_dialog`]).
-pub fn dialog_in_front(content: &FocusHandle, window: &Window, cx: &mut App) -> bool {
-    window.focused(cx).is_none()
-        || content.contains_focused(window, cx)
-        || content.within_focused(window, cx)
-}
-
-/// Closes the dialog holding `content` if it is in front
-/// ([`dialog_in_front`]) and returns `true`; otherwise leaves every dialog
-/// open and returns `false`, and the caller closes it once focus comes back
-/// into it (`cx.on_focus_in(content, ..)`).
-pub fn close_own_dialog(content: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
-    let in_front = dialog_in_front(content, window, cx);
-    if in_front {
-        window.close_dialog(cx);
-    }
-    in_front
+    })
 }
 
 /// A button that takes its focus from `handle`, a handle the app keeps, so
-/// the app can focus it, and that shows the kit's ring only after keyboard
-/// input, like the app's own controls (`ui::focus`). The kit's buttons
-/// otherwise show it whenever they hold focus (Kit limits).
+/// the app can focus it (the alert footers, and the book view's buttons
+/// focus is handed to after an in-place change). Its ring shows only after
+/// keyboard input, as the app's own controls decide it (`ui::focus`); the
+/// kit's buttons check the same since 1.0.
 pub trait KeyboardRing: Sized {
     fn keyboard_ring(self, handle: &FocusHandle, window: &Window) -> Self;
 }
@@ -455,8 +417,8 @@ pub fn open_alert_dialog(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
-) {
-    open_alert(window, cx, build, AlertFocus::Cancel);
+) -> DialogId {
+    open_alert(window, cx, build, AlertFocus::Cancel)
 }
 
 /// [`open_alert_dialog`] for a confirmation that isn't destructive ("Install"
@@ -465,34 +427,8 @@ pub fn open_alert_dialog_on_result(
     window: &mut Window,
     cx: &mut App,
     build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
-) {
-    open_alert(window, cx, build, AlertFocus::Result);
-}
-
-/// [`open_alert_dialog`] for an opener that may have to close it from
-/// outside (an assistant's question whose call ended): returns the dialog's
-/// own focus handle, for [`close_alert_in_front`]. The kit focuses a new
-/// dialog's shell as it opens it, and every element in the dialog is inside
-/// that shell.
-pub fn open_alert_dialog_closable(
-    window: &mut Window,
-    cx: &mut App,
-    build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
-) -> Option<FocusHandle> {
-    open_alert(window, cx, build, AlertFocus::Cancel);
-    window.focused(cx)
-}
-
-/// Closes the alert whose shell is `shell` ([`open_alert_dialog_closable`])
-/// if focus is inside it, so it is the dialog in front, and returns `true`.
-/// Otherwise it closes nothing: the kit closes only the newest dialog, which
-/// may then be the reader's own, opened over it.
-pub fn close_alert_in_front(shell: &FocusHandle, window: &mut Window, cx: &mut App) -> bool {
-    let in_front = shell.contains_focused(window, cx);
-    if in_front {
-        window.close_dialog(cx);
-    }
-    in_front
+) -> DialogId {
+    open_alert(window, cx, build, AlertFocus::Result)
 }
 
 fn open_alert(
@@ -500,7 +436,7 @@ fn open_alert(
     cx: &mut App,
     build: impl Fn(Alert, &mut Window, &mut App) -> Alert + 'static,
     focus: AlertFocus,
-) {
+) -> DialogId {
     let cancel_focus = cx.focus_handle();
     let ok_focus = cx.focus_handle();
     // The kit focuses the dialog's shell as it opens; initial focus is set
@@ -515,11 +451,6 @@ fn open_alert(
         };
         if first_build.replace(false) {
             target.focus(window, cx);
-        } else if alert.cancel.is_none() && cancel_focus.is_focused(window) {
-            // Cancel went (an assistant's question whose request ended), and
-            // focus came back to it as a dialog over this one closed: the one
-            // button left takes it, so the keyboard still reaches the alert.
-            ok_focus.focus(window, cx);
         }
         let cancel = alert.cancel.map(|label| {
             Button::new("alert-cancel")
@@ -553,7 +484,7 @@ fn open_alert(
             .footer(DialogFooter::new().children(cancel).child(ok))
             .bg(raised)
             .shadow(shadow)
-    });
+    })
 }
 
 /// The thumb of a [`gutter_scrollbar`]: 4 wide, 1 in from the edge, so it

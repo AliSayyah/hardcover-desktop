@@ -10,12 +10,10 @@
 //! One question shows at a time. Others wait their turn in order, as do
 //! they all while the reader has a dialog of their own open, each until its
 //! call's `ask_by`, which leaves the write after it time within the call. A
-//! question whose call is cancelled or runs out of time is closed while it
-//! is the dialog in front (focus is in it); under the reader's own dialog
-//! it stays, saying the request has ended, with one button that closes it,
-//! and keeps later questions waiting until the reader does. One still
-//! waiting is dropped. The queue owns the dialog, since a handler's task is
-//! dropped when its call is cancelled.
+//! question whose call is cancelled or runs out of time is closed by its
+//! `DialogId`, also under a dialog the reader opened over it, which keeps
+//! focus. One still waiting is dropped. The queue owns the dialog, since a
+//! handler's task is dropped when its call is cancelled.
 //!
 //! For an assistant set to change without asking in Settings (its own mode,
 //! else "Make changes without asking": [`super::mode`]) nothing is shown:
@@ -23,9 +21,7 @@
 //! about fails as before, and the change goes ahead with only its
 //! notification.
 
-use std::cell::Cell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -39,7 +35,7 @@ use hardcover_core::prefs::AssistantMode;
 use super::CallContext;
 use super::mode::mode_of;
 use crate::shell::raise_window;
-use crate::ui::kit::{close_alert_in_front, open_alert_dialog_closable};
+use crate::ui::kit::open_alert_dialog;
 
 /// What a question asks, in the app's own words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,22 +227,16 @@ async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
         Err(e) => return send(Err(e)),
     };
     let confirmed = Arc::new(AtomicBool::new(false));
-    // Set once the call no longer waits: the question then says so, and its
-    // one button only closes it.
-    let ended = Rc::new(Cell::new(false));
     let title = question.asked_by(&who);
     let opened = cx.update(|cx| {
         raise_window(cx);
         window.update(cx, |_, window, cx| {
             let title = title.clone();
-            let (confirmed, ended, question) = (confirmed.clone(), ended.clone(), question.clone());
-            open_alert_dialog_closable(window, cx, move |alert, _, _| {
-                let alert = alert.title(title.clone());
-                if ended.get() {
-                    return alert.description(ENDED).ok_text("Close");
-                }
+            let (confirmed, question) = (confirmed.clone(), question.clone());
+            open_alert_dialog(window, cx, move |alert, _, _| {
                 let confirmed = confirmed.clone();
                 alert
+                    .title(title.clone())
                     .description(question.description.clone())
                     .confirm()
                     .ok_text(question.ok)
@@ -262,26 +252,13 @@ async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
             })
         })
     });
-    let Ok(shell) = opened else {
+    let Ok(dialog) = opened else {
         return send(Err(CallError::failed(WINDOW_CLOSED)));
     };
-    #[cfg(test)]
-    shown::SHELL.with_borrow_mut(|last| last.clone_from(&shell));
-    // The question closes only while it is the dialog in front (focus is
-    // in it): the kit closes the newest dialog, which may be the reader's
-    // own, opened over it. Otherwise it stays, saying the request ended.
+    // By its id: a dialog the reader opened over it stays, and keeps focus.
     let close = |cx: &mut AsyncApp| {
-        ended.set(true);
-        let _ = cx.update(|cx| {
-            window.update(cx, |_, window, cx| {
-                let closed = shell
-                    .as_ref()
-                    .is_some_and(|shell| close_alert_in_front(shell, window, cx));
-                if !closed {
-                    window.refresh();
-                }
-            })
-        });
+        let _ = cx
+            .update(|cx| window.update(cx, |_, window, cx| window.close_dialog_by_id(dialog, cx)));
     };
     loop {
         executor.timer(POLL).await;
@@ -291,8 +268,8 @@ async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
             return send(Ok(title));
         }
         // The question is the oldest dialog open (it opens only when none
-        // is, and a dialog under another can't be closed), so with none
-        // open it went: Cancel or Escape. A window that went is no answer.
+        // is, and only Cancel or Escape close it while it waits), so with
+        // none open it went that way. A window that went is no answer.
         let open = cx.update(|cx| window.update(cx, |_, window, cx| window.has_active_dialog(cx)));
         match open {
             Err(_) => return send(Err(CallError::failed(WINDOW_CLOSED))),
@@ -306,26 +283,6 @@ async fn ask_one(waiting: Waiting, cx: &mut AsyncApp) {
             close(cx);
             return send(Err(CallError::new(ErrorKind::Timeout, UNANSWERED)));
         }
-    }
-}
-
-/// What a question says once its call stopped waiting.
-pub const ENDED: &str = "This request has ended, so nothing changed.";
-
-/// The last question's shell, for the tests.
-#[cfg(test)]
-pub mod shown {
-    use std::cell::RefCell;
-
-    use gpui_kit::FocusHandle;
-
-    thread_local! {
-        pub static SHELL: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
-    }
-
-    /// The shell of the question shown last.
-    pub fn shell() -> FocusHandle {
-        SHELL.with_borrow(|shell| shell.clone().expect("a question was shown"))
     }
 }
 
