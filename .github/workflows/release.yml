@@ -24,7 +24,7 @@ env:
 jobs:
   build:
     name: Build x86_64 tarball and AppImage
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     # Building on the oldest supported Ubuntu keeps the glibc floor at 2.35.
     container: ubuntu:22.04
@@ -61,7 +61,7 @@ jobs:
     name: Publish GitHub release
     needs: build
     if: github.ref_type == 'tag'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: write
