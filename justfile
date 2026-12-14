@@ -56,11 +56,11 @@ gallery theme="":
 drive socket="":
     @if [[ -n "$1" ]]; then export GPUI_KIT_DRIVER="socket:$1"; else export GPUI_KIT_DRIVER=stdin; fi; GPUI_KIT_DRIVER_SIZE=1200x800 HARDCOVER_UI_SCALE=1 HARDCOVER_NO_UPDATE_CHECK=1 cargo run -q -p {{ app }} --features driver
 
-# Send driver commands to a running `just drive <socket>`, one per argument (or stdin), printing a JSON reply each, e.g. `just drive-send /tmp/hc.sock 'click label:Search' 'type dune'`
+# Send driver commands to a running `just drive <socket>`, one per argument (or stdin), printing a JSON reply each (waiting up to 2 minutes after the last), e.g. `just drive-send /tmp/hc.sock 'click label:Search' 'type dune'`
 [group('run')]
 drive-send socket *commands:
     @command -v socat >/dev/null || { echo "drive-send needs socat" >&2; exit 1; }
-    @s="$1"; shift; if (( $# )); then printf '%s\n' "$@"; else cat; fi | socat - "UNIX-CONNECT:$s"
+    @s="$1"; shift; if (( $# )); then printf '%s\n' "$@"; else cat; fi | socat -t 120 - "UNIX-CONNECT:$s"
 
 # Debug build of the app
 [group('build')]
