@@ -31,8 +31,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 serde = "1"
 # The assistants' tool answers (`mcp`). Already in the tree.
 serde_json = "1"
-# Already in the tree through GPUI's text system: right-to-left text is laid
-# out by the bidirectional algorithm (`bidi.rs`), with mirrored brackets.
+# Right-to-left text is laid out by the bidirectional algorithm (`bidi.rs`),
+# already in the tree through GPUI's text system, with mirrored brackets (a
+# small table of our own since GPUI 0.3 dropped rustybuzz).
 unicode-bidi = "0.3"
 unicode-bidi-mirroring = "0.4"
 # `ui_scale`: GPUI's Wayland display is a v5 uuid of the output's name.
