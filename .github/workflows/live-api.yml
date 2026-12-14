@@ -33,7 +33,7 @@ jobs:
     # Only master of this repository has the test account's token; a fork's
     # schedule never runs it.
     if: github.ref == 'refs/heads/master' && github.repository == 'AliSayyah/hardcover-desktop'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # About 20 minutes to build from a cold cache and 5 to run.
     timeout-minutes: 45
     container: ubuntu:22.04
@@ -78,7 +78,7 @@ jobs:
     # the checks never ran), but not when the run was cancelled or skipped.
     if: ${{ !cancelled() && needs.live-api.result != 'skipped' }}
     # gh is on the runner image.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read

@@ -21,7 +21,7 @@
 //! left out of a vibe ("Never recommend…") goes from its books at once,
 //! where Hardcover drops it only at the next build (see `vibes`).
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde_json::{Map, Value, json};
 
 use super::state::{Entry, Goal, Length, List, ListRow, Read, Review, State, read_length};
@@ -108,7 +108,7 @@ pub(super) fn only(object: &Map<String, Value>, known: &[&str]) -> Result<(), St
     }
 }
 
-fn date(value: &Value) -> Result<Option<NaiveDate>, String> {
+fn date(value: &Value) -> Result<Option<Date>, String> {
     match value {
         Value::Null => Ok(None),
         Value::String(s) => s
@@ -171,8 +171,8 @@ fn insert_user_book(state: &mut State, object: &Value) -> Result<Value, String> 
             .iter_mut()
             .find(|e| e.book == book)
             .expect("found above");
-        set_status(entry, status, day.unwrap_or(now.date_naive()), read_id);
-        entry.updated_at = now.to_utc();
+        set_status(entry, status, day.unwrap_or(now.date()), read_id);
+        entry.updated_at = now.timestamp();
         return Ok(json!({ "insert_user_book": user_book_payload(entry) }));
     }
     let id = state.new_id();
@@ -181,8 +181,8 @@ fn insert_user_book(state: &mut State, object: &Value) -> Result<Value, String> 
         book,
         status: 0,
         rating: None,
-        date_added: now.date_naive(),
-        updated_at: now.to_utc(),
+        date_added: now.date(),
+        updated_at: now.timestamp(),
         privacy: object
             .get("privacy_setting_id")
             .and_then(Value::as_i64)
@@ -193,7 +193,7 @@ fn insert_user_book(state: &mut State, object: &Value) -> Result<Value, String> 
         review: Review::default(),
     };
     let read_id = state.new_id();
-    set_status(&mut entry, status, day.unwrap_or(now.date_naive()), read_id);
+    set_status(&mut entry, status, day.unwrap_or(now.date()), read_id);
     let payload = user_book_payload(&entry);
     state.library.push(entry);
     Ok(json!({ "insert_user_book": payload }))
@@ -219,13 +219,13 @@ fn update_user_book(state: &mut State, id: i64, object: &Value) -> Result<Value,
         return Ok(json!({ "update_user_book": refused("Library entry not found.") }));
     };
     if let Some(status) = object.get("status_id").and_then(Value::as_i64) {
-        set_status(entry, status, day.unwrap_or(now.date_naive()), read_id);
+        set_status(entry, status, day.unwrap_or(now.date()), read_id);
     }
     if let Some(rating) = object.get("rating") {
         entry.rating = rating.as_f64();
         // A bare rating means "I read this".
         if entry.rating.is_some() && !object.contains_key("status_id") {
-            set_status(entry, READ, now.date_naive(), read_id);
+            set_status(entry, READ, now.date(), read_id);
         }
     }
     if let Some(edition) = object.get("edition_id") {
@@ -238,12 +238,12 @@ fn update_user_book(state: &mut State, id: i64, object: &Value) -> Result<Value,
     if let Some(privacy) = object.get("privacy_setting_id").and_then(Value::as_i64) {
         entry.privacy = privacy;
     }
-    entry.updated_at = now.to_utc();
+    entry.updated_at = now.timestamp();
     Ok(json!({ "update_user_book": user_book_payload(entry) }))
 }
 
 /// A status change's `user_date`: the day of the read it starts or finishes.
-fn user_date(object: &Map<String, Value>) -> Result<Option<NaiveDate>, String> {
+fn user_date(object: &Map<String, Value>) -> Result<Option<Date>, String> {
     match object.get("user_date") {
         None | Some(Value::Null) => Ok(None),
         Some(day) => day
@@ -257,7 +257,7 @@ fn user_date(object: &Map<String, Value>) -> Result<Option<NaiveDate>, String> {
 /// Moves `entry` to `status`. Currently Reading starts a read on `today`;
 /// Read finishes the open read on it, at its end, or adds one finished then.
 /// The same status changes nothing.
-fn set_status(entry: &mut Entry, status: i64, today: NaiveDate, new_read: i64) {
+fn set_status(entry: &mut Entry, status: i64, today: Date, new_read: i64) {
     if entry.status == status {
         return;
     }
@@ -298,7 +298,7 @@ fn open_read(entry: &Entry) -> Option<usize> {
 }
 
 /// Finishes read `ix` today, its progress at the end.
-fn finish(entry: &mut Entry, ix: usize, today: NaiveDate) {
+fn finish(entry: &mut Entry, ix: usize, today: Date) {
     let length = read_length(entry, &entry.reads[ix]);
     let read = &mut entry.reads[ix];
     read.finished = Some(today);
@@ -393,10 +393,10 @@ fn write_read(state: &mut State, target: ReadTarget, fields: &Value) -> Result<V
             None => false,
         };
     if at_end {
-        entry.reads[ix].finished = Some(now.date_naive());
+        entry.reads[ix].finished = Some(now.date());
         entry.status = READ;
     }
-    entry.updated_at = now.to_utc();
+    entry.updated_at = now.timestamp();
     let read = &entry.reads[ix];
     let mut written = super::read(entry, read);
     written["user_book_id"] = json!(entry.id);
@@ -405,7 +405,7 @@ fn write_read(state: &mut State, target: ReadTarget, fields: &Value) -> Result<V
 }
 
 fn delete_read(state: &mut State, id: i64) -> Value {
-    let now = state.clock.now().to_utc();
+    let now = state.clock.now().timestamp();
     let deleted = state.library.iter_mut().find_map(|e| {
         let ix = e.reads.iter().position(|r| r.id == id)?;
         e.reads.remove(ix);
@@ -436,7 +436,7 @@ fn update_review(state: &mut State, vars: &Value) -> Result<Value, String> {
         return Ok(json!({ "update_user_book": refused("Library entry not found.") }));
     };
     if let Some(status) = vars["statusId"].as_i64() {
-        set_status(entry, status, now.date_naive(), read_id);
+        set_status(entry, status, now.date(), read_id);
     }
     // Hardcover ignores null or empty Markdown and keeps the review.
     if let Some(markdown) = text(&vars["markdown"]) {
@@ -445,9 +445,9 @@ fn update_review(state: &mut State, vars: &Value) -> Result<Value, String> {
         entry.review.spoilers = vars["spoilers"].as_bool().unwrap_or(false);
         entry.review.reviewed_at = date(&vars["reviewedAt"])?
             .or(entry.review.reviewed_at)
-            .or(Some(now.date_naive()));
+            .or(Some(now.date()));
     }
-    entry.updated_at = now.to_utc();
+    entry.updated_at = now.timestamp();
     Ok(reviewed_payload(entry))
 }
 
@@ -459,14 +459,14 @@ fn delete_review(state: &mut State, vars: &Value) -> Result<Value, String> {
         return Ok(json!({ "update_user_book": refused("Library entry not found.") }));
     };
     if let Some(status) = vars["statusId"].as_i64() {
-        set_status(entry, status, now.date_naive(), read_id);
+        set_status(entry, status, now.date(), read_id);
     }
     if is_empty_slate(&vars["slate"]) {
         entry.review.markdown = None;
         entry.review.raw = Some(String::new());
         entry.review.spoilers = false;
     }
-    entry.updated_at = now.to_utc();
+    entry.updated_at = now.timestamp();
     Ok(reviewed_payload(entry))
 }
 

@@ -4,7 +4,7 @@ use hardcover_core::{
 };
 
 fn date(s: &str) -> Date {
-    Date::parse_from_str(s, "%Y-%m-%d").unwrap()
+    s.parse().unwrap()
 }
 
 const TODAY: &str = "2026-11-19";

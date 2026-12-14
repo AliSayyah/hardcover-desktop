@@ -3,7 +3,6 @@
 //!
 //! Plain functions without GPUI so they can be unit tested directly.
 
-use chrono::{DateTime, Datelike, TimeZone};
 use hardcover_core::auth::{DEFAULT_SCOPES, scopes};
 use hardcover_core::{
     AuthorHit, Date, EditionSummary, Error, Goal, GoalMetric, Length, LibraryEntry, Rating,
@@ -231,14 +230,13 @@ fn time_position(hours: u32, minutes: u32, seconds: u32) -> Option<u32> {
 
 /// "Nov 3, 2024", as the date pickers show dates.
 pub fn date_text(date: Date) -> String {
-    date.format("%b %-d, %Y").to_string()
+    date.strftime("%b %-d, %Y").to_string()
 }
 
 /// "Nov 30", with the year when it isn't `today`'s ("Nov 30, 2025").
 pub fn short_date(date: Date, today: Date) -> String {
-    use chrono::Datelike as _;
     if date.year() == today.year() {
-        date.format("%b %-d").to_string()
+        date.strftime("%b %-d").to_string()
     } else {
         date_text(date)
     }
@@ -402,11 +400,8 @@ pub fn series_hit_details(series: &SeriesHit) -> String {
 
 /// "just now", "5 min ago", "3 hours ago", "yesterday", "4 days ago",
 /// "on Nov 3" or "on Nov 3, 2024".
-pub fn relative_time<Tz: TimeZone>(now: &DateTime<Tz>, then: &DateTime<Tz>) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let secs = (now.clone() - then.clone()).num_seconds().max(0);
+pub fn relative_time(now: &jiff::ZonedDateTime, then: &jiff::ZonedDateTime) -> String {
+    let secs = now.duration_since(then).as_secs().max(0);
     let mins = secs / 60;
     let hours = mins / 60;
     let days = hours / 24;
@@ -417,8 +412,8 @@ where
         () if hours < 24 => format!("{hours} hours ago"),
         () if days == 1 => "yesterday".to_owned(),
         () if days < 7 => format!("{days} days ago"),
-        () if then.year() == now.year() => format!("on {}", then.format("%b %-d")),
-        () => format!("on {}", then.format("%b %-d, %Y")),
+        () if then.year() == now.year() => format!("on {}", then.strftime("%b %-d")),
+        () => format!("on {}", then.strftime("%b %-d, %Y")),
     }
 }
 
@@ -610,12 +605,16 @@ pub fn goal_period(start: Date, end: Date) -> String {
     if let Some(year) = goal_year(start, end) {
         year.to_string()
     } else if start.year() == end.year() {
-        format!("{} – {}", start.format("%b %-d"), end.format("%b %-d, %Y"))
+        format!(
+            "{} – {}",
+            start.strftime("%b %-d"),
+            end.strftime("%b %-d, %Y")
+        )
     } else {
         format!(
             "{} – {}",
-            start.format("%b %-d, %Y"),
-            end.format("%b %-d, %Y")
+            start.strftime("%b %-d, %Y"),
+            end.strftime("%b %-d, %Y")
         )
     }
 }
@@ -624,10 +623,11 @@ pub fn goal_period(start: Date, end: Date) -> String {
 /// Dec 31, or to Jan 1 of the next year, which is how Hardcover dates its
 /// own year goals ("2026 Reading Goal": Jan 1, 2026 – Jan 1, 2027).
 pub fn goal_year(start: Date, end: Date) -> Option<i32> {
-    let year = start.year();
+    let year = i32::from(start.year());
     let from_new_year = (start.month(), start.day()) == (1, 1);
-    let to_year_end = (end.year(), end.month(), end.day()) == (year, 12, 31)
-        || (end.year(), end.month(), end.day()) == (year + 1, 1, 1);
+    let end_year = i32::from(end.year());
+    let to_year_end = (end_year, end.month(), end.day()) == (year, 12, 31)
+        || (end_year, end.month(), end.day()) == (year + 1, 1, 1);
     (from_new_year && to_year_end).then_some(year)
 }
 
@@ -651,7 +651,7 @@ pub fn goal_pace(goal: &Goal, today: Date) -> Option<String> {
         return Some("Goal reached".to_owned());
     }
     if today < goal.start {
-        return Some(format!("Starts {}", goal.start.format("%b %-d, %Y")));
+        return Some(format!("Starts {}", goal.start.strftime("%b %-d, %Y")));
     }
     if today > goal.last_day() {
         let short = (f64::from(goal.target) - goal.progress).ceil();
@@ -681,7 +681,7 @@ pub fn goal_description(metric: &GoalMetric, target: u32, start: Date, end: Date
     let unit = goal_unit(metric, f64::from(target));
     match goal_year(start, end) {
         Some(year) => format!("{target} {unit} in {year}"),
-        None => format!("{target} {unit} by {}", end.format("%b %-d, %Y")),
+        None => format!("{target} {unit} by {}", end.strftime("%b %-d, %Y")),
     }
 }
 
@@ -709,11 +709,11 @@ fn sentence(msg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, Utc};
     use hardcover_core::{
         BookId, BookSummary, EditionId, EditionSummary, GoalId, ReadId, ReadSession, UserBookId,
         UserId,
     };
+    use jiff::SignedDuration as Duration;
 
     fn entry_with_read(
         pages: Option<u32>,
@@ -772,7 +772,7 @@ mod tests {
     }
 
     fn goal(metric: GoalMetric, target: u32, progress: f64) -> Goal {
-        let d = |m, d| Date::from_ymd_opt(2026, m, d).unwrap();
+        let d = |m, d| hardcover_core::time::date(2026, m, d).unwrap();
         let mut g = Goal::new(GoalId::new(1), metric, target, d(1, 1), d(12, 31));
         g.progress = progress;
         g
@@ -818,7 +818,7 @@ mod tests {
 
     #[test]
     fn goal_copy() {
-        let d = |y, m, d| Date::from_ymd_opt(y, m, d).unwrap();
+        let d = |y, m, d| hardcover_core::time::date(y, m, d).unwrap();
         let books = goal(GoalMetric::Books, 12, 9.0);
         assert_eq!(goal_progress(&books), "9 of 12 books");
         assert_eq!(goal_period(books.start, books.end), "2026");
@@ -889,7 +889,7 @@ mod tests {
 
     #[test]
     fn a_hardcover_year_goal_has_ended_on_new_years_day() {
-        let d = |y, m, d| Date::from_ymd_opt(y, m, d).unwrap();
+        let d = |y, m, d| hardcover_core::time::date(y, m, d).unwrap();
         let mut g = goal(GoalMetric::Books, 12, 11.0);
         g.start = d(2026, 1, 1);
         g.end = d(2027, 1, 1);
@@ -954,7 +954,7 @@ mod tests {
     #[test]
     fn finished_read_has_no_progress() {
         let mut e = entry_with_read(Some(300), Some(100.0), Some(300));
-        e.reads[0].finished_at = chrono::NaiveDate::from_ymd_opt(2024, 1, 1);
+        e.reads[0].finished_at = hardcover_core::time::date(2024, 1, 1);
         let p = progress_summary(&e);
         assert_eq!(p.page, None);
         assert_eq!(p.percent, None);
@@ -998,12 +998,12 @@ mod tests {
         e.format = Some("Paperback".into());
         e.pages = Some(412);
         e.publisher = Some("Synthetic House".into());
-        e.release_date = chrono::NaiveDate::from_ymd_opt(2004, 5, 6);
+        e.release_date = hardcover_core::time::date(2004, 5, 6);
         assert_eq!(
             edition_text(&e).unwrap(),
             "Paperback · 412 pages · Synthetic House, 2004"
         );
-        let d = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d);
+        let d = |y, m, d| hardcover_core::time::date(y, m, d);
         assert_eq!(
             read_dates_text(d(2019, 1, 3), d(2019, 2, 1)),
             "Jan 3, 2019 – Feb 1, 2019"
@@ -1025,19 +1025,23 @@ mod tests {
 
     #[test]
     fn relative_times() {
-        let now = Utc.with_ymd_and_hms(2026, 11, 19, 12, 0, 0).unwrap();
-        let ago = |d: Duration| relative_time(&now, &(now - d));
-        assert_eq!(ago(Duration::seconds(20)), "just now");
-        assert_eq!(ago(Duration::minutes(5)), "5 min ago");
-        assert_eq!(ago(Duration::minutes(61)), "1 hour ago");
-        assert_eq!(ago(Duration::hours(5)), "5 hours ago");
-        assert_eq!(ago(Duration::hours(30)), "yesterday");
-        assert_eq!(ago(Duration::days(4)), "4 days ago");
-        assert_eq!(ago(Duration::days(16)), "on Nov 3");
-        assert_eq!(ago(Duration::days(400)), "on Oct 15, 2025");
+        let now = "2026-11-19T12:00:00Z"
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let ago = |d: Duration| relative_time(&now, &now.checked_sub(d).unwrap());
+        let days = |n: i64| Duration::from_hours(24 * n);
+        assert_eq!(ago(Duration::from_secs(20)), "just now");
+        assert_eq!(ago(Duration::from_mins(5)), "5 min ago");
+        assert_eq!(ago(Duration::from_mins(61)), "1 hour ago");
+        assert_eq!(ago(Duration::from_hours(5)), "5 hours ago");
+        assert_eq!(ago(Duration::from_hours(30)), "yesterday");
+        assert_eq!(ago(days(4)), "4 days ago");
+        assert_eq!(ago(days(16)), "on Nov 3");
+        assert_eq!(ago(days(400)), "on Oct 15, 2025");
         // Clock skew never yields a negative time.
         assert_eq!(
-            relative_time(&now, &(now + Duration::minutes(3))),
+            relative_time(&now, &now.checked_add(Duration::from_mins(3)).unwrap()),
             "just now"
         );
     }

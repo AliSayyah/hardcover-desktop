@@ -243,9 +243,8 @@ fn what_to_read_next(args: &Arguments, _today: Date) -> Result<String, String> {
 
 /// The year a prompt's `year` argument names, else this one.
 fn year(args: &Arguments, today: Date) -> Result<i32, String> {
-    use chrono::Datelike as _;
     match args.get("year") {
-        None => Ok(today.year()),
+        None => Ok(i32::from(today.year())),
         Some(year) => year
             .parse::<i32>()
             .ok()
@@ -256,7 +255,7 @@ fn year(args: &Arguments, today: Date) -> Result<i32, String> {
 
 fn year_in_review(args: &Arguments, today: Date) -> Result<String, String> {
     let year = year(args, today)?;
-    let so_far = if year == chrono::Datelike::year(&today) {
+    let so_far = if year == i32::from(today.year()) {
         format!(" (it isn't over: today is {today})")
     } else {
         String::new()
@@ -382,7 +381,7 @@ fn import_library(args: &Arguments, today: Date) -> Result<String, String> {
 }
 
 fn plan_my_goal(_args: &Arguments, today: Date) -> Result<String, String> {
-    let year = chrono::Datelike::year(&today);
+    let year = today.year();
     let mut text = format!(
         "Help me reach my reading goal. Today is {today}.\n\n\
          Use the Hardcover Desktop tools: `goals` for my current goal and how it stands, \

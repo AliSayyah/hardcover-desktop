@@ -5,7 +5,7 @@
 //! existing follow, an unknown series is an `error`, and unfollowing one not
 //! followed succeeds.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -23,20 +23,20 @@ pub(super) struct SeedFollow {
 pub(super) struct Follow {
     pub(super) id: i64,
     pub(super) series: i64,
-    pub(super) at: DateTime<Utc>,
+    pub(super) at: Timestamp,
 }
 
 /// The ids the demo gives follows, below the rows it creates.
 const FIRST_FOLLOW_ID: i64 = 54_000;
 
-pub(super) fn seed(catalogue: &Catalogue, now: DateTime<Utc>) -> Vec<Follow> {
+pub(super) fn seed(catalogue: &Catalogue, now: Timestamp) -> Vec<Follow> {
     let mut id = FIRST_FOLLOW_ID;
-    let mut follows: Vec<(i64, DateTime<Utc>)> = catalogue
+    let mut follows: Vec<(i64, Timestamp)> = catalogue
         .follows
         .iter()
         .filter_map(|f| {
             let series = catalogue.series_id(&f.series);
-            (series != 0).then(|| (series, now - Duration::days(f.days_ago)))
+            (series != 0).then(|| (series, now - SignedDuration::from_hours(24 * f.days_ago)))
         })
         .collect();
     // Rows are numbered in the order they were followed, as Hardcover's are.
@@ -71,7 +71,7 @@ fn row(f: &Follow) -> Value {
         "id": f.id,
         "followable_id": f.series,
         // Hardcover's `timestamp`: UTC without an offset.
-        "created_at": f.at.naive_utc().format("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
+        "created_at": f.at.strftime("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
         "series": { "id": f.series, "canonical_id": null },
     })
 }
@@ -90,7 +90,7 @@ pub(super) fn follow(state: &mut State, series: i64) -> Value {
         }});
     }
     if !state.follows.iter().any(|f| f.series == series) {
-        let at = state.clock.now().with_timezone(&Utc);
+        let at = state.clock.now().timestamp();
         let id = state.new_id();
         state.follows.push(Follow { id, series, at });
     }

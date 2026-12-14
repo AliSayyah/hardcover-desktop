@@ -12,7 +12,8 @@
 use std::cmp::Reverse;
 use std::sync::LazyLock;
 
-use chrono::{Duration, NaiveDate};
+use jiff::ToSpan as _;
+use jiff::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -61,7 +62,7 @@ pub(super) fn avatars() -> impl Iterator<Item = &'static str> {
 /// One review row as `BookReviews` returns it, with its sort keys.
 struct Row {
     likes: i64,
-    reviewed_at: Option<NaiveDate>,
+    reviewed_at: Option<Date>,
     id: i64,
     value: Value,
 }
@@ -84,7 +85,7 @@ fn rows(state: &State, book: i64, me: i64) -> Vec<Row> {
             if let Some(url) = &user.avatar {
                 image["url"] = json!(url);
             }
-            let reviewed_at = r.reviewed.map(|days| today + Duration::days(days));
+            let reviewed_at = r.reviewed.map(|days| today + days.days());
             Some(Row {
                 likes: r.likes,
                 reviewed_at,

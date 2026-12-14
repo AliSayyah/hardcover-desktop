@@ -45,7 +45,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chrono::Datelike as _;
 use hardcover_core::{
     BookId, BookSummary, Date, LibraryEntry, ReadingStatus, SeriesId, SeriesRef, TrackedSeries,
     UserBookId,
@@ -362,7 +361,7 @@ fn released(
 ) -> bool {
     match upcoming.or(release_date) {
         Some(date) => date <= today,
-        None => release_year.is_none_or(|y| y <= today.year()),
+        None => release_year.is_none_or(|y| y <= i32::from(today.year())),
     }
 }
 
@@ -533,7 +532,8 @@ pub fn summarize(
     } else {
         followed_on
     };
-    let touched_lately = last_activity.is_none_or(|d| (today - d).num_days() <= UNTOUCHED_DAYS);
+    let touched_lately = last_activity
+        .is_none_or(|d| hardcover_core::time::days_between(d, today) <= UNTOUCHED_DAYS);
     let next_out = next.map(|ix| books[ix].out);
     let group = match next_out {
         _ if reading => Group::InProgress,
@@ -1032,7 +1032,7 @@ pub fn nudge(unfollowed: &[Unfollowed], today: Date) -> Option<String> {
         .filter(|s| {
             s.started
                 && s.last_activity
-                    .is_some_and(|d| (today - d).num_days() <= NUDGE_DAYS)
+                    .is_some_and(|d| hardcover_core::time::days_between(d, today) <= NUDGE_DAYS)
         })
         .map(|s| s.name.as_str())
         .collect();
@@ -1143,7 +1143,7 @@ mod tests {
 
     fn finished(mut e: LibraryEntry, on: &str) -> LibraryEntry {
         let mut r = ReadSession::new(ReadId::new(e.user_book_id.get()));
-        r.started_at = Some(day(on) - chrono::Days::new(10));
+        r.started_at = hardcover_core::time::add_days(day(on), -10);
         r.finished_at = Some(day(on));
         e.reads.push(r);
         e

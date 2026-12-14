@@ -104,7 +104,7 @@ fn client_at(faults: &Faults, clock: Clock) -> Client {
     );
     // The dates the client sends follow the demo's clock.
     #[cfg(test)]
-    if let Clock::Fixed(_) = clock {
+    if let Clock::Fixed(..) = clock {
         client.pin_today(clock.today());
     }
     client
@@ -178,13 +178,13 @@ struct Upcoming {
 }
 
 impl Upcoming {
-    fn release_date(&self) -> chrono::NaiveDate {
-        today() + chrono::Duration::days(self.days)
+    fn release_date(&self) -> crate::Date {
+        today() + jiff::ToSpan::days(self.days)
     }
 }
 
-fn today() -> chrono::NaiveDate {
-    chrono::Local::now().date_naive()
+fn today() -> crate::Date {
+    crate::time::today()
 }
 
 /// One of the reader's lists.
@@ -636,8 +636,8 @@ fn upcoming_summary(catalogue: &Catalogue, book: &Upcoming) -> Value {
         "subtitle": null,
         "slug": slug(&book.title),
         "pages": null,
-        "release_year": chrono::Datelike::year(&date),
-        "release_date": date.format("%Y-%m-%d").to_string(),
+        "release_year": date.year(),
+        "release_date": date.to_string(),
         "rating": null,
         "ratings_count": null,
         "users_count": null,
@@ -663,7 +663,7 @@ fn upcoming_rows(catalogue: &Catalogue, vars: &Value) -> Value {
         .map_or_default(|ids| ids.iter().filter_map(Value::as_i64).collect());
     let after = vars["after"]
         .as_str()
-        .and_then(|d| d.parse::<chrono::NaiveDate>().ok())
+        .and_then(|d| d.parse::<crate::Date>().ok())
         .unwrap_or_else(today);
     let limit = usize::try_from(vars["limit"].as_i64().unwrap_or(200)).unwrap_or_default();
     let mut books: Vec<&Upcoming> = catalogue
@@ -754,7 +754,7 @@ fn user_book(entry: &Entry) -> Option<Value> {
         "status_id": entry.status,
         "rating": entry.rating,
         "date_added": entry.date_added.to_string(),
-        "updated_at": entry.updated_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+        "updated_at": entry.updated_at.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(),
         "privacy_setting_id": entry.privacy,
         "private_notes": entry.private_notes,
         "has_review": entry.review.exists(),

@@ -1086,15 +1086,14 @@ fn goal_dates(
     end: Option<hardcover_core::Date>,
     today: hardcover_core::Date,
 ) -> Result<(hardcover_core::Date, hardcover_core::Date), String> {
-    use chrono::Datelike as _;
-    let jan_1 = |year| hardcover_core::Date::from_ymd_opt(year, 1, 1);
+    let jan_1 = |year| hardcover_core::time::date(year, 1, 1);
     let start = match (start, end) {
         (Some(start), _) => Some(start),
-        (None, Some(end)) if end.ordinal() == 1 => jan_1(end.year() - 1),
-        (None, end) => jan_1(end.unwrap_or(today).year()),
+        (None, Some(end)) if end.day_of_year() == 1 => jan_1(i32::from(end.year()) - 1),
+        (None, end) => jan_1(i32::from(end.unwrap_or(today).year())),
     };
-    let end =
-        end.or_else(|| hardcover_core::Date::from_ymd_opt(start.unwrap_or(today).year(), 12, 31));
+    let end = end
+        .or_else(|| hardcover_core::time::date(i32::from(start.unwrap_or(today).year()), 12, 31));
     let (Some(start), Some(end)) = (start, end) else {
         return Err("Give `start` and `end`.".into());
     };
@@ -1381,7 +1380,7 @@ mod tests {
     use super::goal_dates;
 
     fn day(y: i32, m: u32, d: u32) -> Date {
-        Date::from_ymd_opt(y, m, d).unwrap()
+        hardcover_core::time::date(y, m, d).unwrap()
     }
 
     #[test]

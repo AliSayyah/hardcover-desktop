@@ -3,7 +3,9 @@
 //! built, with every day offset turned into a date from that day; writes
 //! change it in memory, and nothing outlives the client.
 
-use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, Timelike, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, ToSpan as _, ZonedDateTime};
 use serde_json::{Value, json};
 
 use super::{Book, CATALOGUE, Catalogue, DemoEdition, ListItem, SeedEntry, SeedGoal, SeedList};
@@ -13,22 +15,29 @@ use super::{Book, CATALOGUE, Catalogue, DemoEdition, ListItem, SeedEntry, SeedGo
 #[derive(Clone, Copy)]
 pub(super) enum Clock {
     System,
+    /// That moment, at that offset from UTC.
     #[cfg(test)]
-    Fixed(DateTime<FixedOffset>),
+    Fixed(Timestamp, jiff::tz::Offset),
 }
 
 impl Clock {
-    pub(super) fn now(self) -> DateTime<FixedOffset> {
-        match self {
-            Clock::System => chrono::Local::now().fixed_offset(),
+    /// Now, at the clock's offset from UTC as it is now: a fixed offset, so
+    /// a day added is always 24 hours.
+    pub(super) fn now(self) -> ZonedDateTime {
+        let (at, offset) = match self {
+            Clock::System => {
+                let now = ZonedDateTime::now();
+                (now.timestamp(), now.offset())
+            }
             #[cfg(test)]
-            Clock::Fixed(now) => now,
-        }
+            Clock::Fixed(at, offset) => (at, offset),
+        };
+        at.to_zoned_datetime(TimeZone::fixed(offset))
     }
 
     /// Today, in the clock's time zone.
-    pub(super) fn today(self) -> NaiveDate {
-        self.now().date_naive()
+    pub(super) fn today(self) -> Date {
+        self.now().date()
     }
 }
 
@@ -52,8 +61,8 @@ pub(super) struct Entry {
     pub(super) book: i64,
     pub(super) status: i64,
     pub(super) rating: Option<f64>,
-    pub(super) date_added: NaiveDate,
-    pub(super) updated_at: DateTime<Utc>,
+    pub(super) date_added: Date,
+    pub(super) updated_at: Timestamp,
     pub(super) privacy: i64,
     pub(super) private_notes: Option<String>,
     pub(super) edition: Option<i64>,
@@ -65,8 +74,8 @@ pub(super) struct Entry {
 #[derive(Clone)]
 pub(super) struct Read {
     pub(super) id: i64,
-    pub(super) started: Option<NaiveDate>,
-    pub(super) finished: Option<NaiveDate>,
+    pub(super) started: Option<Date>,
+    pub(super) finished: Option<Date>,
     pub(super) progress_pages: Option<u32>,
     pub(super) progress_seconds: Option<u32>,
     pub(super) edition: Option<i64>,
@@ -80,7 +89,7 @@ pub(super) struct Review {
     pub(super) raw: Option<String>,
     pub(super) spoilers: bool,
     /// Kept when the review is deleted, as on Hardcover.
-    pub(super) reviewed_at: Option<NaiveDate>,
+    pub(super) reviewed_at: Option<Date>,
 }
 
 impl Review {
@@ -123,8 +132,8 @@ pub(super) struct Goal {
     pub(super) metric: String,
     pub(super) goal: i64,
     pub(super) description: String,
-    pub(super) start: NaiveDate,
-    pub(super) end: NaiveDate,
+    pub(super) start: Date,
+    pub(super) end: Date,
     pub(super) conditions: Value,
     pub(super) archived: bool,
     pub(super) privacy: i64,
@@ -138,10 +147,12 @@ pub(super) enum Length {
 }
 
 /// `at` with its minutes, seconds and fraction dropped.
-fn start_of_hour(at: DateTime<FixedOffset>) -> DateTime<FixedOffset> {
-    at.with_minute(0)
-        .and_then(|t| t.with_second(0))
-        .and_then(|t| t.with_nanosecond(0))
+fn start_of_hour(at: ZonedDateTime) -> ZonedDateTime {
+    at.with()
+        .minute(0)
+        .second(0)
+        .subsec_nanosecond(0)
+        .build()
         .unwrap_or(at)
 }
 
@@ -152,12 +163,12 @@ impl State {
         // then seed the same library, so a sync finds the cached copy
         // unchanged rather than every `updated_at` a second later.
         let now = start_of_hour(clock.now());
-        let today = now.date_naive();
-        let day = |offset: i64| today + Duration::days(offset);
+        let today = now.date();
+        let day = |offset: i64| today + offset.days();
         let library = catalogue
             .library
             .iter()
-            .map(|e| seed_entry(e, now, &day))
+            .map(|e| seed_entry(e, &now, &day))
             .collect();
         let lists = catalogue
             .lists
@@ -172,11 +183,11 @@ impl State {
         let vibes = super::vibes::seed(
             &catalogue.vibes,
             &catalogue.user,
-            now.with_timezone(&Utc),
+            now.timestamp(),
             super::vibes::SystemVibes::Built,
         );
-        let follows = super::follows::seed(catalogue, now.with_timezone(&Utc));
-        let journal = super::journal::seed_journal(catalogue, now);
+        let follows = super::follows::seed(catalogue, now.timestamp());
+        let journal = super::journal::seed_journal(catalogue, &now);
         Self {
             clock,
             library,
@@ -195,7 +206,7 @@ impl State {
             self.vibes = super::vibes::seed(
                 &super::CATALOGUE.vibes,
                 &super::CATALOGUE.user,
-                self.clock.now().with_timezone(&Utc),
+                self.clock.now().timestamp(),
                 system,
             );
         }
@@ -261,7 +272,7 @@ impl State {
     }
 }
 
-fn seed_entry(e: &SeedEntry, now: DateTime<FixedOffset>, day: &impl Fn(i64) -> NaiveDate) -> Entry {
+fn seed_entry(e: &SeedEntry, now: &ZonedDateTime, day: &impl Fn(i64) -> Date) -> Entry {
     let reads = e
         .reads
         .iter()
@@ -286,7 +297,7 @@ fn seed_entry(e: &SeedEntry, now: DateTime<FixedOffset>, day: &impl Fn(i64) -> N
         status: e.status,
         rating: e.rating,
         date_added: day(e.added),
-        updated_at: (now + Duration::days(e.updated)).to_utc(),
+        updated_at: now.timestamp() + SignedDuration::from_hours(24 * e.updated),
         privacy: e.privacy.unwrap_or(1),
         private_notes: e.private_notes.clone(),
         edition: e.edition,
@@ -335,8 +346,8 @@ fn seed_list(catalogue: &Catalogue, l: &SeedList) -> List {
 
 /// A goal for the calendar year `year`, dated as Hardcover dates its own year
 /// goals: Jan 1 to Jan 1 of the next year.
-fn seed_goal(g: &SeedGoal, year: i32) -> Goal {
-    let jan_1 = |year| NaiveDate::from_ymd_opt(year, 1, 1).expect("Jan 1 exists");
+fn seed_goal(g: &SeedGoal, year: i16) -> Goal {
+    let jan_1 = |year| Date::new(year, 1, 1).expect("Jan 1 exists");
     Goal {
         id: g.id,
         metric: g.metric.clone(),

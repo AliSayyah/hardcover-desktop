@@ -24,7 +24,7 @@ env:
 jobs:
   build:
     name: Build x86_64 tarball and AppImage
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     # Building on the oldest supported Ubuntu keeps the glibc floor at 2.35.
     container: ubuntu:22.04
@@ -61,7 +61,7 @@ jobs:
     name: Publish GitHub release
     needs: build
     if: github.ref_type == 'tag'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: write
@@ -87,8 +87,8 @@ jobs:
       # dependency's build script, and none of them should see the key.
       - name: Install minisign
         env:
-          MINISIGN_VERSION: "0.12"
-          MINISIGN_SHA256: 9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73
+          MINISIGN_VERSION: "2.0.1"
+          MINISIGN_SHA256: a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
         run: |
           cd "$RUNNER_TEMP"
           archive="minisign-$MINISIGN_VERSION-linux.tar.gz"

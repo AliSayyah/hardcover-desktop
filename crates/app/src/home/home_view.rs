@@ -983,7 +983,7 @@ impl HomeView {
 impl Render for HomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = crate::dates::now();
-        let today = now.date_naive();
+        let today = now.date();
         let header = Greeting::new(date_line(today), greeting_at(&now));
         let model = self.model.read(cx);
         let (loaded, failure) = (model.is_loaded(), model.load_failure().cloned());
@@ -1244,7 +1244,7 @@ pub fn goal_sentence(
         format!("{} {side} pace", pace_amount(goal, pace.abs()))
     };
     let left = pace_amount(goal, (f64::from(goal.target) - goal.progress).ceil());
-    let to_go = match (goal.last_day() - today).num_days() {
+    let to_go = match hardcover_core::time::days_between(today, goal.last_day()) {
         0 => format!("{left} to go today"),
         1 => format!("{left} to go in 1 day"),
         n => format!("{left} to go in {} days", count_text(n.unsigned_abs())),
@@ -1283,10 +1283,9 @@ fn pace_amount(goal: &Goal, n: f64) -> String {
 /// Books finished each month of the goal's year ([`MonthBars`]), months
 /// still to come marked as such.
 fn month_bars(months: &[u32; 12], today: Date, goal: &Goal) -> MonthBars {
-    use chrono::Datelike as _;
     let future_from = match goal.start.year().cmp(&today.year()) {
         std::cmp::Ordering::Greater => Some(0),
-        std::cmp::Ordering::Equal => Some(today.month0() as usize + 1),
+        std::cmp::Ordering::Equal => Some(usize::try_from(today.month() - 1).unwrap_or(0) + 1),
         std::cmp::Ordering::Less => None,
     };
     MonthBars::new("home-months", *months).future_from(future_from)

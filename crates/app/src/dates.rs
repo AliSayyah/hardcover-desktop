@@ -9,80 +9,124 @@
 //! workspace's clock re-renders the window every 30 s, so a window left open
 //! across midnight moves to the new day within the half minute.
 
-use chrono::{DateTime, Local, TimeZone, Utc};
 use hardcover_core::{Date, Timestamp};
+use jiff::ZonedDateTime;
+use jiff::tz::TimeZone;
 
 /// Today on this computer.
 pub fn today() -> Date {
-    Local::now().date_naive()
+    hardcover_core::time::today()
 }
 
 /// Now on this computer, for times of day and relative times.
-pub fn now() -> DateTime<Local> {
-    Local::now()
+pub fn now() -> ZonedDateTime {
+    ZonedDateTime::now()
+}
+
+/// This computer's time zone.
+pub fn local_zone() -> TimeZone {
+    hardcover_core::time::local_zone()
 }
 
 /// The day `at` falls on in this computer's time zone.
 pub fn local_day(at: Timestamp) -> Date {
-    day_in(at, &Local)
+    day_in(at, &local_zone())
 }
 
 /// When `day` starts in `zone`, in UTC. A midnight a clock change skips
 /// counts from the first time that day has.
-pub fn start_of_day<Tz: TimeZone>(day: Date, zone: &Tz) -> Timestamp {
-    let midnight = day.and_hms_opt(0, 0, 0).expect("midnight exists");
-    zone.from_local_datetime(&midnight)
-        .earliest()
-        .or_else(|| {
-            zone.from_local_datetime(&(midnight + chrono::Duration::hours(1)))
-                .earliest()
-        })
-        .map_or_else(|| midnight.and_utc(), |t| t.to_utc())
+pub fn start_of_day(day: Date, zone: &TimeZone) -> Timestamp {
+    // Midnight, or the first time after a gap that skips it.
+    day.to_zoned_datetime(zone.clone()).map_or_else(
+        |_| {
+            TimeZone::UTC
+                .to_timestamp(day.to_datetime(jiff::civil::Time::midnight()))
+                .unwrap_or(Timestamp::UNIX_EPOCH)
+        },
+        |z| z.timestamp(),
+    )
 }
 
 /// The day `at` falls on in `zone`.
-pub fn day_in<Tz: TimeZone>(at: DateTime<Utc>, zone: &Tz) -> Date {
-    at.with_timezone(zone).date_naive()
-}
-
-/// A day as the kit's date pickers hold it.
-pub fn picker_date(day: Option<Date>) -> gpui_kit::component::calendar::Date {
-    gpui_kit::component::calendar::Date::Single(day.and_then(|day| {
-        use chrono::Datelike as _;
-        let year = i16::try_from(day.year()).ok()?;
-        // Months and days are 1-based and in range for any chrono date.
-        jiff::civil::Date::new(year, day.month() as i8, day.day() as i8).ok()
-    }))
-}
-
-/// The day a date picker holds, or its range starts on.
-pub fn picked(date: gpui_kit::component::calendar::Date) -> Option<Date> {
-    let day = date.start()?;
-    Date::from_ymd_opt(
-        i32::from(day.year()),
-        u32::try_from(day.month()).ok()?,
-        u32::try_from(day.day()).ok()?,
-    )
+pub fn day_in(at: Timestamp, zone: &TimeZone) -> Date {
+    hardcover_core::time::day_in(at, zone)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
+    use jiff::tz::Offset;
+
+    /// Every format the app shows a date or time in gives the text chrono
+    /// gave before the move to jiff.
+    #[test]
+    fn the_formats_read_as_before() {
+        let day: Date = "2026-03-05".parse().unwrap();
+        assert_eq!(day.strftime("%A").to_string(), "Thursday");
+        assert_eq!(day.strftime("%B").to_string(), "March");
+        assert_eq!(day.strftime("%B %Y").to_string(), "March 2026");
+        assert_eq!(day.strftime("%b %-d").to_string(), "Mar 5");
+        assert_eq!(day.strftime("%b %-d, %Y").to_string(), "Mar 5, 2026");
+        assert_eq!(day.to_string(), "2026-03-05");
+        let at = |s: &str| {
+            s.parse::<Timestamp>()
+                .unwrap()
+                .to_zoned_datetime(TimeZone::UTC)
+        };
+        assert_eq!(
+            at("2026-03-05T14:07:00Z").strftime("%-I:%M %p").to_string(),
+            "2:07 PM"
+        );
+        assert_eq!(
+            at("2026-03-05T00:07:00Z").strftime("%-I:%M %p").to_string(),
+            "12:07 AM"
+        );
+        let precise: Timestamp = "2026-03-05T14:07:09.123456789Z".parse().unwrap();
+        assert_eq!(
+            precise.strftime("%Y-%m-%dT%H:%M:%S%.6f").to_string(),
+            "2026-03-05T14:07:09.123456"
+        );
+        assert_eq!(
+            precise.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "2026-03-05T14:07:09Z"
+        );
+    }
 
     #[test]
     fn a_timestamp_falls_on_the_day_of_its_time_zone() {
-        let tehran = FixedOffset::east_opt(3 * 3600 + 1800).unwrap();
+        let tehran = TimeZone::fixed(Offset::from_seconds(3 * 3600 + 1800).unwrap());
         // 22:00 UTC on Jun 1 is 01:30 on Jun 2 in Tehran.
         let late: Timestamp = "2024-06-01T22:00:00Z".parse().unwrap();
         assert_eq!(day_in(late, &tehran), "2024-06-02".parse::<Date>().unwrap());
-        assert_eq!(day_in(late, &Utc), "2024-06-01".parse::<Date>().unwrap());
+        assert_eq!(
+            day_in(late, &TimeZone::UTC),
+            "2024-06-01".parse::<Date>().unwrap()
+        );
         // And west of UTC, the day before.
         let early: Timestamp = "2024-06-02T02:00:00Z".parse().unwrap();
-        let new_york = FixedOffset::west_opt(4 * 3600).unwrap();
+        let new_york = TimeZone::fixed(Offset::from_seconds(-4 * 3600).unwrap());
         assert_eq!(
             day_in(early, &new_york),
             "2024-06-01".parse::<Date>().unwrap()
+        );
+    }
+
+    /// A day whose midnight a clock change skips starts at its first time.
+    #[test]
+    fn a_skipped_midnight_starts_the_day_after_the_gap() {
+        // Santiago moved its clocks from 00:00 to 01:00 on Sep 8, 2024. Its
+        // rule as a POSIX string, so the test needs no zone database (CI's
+        // container has none).
+        let santiago = TimeZone::posix("<-04>4<-03>,M9.2.0/0,M4.1.0/0").unwrap();
+        let day = "2024-09-08".parse::<Date>().unwrap();
+        assert_eq!(
+            start_of_day(day, &santiago).to_string(),
+            "2024-09-08T04:00:00Z"
+        );
+        let tehran = TimeZone::fixed(Offset::from_seconds(3 * 3600 + 1800).unwrap());
+        assert_eq!(
+            start_of_day(day, &tehran).to_string(),
+            "2024-09-07T20:30:00Z"
         );
     }
 }

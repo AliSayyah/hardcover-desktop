@@ -335,7 +335,9 @@ pub(super) fn fresh_add(
         status,
         ReadingStatus::CurrentlyReading | ReadingStatus::Read
     ));
-    let recent = |day: Date| day.succ_opt().is_some_and(|next| next >= today) || Some(day) == sent;
+    let recent = |day: Date| {
+        hardcover_core::time::day_after(day).is_some_and(|next| next >= today) || Some(day) == sent
+    };
     entry.rating.is_none()
         && entry.has_review != Some(true)
         && entry

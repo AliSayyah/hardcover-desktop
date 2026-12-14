@@ -19,7 +19,10 @@ struct Key {
 impl Key {
     fn new() -> Self {
         Self {
-            pair: minisign::KeyPair::generate_unencrypted_keypair().unwrap(),
+            // Ed25519, as the release key is (minisign 0.11 defaults to
+            // SLH-DSA): the tests sign as a release is signed.
+            pair: minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+                .unwrap(),
         }
     }
     fn public(&self) -> String {

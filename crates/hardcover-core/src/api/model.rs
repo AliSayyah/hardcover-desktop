@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::tags::{BookGenres, BookVotes};
 
 /// Calendar date (`date` in the schema), e.g. a read's start date.
-pub type Date = chrono::NaiveDate;
+pub type Date = jiff::civil::Date;
 /// Point in time (`timestamptz` in the schema), always UTC.
-pub type Timestamp = chrono::DateTime<chrono::Utc>;
+pub type Timestamp = jiff::Timestamp;
 
 macro_rules! id_type {
     ($(#[$doc:meta])* $name:ident) => {
@@ -1381,10 +1381,9 @@ impl Goal {
     /// New Year's Day the next year's goal runs.
     #[must_use]
     pub fn last_day(&self) -> Date {
-        use chrono::Datelike as _;
         let new_year = |d: Date| (d.month(), d.day()) == (1, 1);
         if new_year(self.start) && new_year(self.end) && self.end.year() == self.start.year() + 1 {
-            self.end.pred_opt().unwrap_or(self.end)
+            crate::time::day_before(self.end).unwrap_or(self.end)
         } else {
             self.end
         }
@@ -1400,13 +1399,14 @@ impl Goal {
     /// Where steady progress would be by the end of `day`, in the metric's unit.
     #[must_use]
     pub fn expected_by(&self, day: Date) -> f64 {
-        use chrono::Datelike as _;
-        let total = self.last_day().num_days_from_ce() - self.start.num_days_from_ce() + 1;
+        let total = crate::time::days_between(self.start, self.last_day()) + 1;
         if total <= 0 {
             return f64::from(self.target);
         }
-        let elapsed = (day.num_days_from_ce() - self.start.num_days_from_ce() + 1).clamp(0, total);
-        f64::from(self.target) * f64::from(elapsed) / f64::from(total)
+        let elapsed = (crate::time::days_between(self.start, day) + 1).clamp(0, total);
+        #[expect(clippy::cast_precision_loss, reason = "days within a goal")]
+        let (elapsed, total) = (elapsed as f64, total as f64);
+        f64::from(self.target) * elapsed / total
     }
 
     /// Ahead (positive) or behind (negative) of steady progress on `day`.
@@ -1734,7 +1734,7 @@ mod tests {
         started: Option<(i32, u32, u32)>,
         finished: Option<(i32, u32, u32)>,
     ) -> ReadSession {
-        let date = |(y, m, d)| Date::from_ymd_opt(y, m, d).unwrap();
+        let date = |(y, m, d)| crate::time::date(y, m, d).unwrap();
         let mut r = ReadSession::new(ReadId::new(id));
         r.started_at = started.map(date);
         r.finished_at = finished.map(date);
@@ -1942,7 +1942,7 @@ mod tests {
         // entry's edition is an audiobook: never time on a page edition.
         e.edition = Some(edition(None, Some(36_000), Some(2)));
         let mut r = ReadSession::new(ReadId::new(7));
-        r.started_at = Date::from_ymd_opt(2026, 1, 1);
+        r.started_at = crate::time::date(2026, 1, 1);
         r.edition = Some(edition(None, None, Some(1)));
         e.upsert_read(r);
         assert!(!e.is_audio());
@@ -1985,7 +1985,7 @@ mod tests {
     }
 
     fn goal(target: u32, progress: f64) -> Goal {
-        let d = |m, d| Date::from_ymd_opt(2026, m, d).unwrap();
+        let d = |m, d| crate::time::date(2026, m, d).unwrap();
         let mut g = Goal::new(
             GoalId::new(1),
             GoalMetric::Books,
@@ -1999,26 +1999,23 @@ mod tests {
 
     #[test]
     fn goal_pace_follows_the_calendar() {
-        let d = |m, d| Date::from_ymd_opt(2026, m, d).unwrap();
+        let d = |m, d| crate::time::date(2026, m, d).unwrap();
         let g = goal(365, 100.0);
         assert_eq!(g.expected_by(d(1, 1)), 1.0);
         assert_eq!(g.expected_by(d(4, 10)), 100.0);
         assert_eq!(g.pace(d(4, 10)), 0.0);
         assert_eq!(g.pace(d(1, 31)), 69.0);
         // Before the start nothing is expected; after the end, everything.
-        assert_eq!(g.expected_by(Date::from_ymd_opt(2025, 12, 1).unwrap()), 0.0);
-        assert_eq!(
-            g.expected_by(Date::from_ymd_opt(2027, 2, 1).unwrap()),
-            365.0
-        );
+        assert_eq!(g.expected_by(crate::time::date(2025, 12, 1).unwrap()), 0.0);
+        assert_eq!(g.expected_by(crate::time::date(2027, 2, 1).unwrap()), 365.0);
         assert!(g.is_current(d(12, 31)));
-        assert!(!g.is_current(Date::from_ymd_opt(2027, 1, 1).unwrap()));
+        assert!(!g.is_current(crate::time::date(2027, 1, 1).unwrap()));
         // Hardcover's own year goal, Jan 1 to Jan 1, ends on Dec 31 too.
         let mut hardcover = g.clone();
-        hardcover.end = Date::from_ymd_opt(2027, 1, 1).unwrap();
+        hardcover.end = crate::time::date(2027, 1, 1).unwrap();
         assert_eq!(hardcover.last_day(), d(12, 31));
         assert!(hardcover.is_current(d(12, 31)));
-        assert!(!hardcover.is_current(Date::from_ymd_opt(2027, 1, 1).unwrap()));
+        assert!(!hardcover.is_current(crate::time::date(2027, 1, 1).unwrap()));
         assert_eq!(hardcover.expected_by(d(4, 10)), 100.0);
         // Any other end is the last day itself.
         let mut spring = g.clone();

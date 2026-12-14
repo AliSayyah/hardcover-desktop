@@ -13,7 +13,7 @@
 //! - Bars have `r-cover-s` top corners, and sit 4 apart.
 //!
 //! ```ignore
-//! MonthBars::new("home-months", counts).future_from(Some(today.month0() as usize + 1))
+//! MonthBars::new("home-months", counts).future_from(Some(usize::try_from(today.month() - 1).unwrap_or(0) + 1))
 //! ```
 
 use gpui_kit::component::h_flex;

@@ -1,7 +1,6 @@
-use chrono::{DateTime, Datelike, NaiveDate};
-
 use super::*;
 use crate::api::DOCUMENTS;
+use crate::time::days_between;
 use crate::{
     BookId, EditionId, GoalMetric, ListDraft, ListEdit, NewGoal, Privacy, ProgressUpdate, Rating,
     ReadingStatus, UserBookId,
@@ -11,8 +10,10 @@ const PROJECT_HAIL_MARY: i64 = 427_578;
 const ATOMIC_HABITS: i64 = 503;
 const CRUEL_PRINCE: i64 = 98_065;
 
+/// A clock fixed at `timestamp`, at its offset (`+03:30`).
 fn at(timestamp: &str) -> Clock {
-    Clock::Fixed(DateTime::parse_from_rfc3339(timestamp).unwrap())
+    let parsed = jiff::fmt::strtime::parse("%Y-%m-%dT%H:%M:%S%:z", timestamp).unwrap();
+    Clock::Fixed(parsed.to_timestamp().unwrap(), parsed.offset().unwrap())
 }
 
 /// A client whose today is 2026-11-21, in Tehran.
@@ -20,7 +21,12 @@ fn pinned() -> Client {
     client_at(&Faults::default(), at("2026-11-21T10:00:00+03:30"))
 }
 
-fn day(s: &str) -> NaiveDate {
+/// The day `at` falls on in UTC.
+fn utc_day(at: crate::Timestamp) -> crate::Date {
+    crate::time::day_in(at, &jiff::tz::TimeZone::UTC)
+}
+
+fn day(s: &str) -> crate::Date {
     s.parse().unwrap()
 }
 
@@ -79,7 +85,7 @@ fn every_date_is_counted_from_today() {
     // Updated within the week, except one left idle on purpose.
     let idle: Vec<_> = reading
         .iter()
-        .filter(|e| (today - e.updated_at.unwrap().date_naive()).num_days() > 7)
+        .filter(|e| days_between(utc_day(e.updated_at.unwrap()), today) > 7)
         .collect();
     assert_eq!(idle.len(), 1, "one idle book");
     assert_eq!(idle[0].user_book_id, UserBookId::new(ATOMIC_HABITS));
@@ -115,12 +121,12 @@ fn a_series_has_gone_untouched_for_over_a_year() {
             e.reads
                 .iter()
                 .flat_map(|r| [r.started_at, r.finished_at])
-                .chain([e.updated_at.map(|t| t.date_naive())])
+                .chain([e.updated_at.map(utc_day)])
         })
         .flatten()
         .max()
         .unwrap();
-    assert!((today - last).num_days() > 365, "{last}");
+    assert!(days_between(last, today) > 365, "{last}");
 }
 
 #[test]
@@ -225,7 +231,7 @@ fn the_library_covers_the_awkward_cases() {
     assert_eq!(gatsby.status, ReadingStatus::Read);
     assert!(gatsby.reads.is_empty());
     // Finished lately, not rated.
-    let today = chrono::Local::now().date_naive();
+    let today = crate::time::today();
     let to_rate = library
         .iter()
         .filter(|e| e.status == ReadingStatus::Read && e.rating.is_none())
@@ -233,7 +239,7 @@ fn the_library_covers_the_awkward_cases() {
             e.reads
                 .iter()
                 .filter_map(|r| r.finished_at)
-                .any(|f| (today - f).num_days() <= 60)
+                .any(|f| days_between(f, today) <= 60)
         })
         .count();
     assert_eq!(to_rate, 2);
@@ -1277,7 +1283,7 @@ fn the_reader_has_built_system_vibes_over_books_they_havent_read() {
     );
     // Built a day before the pinned "now", as Hardcover dates it (UTC).
     let built = vibes[0].built_at.unwrap();
-    assert_eq!(built.to_rfc3339(), "2026-11-20T06:30:00+00:00");
+    assert_eq!(built.to_string(), "2026-11-20T06:30:00Z");
     // Recommendations leave out what the reader has read, and keep some
     // of their Want to read.
     let read: Vec<BookId> = library(&client)
@@ -1654,7 +1660,7 @@ fn the_journal_is_the_readers_own_and_honours_every_filter() {
     assert!(all.entries.windows(2).all(|w| w[0].id > w[1].id));
     // Today's rows come first: Educated finished today.
     assert_eq!(all.entries[0].kind, Some(JournalKind::Status));
-    assert_eq!(all.entries[0].at.date_naive(), day("2026-11-21"));
+    assert_eq!(utc_day(all.entries[0].at), day("2026-11-21"));
     assert!(
         all.entries
             .iter()

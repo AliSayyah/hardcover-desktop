@@ -225,7 +225,7 @@ impl Client {
         if let Some(day) = self.inner.today.get() {
             return *day;
         }
-        chrono::Local::now().date_naive()
+        crate::time::today()
     }
 
     /// Pins [`Client::today`] for a test.
@@ -767,7 +767,7 @@ impl Client {
             queries::UPCOMING_IN_SERIES,
             json!({
                 "series": ids,
-                "after": after.format("%Y-%m-%d").to_string(),
+                "after": after.to_string(),
                 "limit": UPCOMING_ROWS_LIMIT,
             }),
             QUERY_TIMEOUT,

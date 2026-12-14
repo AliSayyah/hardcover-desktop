@@ -11,6 +11,8 @@ use hardcover_core::{
     BookId, Date, Goal, GoalMetric, Length, LibraryEntry, ReadingStatus, SeriesId, UserBookId,
 };
 
+use hardcover_core::time::{day_before, days_between};
+
 use super::recent::{RecentProgress, window_start};
 
 /// A read younger than this, in days, has no pace yet: one evening's reading
@@ -158,9 +160,11 @@ pub fn lead(entries: &[LibraryEntry]) -> Option<&LibraryEntry> {
 /// which know the day), and not dated to a later year. The library knows only
 /// the year, which also covers the time before the upcoming books load.
 pub fn is_released(entry: &LibraryEntry, today: Date, unreleased: &HashSet<BookId>) -> bool {
-    use chrono::Datelike as _;
     !unreleased.contains(&entry.book.id)
-        && entry.book.release_year.is_none_or(|y| y <= today.year())
+        && entry
+            .book
+            .release_year
+            .is_none_or(|y| y <= i32::from(today.year()))
 }
 
 /// Pages per day over the last [`WINDOW_DAYS`](super::recent::WINDOW_DAYS) days (or since the open read
@@ -196,7 +200,7 @@ pub fn pace(entry: &LibraryEntry, today: Date, recent: Option<&RecentProgress>) 
         }
     };
     // The first day counts: a book started yesterday has been read two days.
-    let days = u32::try_from((today - from).num_days() + 1).ok()?;
+    let days = u32::try_from(days_between(from, today) + 1).ok()?;
     if days < MIN_PACE_DAYS {
         return None;
     }
@@ -208,7 +212,7 @@ pub fn pace(entry: &LibraryEntry, today: Date, recent: Option<&RecentProgress>) 
     let finish = (page < total)
         .then(|| (f64::from(total - page) * days / pages).ceil())
         .filter(|d| *d <= MAX_ESTIMATE_DAYS as f64)
-        .and_then(|d| today.checked_add_days(chrono::Days::new(d as u64)));
+        .and_then(|d| hardcover_core::time::add_days(today, d as i64));
     Some(Pace {
         pages_per_day: pages / days,
         finish,
@@ -228,14 +232,14 @@ fn idle_days(entry: &LibraryEntry, today: Date, recent: Option<&RecentProgress>)
                 // Not moved in the window: at least as long ago as its start.
                 Some(None) => match read.started_at.filter(|s| *s >= window) {
                     Some(started) => Some(started),
-                    None => updated.map(|u| u.min(window - chrono::Days::new(1))),
+                    None => updated.map(|u| u.min(day_before(window).unwrap_or(window))),
                 },
                 None => updated,
             }
         }
         None => updated,
     }?;
-    Some((today - last).num_days()).filter(|d| *d >= IDLE_DAYS)
+    Some(days_between(last, today)).filter(|d| *d >= IDLE_DAYS)
 }
 
 /// The Want to Read book that follows a finished book of the same series,
@@ -348,7 +352,7 @@ pub fn to_rate(
         let Some(finished) = e.reads.iter().filter_map(|r| r.finished_at).max() else {
             continue;
         };
-        if !(0..=RATE_DAYS).contains(&(today - finished).num_days()) {
+        if !(0..=RATE_DAYS).contains(&days_between(finished, today)) {
             continue;
         }
         if e.rating.is_none() {
@@ -386,12 +390,11 @@ pub fn finishing_by(goal: &Goal, digest: &Digest, today: Date) -> Vec<UserBookId
 /// [`crate::goals::model::GoalsModel::finished_in`] counts them. `None` for a
 /// goal over other dates.
 pub fn finished_per_month(goal: &Goal, entries: &[LibraryEntry]) -> Option<[u32; 12]> {
-    use chrono::Datelike as _;
     let year = crate::format::goal_year(goal.start, goal.end)?;
     let mut months = [0; 12];
     for (_, finished) in crate::goals::model::GoalsModel::finished_in(goal, entries) {
-        if finished.year() == year {
-            months[finished.month0() as usize] += 1;
+        if i32::from(finished.year()) == year {
+            months[usize::try_from(finished.month() - 1).unwrap_or(0)] += 1;
         }
     }
     Some(months)

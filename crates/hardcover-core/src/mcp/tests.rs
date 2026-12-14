@@ -855,7 +855,7 @@ fn a_wrong_prompt_request_is_invalid_params() {
 
 #[test]
 fn prompts_put_in_their_arguments_and_today() {
-    let today = crate::Date::from_ymd_opt(2026, 3, 14).unwrap();
+    let today = crate::time::date(2026, 3, 14).unwrap();
     let get = |name: &str, arguments: Value| {
         let result = prompts::prompt(name)
             .unwrap()

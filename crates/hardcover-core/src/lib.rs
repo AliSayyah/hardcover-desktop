@@ -29,6 +29,7 @@ pub mod prefs;
 pub mod store;
 pub mod tags;
 pub mod text;
+pub mod time;
 pub mod update;
 
 mod http;

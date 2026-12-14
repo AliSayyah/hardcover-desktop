@@ -2,7 +2,6 @@
 //! (`ui::GoalRow`: the period, "9 of 12 books" and a meter with its pace
 //! tick), or a way to set one.
 
-use chrono::Datelike as _;
 use gpui_kit::component::IconName;
 use gpui_kit::{
     App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Subscription,
@@ -65,9 +64,9 @@ fn row_label(goal: &Goal, today: Date) -> String {
     if let Some(year) = crate::format::goal_year(goal.start, goal.end) {
         year.to_string()
     } else if goal.end.year() == today.year() {
-        format!("By {}", goal.end.format("%b %-d"))
+        format!("By {}", goal.end.strftime("%b %-d"))
     } else {
-        format!("By {}", goal.end.format("%b %-d, %Y"))
+        format!("By {}", goal.end.strftime("%b %-d, %Y"))
     }
 }
 
@@ -149,7 +148,7 @@ mod tests {
 
     #[test]
     fn a_goal_row_names_its_year_or_its_end() {
-        let d = |y, m, d| Date::from_ymd_opt(y, m, d).unwrap();
+        let d = |y, m, d| hardcover_core::time::date(y, m, d).unwrap();
         let today = d(2026, 11, 20);
         assert_eq!(
             row_label(&goal(d(2026, 1, 1), d(2026, 12, 31)), today),

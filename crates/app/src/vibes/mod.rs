@@ -13,10 +13,10 @@
 pub mod model;
 pub mod vibe_view;
 
-use chrono::TimeZone;
 use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::{App, SharedString, Window};
 use hardcover_core::{BookId, Date, Timestamp, Vibe, VibeId, VibeKind};
+use jiff::tz::TimeZone;
 
 use self::model::VibesModel;
 use crate::notify::notify_failure;
@@ -50,15 +50,13 @@ pub fn vibe_intro(vibe: &Vibe) -> Option<String> {
 }
 
 /// Whole days between the local day `built` fell on in `zone` and `today`.
-fn days_since_in<Tz: TimeZone>(built: Timestamp, today: Date, zone: &Tz) -> i64 {
-    (today - crate::dates::day_in(built, zone))
-        .num_days()
-        .max(0)
+fn days_since_in(built: Timestamp, today: Date, zone: &TimeZone) -> i64 {
+    hardcover_core::time::days_between(crate::dates::day_in(built, zone), today).max(0)
 }
 
 /// Whole local days since `built`.
 pub fn days_since(built: Timestamp, today: Date) -> i64 {
-    days_since_in(built, today, &chrono::Local)
+    days_since_in(built, today, &crate::dates::local_zone())
 }
 
 /// "Updated today", "Updated yesterday", "Updated 3 days ago".
@@ -136,7 +134,6 @@ pub fn confirm_never_recommend(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
 
     fn at(s: &str) -> Timestamp {
         s.parse().unwrap()
@@ -145,7 +142,7 @@ mod tests {
     #[test]
     fn the_age_counts_local_days() {
         // Tehran, UTC+03:30.
-        let tehran = FixedOffset::east_opt(3 * 3600 + 1800).unwrap();
+        let tehran = TimeZone::fixed(jiff::tz::Offset::from_seconds(3 * 3600 + 1800).unwrap());
         let today: Date = "2026-11-23".parse().unwrap();
         // 00:10 local today is 20:40 UTC yesterday: still today here.
         assert_eq!(days_since_in(at("2026-11-22T20:40:00Z"), today, &tehran), 0);

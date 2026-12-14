@@ -5,7 +5,6 @@
 //! `serde_json::Value` and anything unexpected is dropped rather than failing the
 //! whole response.
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -104,19 +103,29 @@ fn catalogue_text(s: Option<String>) -> Option<String> {
 
 pub(crate) fn parse_date(s: &str) -> Option<Date> {
     let s = s.trim();
-    NaiveDate::parse_from_str(s.get(..10)?, "%Y-%m-%d").ok()
+    jiff::civil::Date::strptime("%Y-%m-%d", s.get(..10)?).ok()
 }
 
 pub(crate) fn parse_timestamp(s: &str) -> Option<Timestamp> {
     let s = s.trim();
-    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
-        return Some(t.with_timezone(&Utc));
+    if let Ok(t) = s.parse::<Timestamp>() {
+        return Some(t);
     }
-    // Hasura sometimes renders "+00:00" as "+00", and `timestamp` columns have no offset.
+    // Hasura sometimes renders "+00:00" as "+00", and `timestamp` columns have
+    // no offset: both are UTC.
     let trimmed = s.strip_suffix("+00").unwrap_or(s);
-    NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
+    trimmed
+        .parse::<jiff::civil::DateTime>()
         .ok()
-        .map(|n| n.and_utc())
+        .filter(|_| !has_offset(trimmed))
+        .and_then(|n| jiff::tz::TimeZone::UTC.to_timestamp(n).ok())
+}
+
+/// Whether a date-time string ends in an offset or `Z` (a civil parse would
+/// drop it).
+fn has_offset(s: &str) -> bool {
+    let time = s.split_once(['T', 't', ' ']).map_or("", |(_, t)| t);
+    time.ends_with(['Z', 'z']) || time.contains(['+', '-'])
 }
 
 // ---------- shared blobs ----------
@@ -1796,8 +1805,8 @@ mod follow_tests {
         assert_eq!(ids, [10, 12]);
         assert_eq!(all[0].followed_as, [SeriesId::new(10), SeriesId::new(11)]);
         assert_eq!(
-            all[0].followed_at.unwrap().to_rfc3339(),
-            "2026-05-01T00:00:00+00:00",
+            all[0].followed_at.unwrap().to_string(),
+            "2026-05-01T00:00:00Z",
             "the earliest; Hardcover's created_at is UTC without an offset"
         );
     }
@@ -1843,8 +1852,8 @@ mod vibe_tests {
         );
         // A timestamp without an offset is UTC.
         assert_eq!(
-            v.built_at.unwrap().to_rfc3339(),
-            "2026-11-22T08:30:00.123456+00:00"
+            v.built_at.unwrap().to_string(),
+            "2026-11-22T08:30:00.123456Z"
         );
         assert_eq!(v.username.as_deref(), Some("reader"));
         assert_eq!(v.privacy_id, Some(3));
@@ -2056,9 +2065,36 @@ mod tests {
     #[test]
     fn timestamps_and_dates() {
         let t = parse_timestamp("2025-03-04T05:06:07.123456+00:00").unwrap();
-        assert_eq!(t.to_rfc3339(), "2025-03-04T05:06:07.123456+00:00");
-        assert!(parse_timestamp("2025-03-04T05:06:07.5").is_some());
-        assert!(parse_timestamp("2025-03-04T07:06:07+02:00").is_some());
+        assert_eq!(t.to_string(), "2025-03-04T05:06:07.123456Z");
+        assert_eq!(
+            parse_timestamp("2025-03-04T05:06:07.5")
+                .unwrap()
+                .to_string(),
+            "2025-03-04T05:06:07.5Z",
+            "no offset: UTC"
+        );
+        assert_eq!(
+            parse_timestamp("2025-03-04T07:06:07+02:00")
+                .unwrap()
+                .to_string(),
+            "2025-03-04T05:06:07Z"
+        );
+        assert_eq!(
+            parse_timestamp("2025-03-04T05:06:07.25+00")
+                .unwrap()
+                .to_string(),
+            "2025-03-04T05:06:07.25Z",
+            "Hasura's `+00`"
+        );
+        assert_eq!(
+            parse_timestamp("2025-03-04T05:06:07Z").unwrap().to_string(),
+            "2025-03-04T05:06:07Z"
+        );
+        assert_eq!(
+            parse_date("2024-02-29T10:00:00+00:00").unwrap().to_string(),
+            "2024-02-29",
+            "a timestamp's day as written"
+        );
         assert!(parse_timestamp("garbage").is_none());
         assert_eq!(parse_date("2024-02-29").unwrap().to_string(), "2024-02-29");
         assert!(parse_date("2024").is_none());

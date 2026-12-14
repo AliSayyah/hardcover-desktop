@@ -28,7 +28,8 @@ pub const JOURNAL_PAGES_PER_CALL: usize = 5;
 /// document takes both, since Hasura's handling of a null bound isn't
 /// something to rely on.
 const EARLIEST: &str = "1970-01-01T00:00:00Z";
-const LATEST: &str = "9999-12-31T00:00:00Z";
+// A day before the last one, which a `jiff::Timestamp` can't reach.
+const LATEST: &str = "9999-12-30T00:00:00Z";
 /// The id a first page reads below: above any row's, and exact as a JSON
 /// number (2^53 - 1).
 const ABOVE_EVERY_ID: i64 = 9_007_199_254_740_991;
@@ -374,7 +375,7 @@ impl Client {
         }
         let (op, doc, extra) = document(filter);
         let ts =
-            |t: Option<Timestamp>, or: &str| t.map_or_else(|| or.to_owned(), |t| t.to_rfc3339());
+            |t: Option<Timestamp>, or: &str| t.map_or_else(|| or.to_owned(), |t| t.to_string());
         let mut read = JournalRead::default();
         let mut below = before.unwrap_or(ABOVE_EVERY_ID);
         let want = want.max(1);

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::calendar::Date as CalendarDate;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -295,7 +296,7 @@ impl YourReview {
         Draft {
             text: self.text.read(cx).value().to_string(),
             spoilers: self.spoilers,
-            date: crate::dates::picked(self.date.read(cx).date()),
+            date: self.date.read(cx).date().start(),
         }
     }
 
@@ -334,7 +335,7 @@ impl YourReview {
             }
         });
         self.date.update(cx, |s, cx| {
-            s.set_date(crate::dates::picker_date(draft.date), window, cx);
+            s.set_date(CalendarDate::Single(draft.date), window, cx);
         });
         self.spoilers = draft.spoilers;
         self.editing = Some((id, base));
@@ -864,7 +865,7 @@ mod tests {
         Draft {
             text: text.to_owned(),
             spoilers,
-            date: Date::from_ymd_opt(2026, 1, 2),
+            date: hardcover_core::time::date(2026, 1, 2),
         }
     }
 
@@ -875,22 +876,22 @@ mod tests {
         assert!(draft("Loved it!", false).differs(&base));
         assert!(draft("Loved it.", true).differs(&base));
         let mut later = base.clone();
-        later.date = Date::from_ymd_opt(2026, 1, 3);
+        later.date = hardcover_core::time::date(2026, 1, 3);
         assert!(later.differs(&base));
     }
 
     #[test]
     fn an_existing_review_keeps_its_date_and_a_new_one_is_dated_today() {
-        let today = Date::from_ymd_opt(2026, 5, 6).unwrap();
+        let today = hardcover_core::time::date(2026, 5, 6).unwrap();
         let new = Draft::base(None, today);
         assert_eq!(new.date, Some(today));
         assert_eq!(new.text, "");
 
         let mut undated = Review::new("Loved it.", true, None);
         assert_eq!(Draft::base(Some(&undated), today).date, None);
-        undated.reviewed_at = Date::from_ymd_opt(2025, 1, 2);
+        undated.reviewed_at = hardcover_core::time::date(2025, 1, 2);
         let base = Draft::base(Some(&undated), today);
-        assert_eq!(base.date, Date::from_ymd_opt(2025, 1, 2));
+        assert_eq!(base.date, hardcover_core::time::date(2025, 1, 2));
         assert_eq!(base.text, "Loved it.");
         assert!(base.spoilers);
     }

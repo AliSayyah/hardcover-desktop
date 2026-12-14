@@ -1,0 +1,5 @@
+# actionlint 1.7.12 (the newest, pinned in ci.yml) predates GitHub's
+# ubuntu-26.04 runners. Drop this once a release knows the label.
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04

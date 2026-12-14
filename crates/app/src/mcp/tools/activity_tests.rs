@@ -679,3 +679,23 @@ fn a_change_landing_after_its_call_ended_amends_its_row(cx: &mut TestAppContext)
         Outcome::Failed("Hardcover is offline.".to_owned())
     );
 }
+
+/// A row saved before the move to jiff (chrono's serde, nanoseconds and a
+/// `Z`) reads back at the same moment.
+#[test]
+fn a_row_saved_by_an_earlier_version_reads() {
+    use crate::mcp::activity::{Entry, Outcome};
+    let saved = json!({
+        "id": 1_765_700_000_000_u64,
+        "at": "2026-12-14T10:30:12.123456789Z",
+        "assistant": "Claude Code",
+        "key": "claude code",
+        "tool": "set_rating",
+        "summary": "Rated “Dune” 4 stars",
+        "outcome": {"kind": "done"},
+        "private": false,
+    });
+    let entry: Entry = serde_json::from_value(saved).unwrap();
+    assert_eq!(entry.at.to_string(), "2026-12-14T10:30:12.123456789Z");
+    assert_eq!(entry.outcome, Outcome::Done);
+}

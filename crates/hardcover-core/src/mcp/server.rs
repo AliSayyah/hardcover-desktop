@@ -522,7 +522,7 @@ fn prompts_get(params: &Value) -> Result<Value, RpcError> {
             format!("Unknown prompt: {name}"),
         ));
     };
-    let today = chrono::Local::now().date_naive();
+    let today = crate::time::today();
     prompt
         .get(params.get("arguments"), today)
         .map_err(|message| RpcError::new(INVALID_PARAMS, format!("Invalid params: {message}")))

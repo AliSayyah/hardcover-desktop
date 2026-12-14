@@ -184,7 +184,7 @@ impl ActivityModel {
         let id = self.next_id();
         self.entries.push(Entry {
             id,
-            at: chrono::Utc::now(),
+            at: jiff::Timestamp::now(),
             assistant: started.assistant,
             key: started.key,
             tool: started.tool,
@@ -210,7 +210,7 @@ impl ActivityModel {
         let id = self.next_id();
         let entry = Entry {
             id,
-            at: chrono::Utc::now(),
+            at: jiff::Timestamp::now(),
             assistant: assistant.to_owned(),
             key: key_of(assistant),
             tool: "propose_changes".to_owned(),

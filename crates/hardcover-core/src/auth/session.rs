@@ -400,8 +400,8 @@ impl TokenSource for Session {
             self.retry_save(&mut state);
         }
         let tokens = state.tokens.as_ref().ok_or(Error::Unauthorized)?;
-        let now = chrono::Utc::now();
-        let margin = chrono::Duration::minutes(REFRESH_MARGIN_MINUTES);
+        let now = jiff::Timestamp::now();
+        let margin = jiff::SignedDuration::from_mins(REFRESH_MARGIN_MINUTES);
         if tokens.expires_within(now, margin) && tokens.refresh_token().is_some() {
             match self.refresh_locked(&mut state, |t| !t.expires_within(now, margin)) {
                 Ok(()) | Err(Error::Unauthorized) => {}
@@ -412,7 +412,7 @@ impl TokenSource for Session {
                     return state
                         .tokens
                         .as_ref()
-                        .filter(|t| !t.expires_within(now, chrono::Duration::zero()))
+                        .filter(|t| !t.expires_within(now, jiff::SignedDuration::ZERO))
                         .map(|t| t.access_token().to_owned())
                         .ok_or(e);
                 }
@@ -497,7 +497,7 @@ mod tests {
     use crate::http::fake::FakeTransport;
 
     fn soon(minutes: i64) -> crate::api::Timestamp {
-        chrono::Utc::now() + chrono::Duration::minutes(minutes)
+        jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes)
     }
 
     fn session(tokens: Tokens) -> (Session, Arc<FakeTransport>, Arc<MemoryTokenStore>) {
