@@ -53,8 +53,8 @@ main() {
     # minisign release as the signing workflow, only for this installation.
     verifier=$(command -v minisign || true)
     if [[ -z $verifier ]]; then
-        fetch https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz -o "$work/verifier.tar.gz"
-        (cd "$work" && echo '9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  verifier.tar.gz' | sha256sum --quiet -c -)
+        fetch https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz -o "$work/verifier.tar.gz"
+        (cd "$work" && echo 'a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  verifier.tar.gz' | sha256sum --quiet -c -)
         tar --warning=no-unknown-keyword -xzf "$work/verifier.tar.gz" -C "$work" minisign-linux/x86_64/minisign
         verifier="$work/minisign-linux/x86_64/minisign"
     fi
