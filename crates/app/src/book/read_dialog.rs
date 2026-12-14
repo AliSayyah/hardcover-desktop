@@ -5,7 +5,6 @@
 
 use crate::ui::kit::open_dialog;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::calendar::Date as CalendarDate;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::dialog::{Dialog, DialogFooter};
 use gpui_kit::component::form::{Field, Form};
@@ -58,7 +57,7 @@ impl ReadDialog {
         let picker = |date: Option<Date>, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut state = DatePickerState::new(window, cx).date_format("%b %-d, %Y");
-                state.set_date(CalendarDate::Single(date), window, cx);
+                state.set_date(crate::dates::picker_date(date), window, cx);
                 state
             })
         };
@@ -123,8 +122,8 @@ impl ReadDialog {
     /// Checks the dates and reports them. `false` (with an error shown) when
     /// they can't be saved.
     fn confirm(&mut self, cx: &mut Context<Self>) -> bool {
-        let started = self.started.read(cx).date().start();
-        let finished = self.finished.read(cx).date().start();
+        let started = crate::dates::picked(self.started.read(cx).date());
+        let finished = crate::dates::picked(self.finished.read(cx).date());
         let needs_finish = match self.kind {
             ReadDialogKind::Add => true,
             ReadDialogKind::Edit { finished, .. } => finished,

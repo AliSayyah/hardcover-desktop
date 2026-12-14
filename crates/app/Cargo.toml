@@ -14,7 +14,10 @@ demo = ["hardcover-core/demo"]
 async-channel = "2"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 fast_image_resize = "6"
-gpui-kit = "0.10"
+gpui-kit = "1.0"
+# The kit's date pickers hold `jiff` dates (`dates::picker_date`). Already in
+# the tree through the kit.
+jiff = "1"
 hardcover-core = { path = "../hardcover-core" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "qoi"] }
 # The bounds for what the library cache keeps beside the library
@@ -44,12 +47,8 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [dev-dependencies]
-# GPUI's test support, for the shared components' tests (`ui/`). Turned on in
-# the crates themselves: gpui-kit's own `test-support` feature names the
-# optional GPUI Fast backend, which then can't be resolved beside this one.
-gpui-base = { version = "0.10", features = ["test-support"] }
-gpui-component = { version = "0.10", features = ["test-support"] }
-gpui-pre = { version = "=0.3.12", features = ["test-support"] }
+# GPUI's test support, for the shared components' tests (`ui/`).
+gpui-kit = { version = "1.0", features = ["test-support"] }
 # The demo client, for the library model's sync tests.
 hardcover-core = { path = "../hardcover-core", features = ["demo"] }
 tempfile = "3"

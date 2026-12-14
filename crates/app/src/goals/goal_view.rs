@@ -3,7 +3,6 @@
 
 use crate::notify::notify_failure;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::calendar::Date as CalendarDate;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
 use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -469,7 +468,7 @@ impl NewGoalView {
         let picker = |date: Option<Date>, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut state = DatePickerState::new(window, cx).date_format("%b %-d, %Y");
-                state.set_date(CalendarDate::Single(date), window, cx);
+                state.set_date(crate::dates::picker_date(date), window, cx);
                 state
             })
         };
@@ -507,18 +506,9 @@ impl NewGoalView {
     fn draft(&self, cx: &App) -> Result<NewGoal, &'static str> {
         let target =
             parse_target(&self.target.read(cx).value()).ok_or("Enter a target above 0.")?;
-        let start = self
-            .start
-            .read(cx)
-            .date()
-            .start()
-            .ok_or("Choose a start date.")?;
-        let end = self
-            .end
-            .read(cx)
-            .date()
-            .start()
-            .ok_or("Choose an end date.")?;
+        let start =
+            crate::dates::picked(self.start.read(cx).date()).ok_or("Choose a start date.")?;
+        let end = crate::dates::picked(self.end.read(cx).date()).ok_or("Choose an end date.")?;
         if end < start {
             return Err("The end date is before the start date.");
         }

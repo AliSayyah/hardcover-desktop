@@ -228,7 +228,7 @@ fn main() {
             // monitor the window is expected on (`ui_scale::policy::opening`).
             let scale = scale.finish();
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::centered(scale.window_size(), cx)),
+                window_bounds: Some(WindowBounds::centered(None, scale.window_size(), cx)),
                 window_min_size: Some(scale.min_window_size()),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Hardcover".into()),
@@ -241,19 +241,34 @@ fn main() {
             // app (`ui::gallery`).
             #[cfg(feature = "demo")]
             if std::env::var_os("HARDCOVER_GALLERY").is_some() {
-                gpui_kit::open_window(options, cx, |window, cx| {
+                let opened = gpui_kit::open_window(options, cx, |window, cx| {
                     preferences::follow_theme(window, cx);
                     ui_scale::follow(scale, window, cx);
                     cx.new(|cx| ui::gallery::Gallery::new(window, cx))
-                })
-                .expect("failed to open window");
+                });
+                quit_if_unopened(opened, cx);
                 return;
             }
-            gpui_kit::open_window(options, cx, |window, cx| {
+            let opened = gpui_kit::open_window(options, cx, |window, cx| {
                 preferences::follow_theme(window, cx);
                 ui_scale::follow(scale, window, cx);
                 cx.new(|cx| shell::Shell::new(window, cx))
-            })
-            .expect("failed to open window");
+            });
+            quit_if_unopened(opened, cx);
         });
+}
+
+/// Opening a window is asynchronous: one that fails leaves the app with no
+/// window, so it says why and quits, as the panic it replaced did.
+fn quit_if_unopened<T: 'static, E: std::fmt::Display + 'static>(
+    opened: gpui_kit::Task<Result<T, E>>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        if let Err(err) = opened.await {
+            eprintln!("hardcover-desktop: couldn't open the window: {err}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
 }
