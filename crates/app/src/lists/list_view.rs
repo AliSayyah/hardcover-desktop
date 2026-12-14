@@ -275,6 +275,12 @@ fn removed_text(title: &str, list: Option<&str>) -> String {
 impl ListDelegate for ListBooks {
     type Item = ListItem;
 
+    /// The row's accessible name: the kit names the row that carries the
+    /// list item role from here, not from the `ListItem`.
+    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+        Some(self.book(ix.row)?.book.title.clone().into())
+    }
+
     fn items_count(&self, _: usize, _: &App) -> usize {
         let rows = self.books().len();
         self.focus.stop_when_rows(rows);
@@ -319,7 +325,6 @@ impl ListDelegate for ListBooks {
         let lists = self.lists.clone();
         let item = ListItem::new(("list-book", book.id.get().cast_unsigned()))
             .list_row(focused, cx)
-            .accessibility_label(book.book.title.clone())
             .child(BookRow::for_catalog(&book.book, details, status))
             .suffix(move |_, _| {
                 let (lists, book) = (lists.clone(), book.clone());

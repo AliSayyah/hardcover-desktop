@@ -220,6 +220,25 @@ impl ActivityRows {
 impl ListDelegate for ActivityRows {
     type Item = ListItem;
 
+    /// The row's accessible name: the kit names the row that carries the
+    /// list item role from here, not from the `ListItem`.
+    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+        let entry = self.entry(ix)?;
+        let mut name = format!(
+            "{}. {}, {}",
+            entry.summary,
+            entry.assistant,
+            time_text(entry)
+        );
+        if let Some((words, _)) = outcome_words(&entry.outcome) {
+            name.push_str(&format!(", {words}"));
+        }
+        if entry.private {
+            name.push_str(", read private text");
+        }
+        Some(name.into())
+    }
+
     fn sections_count(&self, _: &App) -> usize {
         self.shown.days.len()
     }
@@ -261,13 +280,6 @@ impl ListDelegate for ActivityRows {
         let can_undo = self.model.read(cx).undo(entry.id, cx).is_some();
         let outcome = outcome_words(&entry.outcome);
         let time = time_text(&entry);
-        let mut name = format!("{}. {}, {time}", entry.summary, entry.assistant);
-        if let Some((words, _)) = &outcome {
-            name.push_str(&format!(", {words}"));
-        }
-        if entry.private {
-            name.push_str(", read private text");
-        }
         let summary: AnyElement = match entry
             .book
             .as_ref()
@@ -353,7 +365,7 @@ impl ListDelegate for ActivityRows {
             cx,
         );
         Some(
-            item.list_row(focused, cx).accessibility_label(name).child(
+            item.list_row(focused, cx).child(
                 content
                     .w_full()
                     .gap_3()

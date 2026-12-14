@@ -584,6 +584,12 @@ fn quick_add_action(
 impl ListDelegate for CatalogBooks {
     type Item = ListItem;
 
+    /// The row's accessible name: the kit names the row that carries the
+    /// list item role from here, not from the `ListItem`.
+    fn item_accessibility_label(&self, ix: IndexPath, _: &App) -> Option<SharedString> {
+        Some(self.rows.get(ix.row)?.book.title.clone().into())
+    }
+
     fn items_count(&self, _: usize, _: &App) -> usize {
         self.focus.stop_when_rows(self.rows.len());
         self.rows.len()
@@ -619,7 +625,6 @@ impl ListDelegate for CatalogBooks {
         };
         let item = ListItem::new(("catalog-book", row.book.id.get().cast_unsigned()))
             .list_row(focused, cx)
-            .accessibility_label(row.book.title.clone())
             .child(content);
         Some(select_on_click(item, ix, &self.beside, cx))
     }

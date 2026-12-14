@@ -107,6 +107,18 @@ impl ShelfDelegate {
 impl ListDelegate for ShelfDelegate {
     type Item = ListItem;
 
+    /// The row's accessible name: the kit names the row that carries the
+    /// list item role from here, not from the `ListItem`.
+    fn item_accessibility_label(&self, ix: IndexPath, cx: &App) -> Option<SharedString> {
+        let id = self.id_at(ix)?;
+        let entry = self
+            .model
+            .read(cx)
+            .entry(id)
+            .or_else(|| self.gone.iter().find(|e| e.user_book_id == id))?;
+        Some(entry.book.title.clone().into())
+    }
+
     fn items_count(&self, _: usize, _: &App) -> usize {
         self.focus.stop_when_rows(self.rows.len());
         self.rows.len()
@@ -129,7 +141,6 @@ impl ListDelegate for ShelfDelegate {
                 .or_else(|| model.entry(id))?,
             None => model.entry(id)?,
         };
-        let title = entry.book.title.clone();
         let row = BookRow::for_entry(entry).selected(self.focus.is_selected(ix));
         let mut item = ListItem::new(("library-book", id.get().cast_unsigned()))
             .list_row(
@@ -138,7 +149,6 @@ impl ListDelegate for ShelfDelegate {
                 opacity.is_none() && self.focus.shows_focus(ix, window),
                 cx,
             )
-            .accessibility_label(title)
             .child(row);
         if let Some(opacity) = opacity {
             window.request_animation_frame();

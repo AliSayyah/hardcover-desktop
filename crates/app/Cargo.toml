@@ -9,6 +9,12 @@ publish = false
 # Runs on a sample library instead of your account: for screenshots and
 # trying the app without signing in. See the README.
 demo = ["hardcover-core/demo"]
+# The demo build, driven from a script or a socket by GPUI Kit's driver
+# (`gpui_kit::driver`): clicks, keys, screenshots and recordings of the real
+# window, for a person or an agent checking a change. Only with the demo, so
+# a driven window never holds an account; and only in debug builds, which
+# the driver itself requires. `just drive` runs it.
+driver = ["demo", "gpui-kit/driver"]
 
 [dependencies]
 async-channel = "2"

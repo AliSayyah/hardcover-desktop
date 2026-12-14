@@ -1725,7 +1725,6 @@ commit that fixes it.
   is faint, most in dark mode. Settings shows a theme or mode fixed by
   `HARDCOVER_THEME` as text rather than disabled controls; a form's radios are disabled only while it saves.
 - The `DatePicker`'s field stays paper.
-- A dialog keeps the kit's shadow.
 - A dialog's own body scroller doesn't keep keyboard focus in view. A
   dialog that can outgrow the window (Settings) scrolls its body itself,
   with the kit's 16 px side padding put back inside it.

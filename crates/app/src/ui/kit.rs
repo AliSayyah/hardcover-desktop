@@ -5,8 +5,8 @@
 //!
 //! - [`RaisedField`]: an `Input` or `Select` on `raised` (the kit paints
 //!   inputs paper in light mode and a tint of the outline in dark).
-//! - [`open_dialog`] and [`open_alert_dialog`]: dialogs on `raised` (the kit
-//!   paints them paper). A dialog stays open on Enter unless it says
+//! - [`open_dialog`] and [`open_alert_dialog`]: dialogs on `raised` with
+//!   `shadow-popover` (the kit paints them paper, with its own shadow). A dialog stays open on Enter unless it says
 //!   otherwise (`on_ok`): Enter in a field is the field's (a form submits
 //!   from `InputEvent::PressEnter`), so a failed save keeps the dialog, its
 //!   input and its error. A confirmation is 384 wide and opens with focus on
@@ -68,8 +68,6 @@
 //!   `HARDCOVER_THEME` as a value); a form's radios are disabled only while it saves.
 //! - **`DatePicker`** paints its field on an inner element the style doesn't
 //!   reach, so it stays paper.
-//! - **A dialog's shadow** is set after its style is applied, so it keeps
-//!   the kit's.
 //! - **A dialog's body scroller** (what `.child` adds) doesn't keep keyboard
 //!   focus in view, and leaves its children no height of their own to
 //!   scroll in. A tall dialog (Settings) passes its body as the dialog's
@@ -303,8 +301,10 @@ pub fn open_dialog(
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 ) {
     window.open_dialog(cx, move |dialog, window, cx| {
-        let raised = colors(cx).raised;
-        build(dialog.on_ok(|_, _, _| false), window, cx).bg(raised)
+        let palette = colors(cx);
+        build(dialog.on_ok(|_, _, _| false), window, cx)
+            .bg(palette.raised)
+            .shadow(palette.shadow_popover())
     });
 }
 
@@ -537,7 +537,7 @@ fn open_alert(
                     window.close_dialog(cx);
                 }
             });
-        let raised = colors(cx).raised;
+        let (raised, shadow) = (colors(cx).raised, colors(cx).shadow_popover());
         let width = size::DIALOG_CONFIRM.to_pixels(window.rem_size());
         dialog
             .width(width)
@@ -552,6 +552,7 @@ fn open_alert(
             })
             .footer(DialogFooter::new().children(cancel).child(ok))
             .bg(raised)
+            .shadow(shadow)
     });
 }
 
