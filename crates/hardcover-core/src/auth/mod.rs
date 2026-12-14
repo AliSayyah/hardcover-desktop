@@ -237,8 +237,9 @@ impl Tokens {
 
     /// True if the access token expires within `margin` of `now`.
     #[must_use]
-    pub fn expires_within(&self, now: Timestamp, margin: chrono::Duration) -> bool {
-        self.expires_at.is_some_and(|exp| exp - now <= margin)
+    pub fn expires_within(&self, now: Timestamp, margin: jiff::SignedDuration) -> bool {
+        self.expires_at
+            .is_some_and(|exp| exp.duration_since(now) <= margin)
     }
 }
 
@@ -273,6 +274,21 @@ pub(crate) fn random_suffix() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The keyring entry an earlier version saved (chrono's serde) reads,
+    /// expiry and all.
+    #[test]
+    fn tokens_saved_by_an_earlier_version_read() {
+        let t: super::Tokens = serde_json::from_str(
+            r#"{"access_token":"hc_at_x","refresh_token":"hc_rt_y","expires_at":"2026-12-21T10:00:00.123456789Z","scope":"read:me"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            t.expires_at().unwrap().to_string(),
+            "2026-12-21T10:00:00.123456789Z"
+        );
+        assert_eq!(t.scope(), Some("read:me"));
+    }
+
     use super::*;
 
     #[test]
@@ -314,10 +330,13 @@ mod tests {
 
     #[test]
     fn expiry_margin() {
-        let now = chrono::Utc::now();
-        let t = Tokens::new("a", None, Some(now + chrono::Duration::minutes(5)));
-        assert!(t.expires_within(now, chrono::Duration::minutes(10)));
-        assert!(!t.expires_within(now, chrono::Duration::minutes(1)));
-        assert!(!Tokens::new("a", None, None).expires_within(now, chrono::Duration::days(365)));
+        let now = jiff::Timestamp::now();
+        let t = Tokens::new("a", None, Some(now + jiff::SignedDuration::from_mins(5)));
+        assert!(t.expires_within(now, jiff::SignedDuration::from_mins(10)));
+        assert!(!t.expires_within(now, jiff::SignedDuration::from_mins(1)));
+        assert!(
+            !Tokens::new("a", None, None)
+                .expires_within(now, jiff::SignedDuration::from_hours(24 * 365))
+        );
     }
 }

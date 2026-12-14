@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let read = e
             .current_read()
             .ok_or(hardcover_core::Error::Api("no read".into()))?;
-        let started = chrono::Local::now().date_naive();
+        let started = hardcover_core::time::today();
         let e = client.set_read_dates(read.id, Some(started), None)?;
         println!("started: {:?}", e.current_read().and_then(|r| r.started_at));
         Ok(())

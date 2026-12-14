@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn finished_in_counts_latest_reads_within_the_dates() {
-        let d = |y, m, d| Date::from_ymd_opt(y, m, d).unwrap();
+        let d = |y, m, d| hardcover_core::time::date(y, m, d).unwrap();
         let goal = Goal::new(
             GoalId::new(1),
             GoalMetric::Books,
@@ -468,7 +468,7 @@ mod tests {
 
     #[test]
     fn goals_sort_by_end_date_then_newest() {
-        let d = |y| Date::from_ymd_opt(y, 12, 31).unwrap();
+        let d = |y| hardcover_core::time::date(y, 12, 31).unwrap();
         let goal = |id, end| Goal::new(GoalId::new(id), GoalMetric::Books, 1, d(2020), end);
         let mut goals = vec![goal(1, d(2025)), goal(2, d(2026)), goal(3, d(2026))];
         sort(&mut goals);

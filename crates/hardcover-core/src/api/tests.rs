@@ -1056,7 +1056,7 @@ fn add_and_update_use_payload_entry_or_refetch() {
         .unwrap();
     assert_eq!(e.status, ReadingStatus::CurrentlyReading);
     let reqs = http.requests();
-    let today = chrono::Local::now().date_naive().to_string();
+    let today = crate::time::today().to_string();
     assert_eq!(
         reqs[1].json.as_ref().unwrap()["variables"],
         json!({"id": 3, "object": {"status_id": 2, "user_date": today}})
@@ -1206,14 +1206,14 @@ fn set_read_dates_sends_both_fields() {
     let (c, http) = client(TestTokens::new(false));
     http.push(200, &data(json!({"update_user_book_read": {"error": null, "id": 91, "user_book_read": {"id": 91, "user_book_id": 3}}})));
     http.push(200, &data(json!({"user_books_by_pk": user_book(3, 3)})));
-    let start = Date::from_ymd_opt(2024, 3, 1).unwrap();
+    let start = crate::time::date(2024, 3, 1).unwrap();
     c.set_read_dates(ReadId::new(91), Some(start), None)
         .unwrap();
     assert_eq!(
         http.requests()[0].json.as_ref().unwrap()["variables"],
         json!({"id": 91, "read": {"started_at": "2024-03-01", "finished_at": null}})
     );
-    let end = Date::from_ymd_opt(2024, 2, 1).unwrap();
+    let end = crate::time::date(2024, 2, 1).unwrap();
     assert!(matches!(
         c.set_read_dates(ReadId::new(91), Some(start), Some(end)),
         Err(Error::InvalidInput(_))
@@ -1349,7 +1349,7 @@ fn progress_goes_on_the_read_the_entry_calls_open() {
 #[test]
 fn status_changes_that_date_a_read_send_todays_date() {
     let (c, http) = client(TestTokens::new(false));
-    let today = chrono::Local::now().date_naive().to_string();
+    let today = crate::time::today().to_string();
     for _ in 0..4 {
         http.push(
             200,
@@ -1434,7 +1434,7 @@ fn entry_keeps_every_read_and_the_new_fields() {
     assert_eq!(ed.publisher.as_deref(), Some("Synthetic Audio"));
     assert_eq!(ed.reading_format.as_deref(), Some("Listened"));
     assert_eq!(ed.language.as_deref(), Some("English"));
-    assert_eq!(ed.release_date, Date::from_ymd_opt(2020, 5, 6));
+    assert_eq!(ed.release_date, crate::time::date(2020, 5, 6));
     assert_eq!(e.length(), Some(Length::Seconds(36000)));
 }
 
@@ -1624,7 +1624,7 @@ fn notes_and_privacy_update_the_entry() {
 #[test]
 fn add_read_needs_a_finish_after_the_start() {
     let (c, http) = client(TestTokens::new(false));
-    let d = |y, m, d| Date::from_ymd_opt(y, m, d).unwrap();
+    let d = |y, m, d| crate::time::date(y, m, d).unwrap();
     assert!(matches!(
         c.add_read(UserBookId::new(3), Some(d(2020, 2, 1)), d(2020, 1, 1), None),
         Err(Error::InvalidInput(_))
@@ -1877,7 +1877,7 @@ fn goals_are_scoped_to_me_and_convert_hours() {
     assert_eq!(books.id, GoalId::new(5));
     assert_eq!(books.metric, GoalMetric::Books);
     assert_eq!((books.target, books.progress), (30, 12.0));
-    assert_eq!(books.start, Date::from_ymd_opt(2030, 1, 1).unwrap());
+    assert_eq!(books.start, crate::time::date(2030, 1, 1).unwrap());
     assert_eq!(books.privacy(), Some(Privacy::FollowersOnly));
     assert!(books.conditions.is_empty());
     // Hour goals: target in hours, the API's progress in seconds.
@@ -1894,7 +1894,7 @@ fn create_goal_sends_a_whole_goal_input() {
         200,
         &data(json!({"insert_goal": {"errors": null, "id": 5, "goal": goal_row(5, "book", 30, &json!(0))}})),
     );
-    let d = |m, d| Date::from_ymd_opt(2030, m, d).unwrap();
+    let d = |m, d| crate::time::date(2030, m, d).unwrap();
     let new = NewGoal {
         metric: GoalMetric::Books,
         target: 30,
@@ -2081,7 +2081,7 @@ fn review_is_fetched_on_its_own() {
     );
     assert_eq!(review.text(), review.markdown.as_deref());
     assert!(review.has_spoilers);
-    assert_eq!(review.reviewed_at, Date::from_ymd_opt(2024, 3, 5));
+    assert_eq!(review.reviewed_at, crate::time::date(2024, 3, 5));
     let req = &http.requests()[0];
     assert_eq!(
         req.json.as_ref().unwrap()["operationName"],
@@ -2145,7 +2145,7 @@ fn set_review_keeps_the_status_and_uses_the_written_entry() {
             UserBookId::new(3),
             "  Loved the ending.\n",
             false,
-            Date::from_ymd_opt(2024, 6, 7),
+            crate::time::date(2024, 6, 7),
             ReadingStatus::CurrentlyReading,
         )
         .unwrap();
@@ -2156,7 +2156,7 @@ fn set_review_keeps_the_status_and_uses_the_written_entry() {
         written.review.markdown.as_deref(),
         Some("Loved the ending.")
     );
-    assert_eq!(written.review.reviewed_at, Date::from_ymd_opt(2024, 6, 7));
+    assert_eq!(written.review.reviewed_at, crate::time::date(2024, 6, 7));
     let reqs = http.requests();
     assert_eq!(reqs.len(), 1, "no read-back");
     assert_eq!(
@@ -2259,7 +2259,7 @@ fn review_write_without_an_entry_reads_the_entry_back_and_keeps_the_sent_review(
             UserBookId::new(3),
             " Short and sharp.\n",
             true,
-            Date::from_ymd_opt(2024, 6, 7),
+            crate::time::date(2024, 6, 7),
             ReadingStatus::Read,
         )
         .unwrap();
@@ -2267,7 +2267,7 @@ fn review_write_without_an_entry_reads_the_entry_back_and_keeps_the_sent_review(
     // The review is the one sent: reading it back so soon can be stale.
     assert_eq!(
         written.review,
-        Review::new("Short and sharp.", true, Date::from_ymd_opt(2024, 6, 7))
+        Review::new("Short and sharp.", true, crate::time::date(2024, 6, 7))
     );
     let ops: Vec<Value> = http
         .requests()
@@ -2720,10 +2720,7 @@ fn book_reviews_page_by_offset_and_ask_one_row_ahead() {
     assert_eq!(first.reviewer.color, Some([0x33, 0x66, 0x99]));
     assert_eq!(first.rating, Rating::new(4.0));
     assert_eq!(first.likes, 3);
-    assert_eq!(
-        first.reviewed_at,
-        chrono::NaiveDate::from_ymd_opt(2026, 2, 22)
-    );
+    assert_eq!(first.reviewed_at, crate::time::date(2026, 2, 22));
     assert_eq!(first.paragraphs().count(), 2);
 
     http.push(
@@ -3367,7 +3364,7 @@ fn journal_pages_by_id_and_stops_at_what_is_wanted() {
     assert_eq!(vars["events"], json!(["progress_updated", "note"]));
     assert_eq!(vars["limit"], 4);
     assert_eq!(vars["since"], "1970-01-01T00:00:00Z");
-    assert_eq!(vars["until"], "9999-12-31T00:00:00Z");
+    assert_eq!(vars["until"], "9999-12-30T00:00:00Z");
     assert_eq!(vars["before"], 9_007_199_254_740_991_i64);
 
     // From the cursor, a short page then an empty one: the end.

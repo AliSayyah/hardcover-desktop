@@ -295,7 +295,7 @@ impl StatsView {
         self.goals
             .read(cx)
             .current(today)
-            .find(|g| g.metric == GoalMetric::Books && g.last_day().year() == year)
+            .find(|g| g.metric == GoalMetric::Books && i32::from(g.last_day().year()) == year)
             .map(|g| GoalPace {
                 ahead: g.pace(today),
             })
@@ -339,8 +339,6 @@ impl StatsView {
         }
     }
 }
-
-use chrono::Datelike as _;
 
 impl Render for StatsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

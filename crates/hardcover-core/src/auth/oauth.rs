@@ -107,18 +107,19 @@ fn token_request(
         .form(form)
         .timeout(TIMEOUT);
     let resp = http.send(req).map_err(TokenError::Transient)?;
-    parse_token_response(&resp, chrono::Utc::now())
+    parse_token_response(&resp, jiff::Timestamp::now())
 }
 
 pub(crate) fn parse_token_response(
     resp: &HttpResponse,
-    now: chrono::DateTime<chrono::Utc>,
+    now: jiff::Timestamp,
 ) -> std::result::Result<Tokens, TokenError> {
     if (200..300).contains(&resp.status) {
         let t: TokenResponse = serde_json::from_slice(&resp.body)
             .map_err(|e| TokenError::Transient(Error::Decode(format!("token response: {e}"))))?;
         let expires_in = t.expires_in.as_ref().and_then(crate::api::wire_i64);
-        let expires_at = expires_in.map(|s| now + chrono::Duration::seconds(s));
+        let expires_at =
+            expires_in.map(|s| crate::time::shift(now, jiff::SignedDuration::from_secs(s)));
         // A blank scope says nothing about the grant; treat it as missing
         // rather than as a grant of nothing.
         let scope = t.scope.filter(|s| !s.trim().is_empty());
@@ -219,7 +220,7 @@ mod tests {
 
     #[test]
     fn parses_success() {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let t = parse_token_response(
             &resp(200, r#"{"access_token":"hc_at_x","refresh_token":"hc_rt_y","expires_in":604800,"token_type":"Bearer","scope":"read:me"}"#),
             now,
@@ -230,13 +231,13 @@ mod tests {
         assert_eq!(t.refresh_token(), Some("hc_rt_y"));
         assert_eq!(
             t.expires_at(),
-            Some(now + chrono::Duration::seconds(604_800))
+            Some(now + jiff::SignedDuration::from_secs(604_800))
         );
         assert_eq!(t.scope(), Some("read:me"));
     }
 
     fn failure(status: u16, body: &str) -> TokenError {
-        parse_token_response(&resp(status, body), chrono::Utc::now())
+        parse_token_response(&resp(status, body), jiff::Timestamp::now())
             .err()
             .unwrap()
     }
@@ -255,7 +256,7 @@ mod tests {
         assert!(failure(400, r#"{"error":"unauthorized_client"}"#).grant_is_dead());
         assert!(matches!(failure(503, "oops"), TokenError::Transient(_)));
         assert!(matches!(
-            parse_token_response(&resp(200, "not json"), chrono::Utc::now()),
+            parse_token_response(&resp(200, "not json"), jiff::Timestamp::now()),
             Err(TokenError::Transient(_))
         ));
     }

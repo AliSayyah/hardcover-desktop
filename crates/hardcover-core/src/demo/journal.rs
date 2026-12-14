@@ -13,7 +13,7 @@
 //! with `action_at` in `[$since, $until)`, for `$book` and `$events` when
 //! the document asks, newest first, at most `$limit`.
 
-use chrono::{DateTime, Duration, FixedOffset, NaiveTime, Utc};
+use jiff::{SignedDuration, Timestamp, ToSpan as _, ZonedDateTime};
 use serde_json::{Value, json};
 
 use super::Catalogue;
@@ -22,7 +22,7 @@ use super::Catalogue;
 pub(super) struct Row {
     id: i64,
     user: i64,
-    at: DateTime<Utc>,
+    at: Timestamp,
     event: &'static str,
     book: i64,
     edition: Option<i64>,
@@ -312,10 +312,9 @@ fn seeds(catalogue: &Catalogue) -> Vec<Seed> {
 
 /// The journal as of `now` (its day and time zone), with one row of
 /// another reader's among it.
-pub(super) fn seed_journal(catalogue: &Catalogue, now: DateTime<FixedOffset>) -> Vec<Row> {
-    let noon = NaiveTime::from_hms_opt(12, 0, 0).expect("a time");
-    let today = now.date_naive();
-    let zone = *now.offset();
+pub(super) fn seed_journal(catalogue: &Catalogue, now: &ZonedDateTime) -> Vec<Row> {
+    let today = now.date();
+    let zone = now.time_zone();
     let mut seeds = seeds(catalogue);
     seeds.sort_by_key(|s| (s.day, s.minute));
     let mut rows: Vec<Row> = seeds
@@ -323,8 +322,12 @@ pub(super) fn seed_journal(catalogue: &Catalogue, now: DateTime<FixedOffset>) ->
         .map(|s| Row {
             id: 0,
             user: catalogue.user.id,
-            at: ((today + Duration::days(s.day)).and_time(noon) - zone).and_utc()
-                + Duration::minutes(s.minute),
+            at: (today + s.day.days())
+                .at(12, 0, 0, 0)
+                .to_zoned_datetime(zone.clone())
+                .expect("midday at a fixed offset")
+                .timestamp()
+                + SignedDuration::from_mins(s.minute),
             event: s.event,
             book: s.book,
             edition: s.edition,
@@ -359,8 +362,7 @@ pub(super) fn page(rows: &[Row], catalogue: &Catalogue, vars: &Value) -> Value {
     let time = |name: &str| {
         vars[name]
             .as_str()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|t| t.with_timezone(&Utc))
+            .and_then(|s| s.parse::<Timestamp>().ok())
     };
     let (Some(me), Some(before), Some(since), Some(until)) =
         (int("me"), int("before"), time("since"), time("until"))
@@ -388,7 +390,7 @@ pub(super) fn page(rows: &[Row], catalogue: &Catalogue, vars: &Value) -> Value {
             json!({
                 "id": r.id,
                 "user_id": r.user,
-                "action_at": r.at.to_rfc3339(),
+                "action_at": r.at.display_with_offset(jiff::tz::Offset::UTC).to_string(),
                 "journal_date": null,
                 "event": r.event,
                 "entry": r.entry,

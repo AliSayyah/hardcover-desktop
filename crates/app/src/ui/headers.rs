@@ -14,13 +14,13 @@
 //!   reading", "Coming soon") with a small ghost action on its trailing edge
 //!   ([`see_all`]).
 
-use chrono::{Datelike as _, NaiveDate};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, Rems, RenderOnce,
     SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
 };
+use hardcover_core::Date;
 
 use super::kit::SmallControl as _;
 use super::reveal::probe;
@@ -198,8 +198,8 @@ impl RenderOnce for PageHeader {
 /// Home's header: the date over the greeting. See the module doc.
 ///
 /// ```ignore
-/// let now = chrono::Local::now();
-/// Greeting::new(date_line(now.date_naive()), greeting(now.hour()))
+/// let now = crate::dates::now();
+/// Greeting::new(date_line(now.date()), greeting_at(&now))
 /// ```
 #[derive(IntoElement)]
 pub struct Greeting {
@@ -242,16 +242,16 @@ pub fn greeting(hour: u32) -> &'static str {
 }
 
 /// The greeting for a local time.
-pub fn greeting_at(time: &impl chrono::Timelike) -> &'static str {
-    greeting(time.hour())
+pub fn greeting_at(time: &jiff::ZonedDateTime) -> &'static str {
+    greeting(u32::try_from(time.hour()).unwrap_or(0))
 }
 
 /// Home's date line: "Friday, November 20".
-pub fn date_line(date: NaiveDate) -> String {
+pub fn date_line(date: Date) -> String {
     format!(
         "{}, {} {}",
-        date.format("%A"),
-        date.format("%B"),
+        date.strftime("%A"),
+        date.strftime("%B"),
         date.day()
     )
 }
@@ -407,9 +407,9 @@ mod tests {
 
     #[test]
     fn the_date_line_names_the_day() {
-        let date = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        let date = hardcover_core::time::date(2026, 11, 20).unwrap();
         assert_eq!(date_line(date), "Friday, November 20");
-        let date = NaiveDate::from_ymd_opt(2027, 1, 5).unwrap();
+        let date = hardcover_core::time::date(2027, 1, 5).unwrap();
         assert_eq!(date_line(date), "Tuesday, January 5");
     }
 

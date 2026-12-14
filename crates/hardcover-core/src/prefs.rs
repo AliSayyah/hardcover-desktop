@@ -502,6 +502,25 @@ mod tests {
         assert!(Preferences::load(&path).ai_changes_without_asking);
     }
 
+    /// An exclusion saved before the move to jiff (chrono's serde) keeps its
+    /// time to the nanosecond.
+    #[test]
+    fn an_exclusion_saved_by_an_earlier_version_reads() {
+        let dir = temp();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            br#"{"vibe_exclusions": [{"book": 3, "vibe": 501, "at": "2026-11-23T08:30:12.345678901Z"}]}"#,
+        )
+        .unwrap();
+        let loaded = Preferences::load(&path);
+        assert_eq!(loaded.vibe_exclusions.len(), 1);
+        assert_eq!(
+            loaded.vibe_exclusions[0].at.to_string(),
+            "2026-11-23T08:30:12.345678901Z"
+        );
+    }
+
     #[test]
     fn a_bad_exclusion_list_resets_only_itself() {
         let dir = temp();

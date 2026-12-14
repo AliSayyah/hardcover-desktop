@@ -3,6 +3,7 @@
 
 use crate::notify::notify_failure;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::calendar::Date as CalendarDate;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
 use gpui_kit::component::form::{Field, Form};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -231,8 +232,8 @@ impl GoalView {
         let percent = (goal.fraction() * 100.0).clamp(0.0, 999.0);
         let dates = format!(
             "{} – {}",
-            goal.start.format("%b %-d, %Y"),
-            goal.end.format("%b %-d, %Y")
+            goal.start.strftime("%b %-d, %Y"),
+            goal.end.strftime("%b %-d, %Y")
         );
         let target = format!(
             "of {} {}",
@@ -345,7 +346,7 @@ impl GoalView {
         let library = self.library.read(cx);
         let finished = GoalsModel::finished_in(goal, library.entries());
         let rows = finished.iter().map(|(entry, finished)| {
-            let date = finished.format("%b %-d").to_string();
+            let date = finished.strftime("%b %-d").to_string();
             h_flex()
                 .id(SharedString::from(format!(
                     "goal-book-{}",
@@ -459,7 +460,7 @@ pub struct NewGoalView {
 
 impl NewGoalView {
     fn new(goals: Entity<GoalsModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let year = chrono::Datelike::year(&today());
+        let year = today().year();
         let target = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("e.g. 24")
@@ -468,12 +469,20 @@ impl NewGoalView {
         let picker = |date: Option<Date>, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let mut state = DatePickerState::new(window, cx).date_format("%b %-d, %Y");
-                state.set_date(crate::dates::picker_date(date), window, cx);
+                state.set_date(CalendarDate::Single(date), window, cx);
                 state
             })
         };
-        let start = picker(Date::from_ymd_opt(year, 1, 1), window, cx);
-        let end = picker(Date::from_ymd_opt(year, 12, 31), window, cx);
+        let start = picker(
+            hardcover_core::time::date(i32::from(year), 1, 1),
+            window,
+            cx,
+        );
+        let end = picker(
+            hardcover_core::time::date(i32::from(year), 12, 31),
+            window,
+            cx,
+        );
         let subscriptions = vec![
             cx.observe(&goals, |_, _, cx| cx.notify()),
             cx.observe(&start, |_, _, cx| cx.notify()),
@@ -506,9 +515,18 @@ impl NewGoalView {
     fn draft(&self, cx: &App) -> Result<NewGoal, &'static str> {
         let target =
             parse_target(&self.target.read(cx).value()).ok_or("Enter a target above 0.")?;
-        let start =
-            crate::dates::picked(self.start.read(cx).date()).ok_or("Choose a start date.")?;
-        let end = crate::dates::picked(self.end.read(cx).date()).ok_or("Choose an end date.")?;
+        let start = self
+            .start
+            .read(cx)
+            .date()
+            .start()
+            .ok_or("Choose a start date.")?;
+        let end = self
+            .end
+            .read(cx)
+            .date()
+            .start()
+            .ok_or("Choose an end date.")?;
         if end < start {
             return Err("The end date is before the start date.");
         }

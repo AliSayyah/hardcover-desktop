@@ -1043,7 +1043,9 @@ fn reading_log_reads_the_journal_and_adds_up_the_days(cx: &mut TestAppContext) {
     assert!(all.structured.get("next_cursor").is_none());
 
     // "How much did I read this week": the last seven days' progress.
-    let since = (crate::dates::today() - chrono::Duration::days(6)).to_string();
+    let since = hardcover_core::time::add_days(crate::dates::today(), -6)
+        .unwrap()
+        .to_string();
     let week = answer(
         "reading_log",
         json!({ "kinds": ["progress"], "since": since }),

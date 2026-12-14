@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use hardcover_core::auth::StaticToken;
 use hardcover_core::{
-    BookId, Client, Date, Privacy, ProgressUpdate, Rating, ReadingStatus, UserBookId, UserId,
+    BookId, Client, Privacy, ProgressUpdate, Rating, ReadingStatus, UserBookId, UserId,
 };
 use serde_json::{Value, json};
 
@@ -427,7 +427,7 @@ fn check_read_progress(raw: &Raw, client: &Client, id: UserBookId) -> R<()> {
     );
     dump(raw, ub, "after progress 50%");
 
-    let start = Date::from_ymd_opt(2026, 1, 2).unwrap();
+    let start = hardcover_core::time::date(2026, 1, 2).unwrap();
     let e = check(
         "set_read_dates",
         client.set_read_dates(r2.id, Some(start), None),
@@ -477,8 +477,8 @@ fn check_ratings_and_finish(raw: &Raw, client: &Client, id: UserBookId) -> R<()>
     dump(raw, ub, "after set_status(3)");
 
     let fin_read = e.current_read().cloned().ok_or("no read after Read")?;
-    let start = Date::from_ymd_opt(2026, 1, 2).unwrap();
-    let finish = Date::from_ymd_opt(2026, 1, 20).unwrap();
+    let start = hardcover_core::time::date(2026, 1, 2).unwrap();
+    let finish = hardcover_core::time::date(2026, 1, 20).unwrap();
     let e = check(
         "set_read_dates(start, finish)",
         client.set_read_dates(fin_read.id, Some(start), Some(finish)),

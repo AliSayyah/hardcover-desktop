@@ -9,11 +9,6 @@ all-features = false
 # Vulnerabilities always fail. Unmaintained crates fail only when we depend on
 # them directly; transitive ones (mostly under GPUI) are not ours to replace.
 unmaintained = "workspace"
-ignore = [
-  # chrono is unmaintained. GPUI Kit moved to jiff in 0.11, so only the app
-  # and the core use it now; moving them to jiff too is left for later.
-  { id = "RUSTSEC-2026-0543", reason = "the app's and core's dates; jiff is the way out" },
-]
 
 [licenses]
 confidence-threshold = 0.9

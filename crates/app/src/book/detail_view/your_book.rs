@@ -445,9 +445,8 @@ fn pace_line(
 
 /// "Nov 30", with the year when it isn't this year's.
 fn short_date(date: Date, today: Date) -> String {
-    use chrono::Datelike as _;
     if date.year() == today.year() {
-        date.format("%b %-d").to_string()
+        date.strftime("%b %-d").to_string()
     } else {
         date_text(date)
     }
@@ -513,13 +512,13 @@ mod tests {
 
     #[test]
     fn dates_carry_the_year_only_when_it_isnt_this_one() {
-        let today = Date::from_ymd_opt(2026, 11, 20).unwrap();
+        let today = hardcover_core::time::date(2026, 11, 20).unwrap();
         assert_eq!(
-            short_date(Date::from_ymd_opt(2026, 12, 1).unwrap(), today),
+            short_date(hardcover_core::time::date(2026, 12, 1).unwrap(), today),
             "Dec 1"
         );
         assert_eq!(
-            short_date(Date::from_ymd_opt(2027, 1, 5).unwrap(), today),
+            short_date(hardcover_core::time::date(2027, 1, 5).unwrap(), today),
             "Jan 5, 2027"
         );
     }
@@ -527,7 +526,7 @@ mod tests {
     #[test]
     fn a_paused_book_has_no_pace() {
         use hardcover_core::{BookId, BookSummary, ReadId, UserBookId, UserId};
-        let today = Date::from_ymd_opt(2026, 11, 20).unwrap();
+        let today = hardcover_core::time::date(2026, 11, 20).unwrap();
         let mut book = BookSummary::new(BookId::new(1), "Book");
         book.pages = Some(476);
         let mut entry = LibraryEntry::new(
@@ -537,7 +536,7 @@ mod tests {
             ReadingStatus::CurrentlyReading,
         );
         let mut read = ReadSession::new(ReadId::new(1));
-        read.started_at = Date::from_ymd_opt(2026, 11, 1);
+        read.started_at = hardcover_core::time::date(2026, 11, 1);
         read.progress_pages = Some(312);
         entry.reads.push(read);
         assert_eq!(

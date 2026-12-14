@@ -577,7 +577,7 @@ impl LibraryModel {
                 }
                 self.loaded = true;
                 self.sync = SyncStatus::Synced;
-                self.last_synced_at = Some(chrono::Utc::now());
+                self.last_synced_at = Some(jiff::Timestamp::now());
                 // Fetched again when next shown, also after a failure. A
                 // review written lately may be read back stale, so it stays.
                 let written: HashSet<UserBookId> = changes

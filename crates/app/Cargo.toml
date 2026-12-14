@@ -18,11 +18,9 @@ driver = ["demo", "gpui-kit/driver"]
 
 [dependencies]
 async-channel = "2"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 fast_image_resize = "6"
 gpui-kit = "1.0"
-# The kit's date pickers hold `jiff` dates (`dates::picker_date`). Already in
-# the tree through the kit.
+# Dates and times, as in the core and the kit's date pickers.
 jiff = "1"
 hardcover-core = { path = "../hardcover-core" }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "qoi"] }

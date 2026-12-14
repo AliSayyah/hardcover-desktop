@@ -245,7 +245,7 @@ impl LibraryCache {
     ///
     /// Returns an error if serialization or the database transaction fails.
     pub fn replace_library(&self, user: UserId, entries: &[LibraryEntry]) -> Result<()> {
-        self.replace_library_at(user, entries, chrono::Utc::now())
+        self.replace_library_at(user, entries, Timestamp::now())
             .map(drop)
     }
 
@@ -283,7 +283,7 @@ impl LibraryCache {
         tx.execute(
             "INSERT INTO sync_state (user_id, last_synced_at) VALUES (?1, ?2)
              ON CONFLICT (user_id) DO UPDATE SET last_synced_at = excluded.last_synced_at",
-            params![user.get(), now.to_rfc3339()],
+            params![user.get(), now.to_string()],
         )?;
         tx.commit()?;
         Ok(written)
@@ -329,10 +329,8 @@ impl LibraryCache {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(
-            s.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-                .map(|t| t.with_timezone(&chrono::Utc)),
-        )
+        // RFC 3339; earlier versions wrote `+00:00` where this one writes `Z`.
+        Ok(s.and_then(|s| s.parse::<Timestamp>().ok()))
     }
 
     /// Saves `value` as the companion `kind`/`key`, replacing what was there.
@@ -582,18 +580,85 @@ mod tests {
         let mut e = LibraryEntry::new(UserBookId::new(id), UserId::new(user), book, status);
         e.rating = Rating::new(3.5);
         let mut read = ReadSession::new(ReadId::new(900 + id));
-        read.started_at = Date::from_ymd_opt(2024, 1, 2);
+        read.started_at = crate::time::date(2024, 1, 2);
         read.progress_percent = Some(12.5);
         e.upsert_read(read);
         let mut past = ReadSession::new(ReadId::new(950 + id));
-        past.started_at = Date::from_ymd_opt(2019, 5, 1);
-        past.finished_at = Date::from_ymd_opt(2019, 6, 1);
+        past.started_at = crate::time::date(2019, 5, 1);
+        past.finished_at = crate::time::date(2019, 6, 1);
         e.upsert_read(past);
         e.private_notes = Some("Lent to a friend".into());
         e.privacy = Some(Privacy::FollowersOnly);
-        e.date_added = Date::from_ymd_opt(2023, 12, 31);
-        e.updated_at = Some(chrono::Utc::now());
+        e.date_added = crate::time::date(2023, 12, 31);
+        e.updated_at = Some(Timestamp::now());
         e
+    }
+
+    /// The library rows and companions an earlier version saved (chrono's
+    /// serde: fractions padded to 3, 6 or 9 digits, `Z`) read at the same
+    /// days and moments: a library entry and its reads, a goal, a vibe and a
+    /// follow.
+    #[test]
+    fn rows_saved_by_an_earlier_version_read() {
+        use crate::{FollowedSeries, Goal, Vibe};
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        let client = crate::demo::client();
+
+        let mut row = serde_json::to_value(entry(1, 1, ReadingStatus::Read)).unwrap();
+        row["updated_at"] = "2026-12-14T10:00:00.120Z".into();
+        row["date_added"] = "2023-12-31".into();
+        let past = row["reads"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| !r["finished_at"].is_null())
+            .unwrap();
+        past["started_at"] = "2019-05-01".into();
+        past["finished_at"] = "2019-06-01".into();
+        let e: LibraryEntry = serde_json::from_value(row).unwrap();
+        assert_eq!(e.updated_at, Some(at("2026-12-14T10:00:00.12Z")));
+        assert_eq!(e.date_added, crate::time::date(2023, 12, 31));
+        assert!(e.reads.iter().any(|r| {
+            r.started_at == crate::time::date(2019, 5, 1)
+                && r.finished_at == crate::time::date(2019, 6, 1)
+        }));
+
+        let mut goal = serde_json::to_value(&client.goals().unwrap()[0]).unwrap();
+        goal["start"] = "2026-01-01".into();
+        goal["end"] = "2027-01-01".into();
+        goal["completed_at"] = "2026-11-02T08:15:30.123456Z".into();
+        let goal: Goal = serde_json::from_value(goal).unwrap();
+        assert_eq!(goal.start, crate::time::date(2026, 1, 1).unwrap());
+        assert_eq!(goal.end, crate::time::date(2027, 1, 1).unwrap());
+        assert_eq!(goal.completed_at, Some(at("2026-11-02T08:15:30.123456Z")));
+
+        let mut vibe = serde_json::to_value(&client.system_vibes().unwrap()[0]).unwrap();
+        vibe["built_at"] = "2026-12-13T06:30:00Z".into();
+        let vibe: Vibe = serde_json::from_value(vibe).unwrap();
+        assert_eq!(vibe.built_at, Some(at("2026-12-13T06:30:00Z")));
+
+        let mut follow = serde_json::to_value(&client.followed_series().unwrap()[0]).unwrap();
+        follow["followed_at"] = "2026-12-01T19:45:12.500Z".into();
+        let follow: FollowedSeries = serde_json::from_value(follow).unwrap();
+        assert_eq!(follow.followed_at, Some(at("2026-12-01T19:45:12.5Z")));
+    }
+
+    /// The sync time an earlier version wrote (chrono's `to_rfc3339`, with
+    /// `+00:00`) still reads.
+    #[test]
+    fn a_sync_time_written_by_an_earlier_version_reads() {
+        let c = LibraryCache::open_in_memory().unwrap();
+        let me = UserId::new(1);
+        c.conn()
+            .execute(
+                "INSERT INTO sync_state (user_id, last_synced_at) VALUES (?1, ?2)",
+                rusqlite::params![me.get(), "2026-12-14T10:00:00.123456789+00:00"],
+            )
+            .unwrap();
+        assert_eq!(
+            c.last_synced_at(me).unwrap().unwrap().to_string(),
+            "2026-12-14T10:00:00.123456789Z"
+        );
     }
 
     #[test]
@@ -635,7 +700,7 @@ mod tests {
     fn a_sync_writes_only_what_changed() {
         let c = LibraryCache::open_in_memory().unwrap();
         let me = UserId::new(1);
-        let now = chrono::Utc::now();
+        let now = Timestamp::now();
         let mut entries: Vec<_> = (1..=4)
             .map(|id| entry(id, 1, ReadingStatus::Read))
             .collect();

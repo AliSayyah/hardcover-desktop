@@ -18,7 +18,6 @@ use std::ops::Range;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use chrono::{Local, TimeZone};
 use gpui_kit::{App, Task};
 use hardcover_core::auth::scopes::READ_JOURNAL;
 use hardcover_core::mcp::catalogue::{
@@ -27,6 +26,7 @@ use hardcover_core::mcp::catalogue::{
 use hardcover_core::mcp::link::{CallError, CallReply};
 use hardcover_core::mcp::server::ToolOutput;
 use hardcover_core::{Date, JournalEntry, JournalFilter, JournalRead, LibraryEntry};
+use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 
 use super::reads::{fenced, more_line};
@@ -64,7 +64,7 @@ pub fn reading_log(
         Ok(started) => started,
         Err(e) => return ready(Err(e)),
     };
-    let filter = filter_for(&query, &Local);
+    let filter = filter_for(&query, &crate::dates::local_zone());
     let (before, want) = (query.before, query.limit);
     let (cancelled, deadline) = (context.cancelled.clone(), context.deadline);
     let fetch = session.background(move |client| {
@@ -83,19 +83,19 @@ pub fn reading_log(
                 session.error_message(&e, Some(READ_JOURNAL), cx)
             })))
         }
-        Some(Ok(read)) => Ok(log_output(&query, &read, &Local)),
+        Some(Ok(read)) => Ok(log_output(&query, &read, &crate::dates::local_zone())),
     })
 }
 
 /// The journal filter of `query`, its days as `zone`'s: from the start of
 /// `since` to the start of the day after `until`.
-pub fn filter_for<Tz: TimeZone>(query: &ReadingLogQuery, zone: &Tz) -> JournalFilter {
+pub fn filter_for(query: &ReadingLogQuery, zone: &TimeZone) -> JournalFilter {
     JournalFilter {
         book: query.book,
         since: query.since.map(|d| crate::dates::start_of_day(d, zone)),
         until: query
             .until
-            .and_then(|d| d.succ_opt())
+            .and_then(hardcover_core::time::day_after)
             .map(|d| crate::dates::start_of_day(d, zone)),
         kinds: query.kinds.clone(),
     }
@@ -117,7 +117,7 @@ impl DayTotals {
 /// The progress rows of `entries` added up per day of `zone`, newest day
 /// first: each update's change, a correction counting against its day, and
 /// a day never below nothing.
-pub fn daily<Tz: TimeZone>(entries: &[JournalEntry], zone: &Tz) -> Vec<(Date, DayTotals)> {
+pub fn daily(entries: &[JournalEntry], zone: &TimeZone) -> Vec<(Date, DayTotals)> {
     let mut days: BTreeMap<Date, DayTotals> = BTreeMap::new();
     for entry in entries {
         let Some(progress) = &entry.progress else {
@@ -144,11 +144,7 @@ pub fn daily<Tz: TimeZone>(entries: &[JournalEntry], zone: &Tz) -> Vec<(Date, Da
 }
 
 /// What `reading_log` says of `read`, its days as `zone`'s.
-pub fn log_output<Tz: TimeZone>(
-    query: &ReadingLogQuery,
-    read: &JournalRead,
-    zone: &Tz,
-) -> ToolOutput {
+pub fn log_output(query: &ReadingLogQuery, read: &JournalRead, zone: &TimeZone) -> ToolOutput {
     let mut structured = Map::new();
     structured.insert(
         "entries".into(),
@@ -239,7 +235,7 @@ fn amount(pages: i64, minutes: i64) -> String {
     }
 }
 
-fn log_row<Tz: TimeZone>(entry: &JournalEntry, zone: &Tz) -> Value {
+fn log_row(entry: &JournalEntry, zone: &TimeZone) -> Value {
     let mut map = Map::new();
     map.insert("journal_id".into(), json!(entry.id));
     map.insert("date".into(), json!(day_in(entry.at, zone).to_string()));
@@ -285,7 +281,7 @@ fn one_place(value: f64) -> f64 {
 }
 
 /// One row as a line: day, kind, the book and what happened.
-fn log_line<Tz: TimeZone>(entry: &JournalEntry, zone: &Tz) -> String {
+fn log_line(entry: &JournalEntry, zone: &TimeZone) -> String {
     let mut line = format!("- {} {}", day_in(entry.at, zone), entry.kind_name());
     match (&entry.title, entry.book) {
         (Some(title), Some(book)) => line.push_str(&format!(": {title} (book {book})")),
@@ -700,7 +696,6 @@ pub fn notes_output(
 
 #[cfg(test)]
 mod tests {
-    use chrono::FixedOffset;
 
     use super::*;
 
@@ -766,7 +761,7 @@ mod tests {
 
     #[test]
     fn days_are_local_and_corrections_count_against_their_day() {
-        let tehran = FixedOffset::east_opt(3 * 3600 + 1800).unwrap();
+        let tehran = TimeZone::fixed(jiff::tz::Offset::from_seconds(3 * 3600 + 1800).unwrap());
         let pages = |was: i64, now: i64| json!({ "progress_pages": now, "progress_pages_was": was, "pages_delta": now - was });
         let entries = [
             // 22:00 UTC on Jun 1 is 01:30 on Jun 2 in Tehran.
@@ -803,7 +798,7 @@ mod tests {
         );
         assert_eq!(days[1].1.minutes(), 50);
         // In UTC all four fall on Jun 1.
-        let utc = daily(&entries, &chrono::Utc);
+        let utc = daily(&entries, &TimeZone::UTC);
         assert_eq!(
             utc,
             [(
@@ -830,17 +825,17 @@ mod tests {
             "2024-06-01T10:00:00Z",
             json!({ "progress_pages": 30, "progress_pages_was": 10, "pages_delta": 20 }),
         )];
-        let output = log_output(&query, &read, &chrono::Utc);
+        let output = log_output(&query, &read, &TimeZone::UTC);
         assert_eq!(output.structured["daily"]["complete"], true);
         read.skipped = 1;
-        let output = log_output(&query, &read, &chrono::Utc);
+        let output = log_output(&query, &read, &TimeZone::UTC);
         assert_eq!(output.structured["daily"]["complete"], false);
         assert!(output.text.contains("Per day (these rows only):"));
     }
 
     #[test]
     fn a_range_runs_from_local_midnight_to_the_next_after_until() {
-        let tehran = FixedOffset::east_opt(3 * 3600 + 1800).unwrap();
+        let tehran = TimeZone::fixed(jiff::tz::Offset::from_seconds(3 * 3600 + 1800).unwrap());
         let query = ReadingLogQuery {
             book: None,
             since: Some("2026-11-16".parse().unwrap()),
@@ -850,13 +845,7 @@ mod tests {
             before: None,
         };
         let filter = filter_for(&query, &tehran);
-        assert_eq!(
-            filter.since.unwrap().to_rfc3339(),
-            "2026-11-15T20:30:00+00:00"
-        );
-        assert_eq!(
-            filter.until.unwrap().to_rfc3339(),
-            "2026-11-22T20:30:00+00:00"
-        );
+        assert_eq!(filter.since.unwrap().to_string(), "2026-11-15T20:30:00Z");
+        assert_eq!(filter.until.unwrap().to_string(), "2026-11-22T20:30:00Z");
     }
 }

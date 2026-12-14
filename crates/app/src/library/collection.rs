@@ -270,8 +270,16 @@ pub fn same_entries(a: &[LibraryEntry], b: &[LibraryEntry]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, TimeZone, Utc};
     use hardcover_core::{BookId, BookSummary, UserId};
+
+    /// That time on that day, in UTC.
+    fn utc(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> hardcover_core::Timestamp {
+        jiff::civil::date(y, mo, d)
+            .at(h, mi, s, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+    }
 
     fn entry(id: i64, title: &str, author: &str, status: ReadingStatus) -> LibraryEntry {
         let mut book = BookSummary::new(BookId::new(1000 + id), title);
@@ -378,11 +386,11 @@ mod tests {
     #[test]
     fn recent_and_date_added_sort_newest_first() {
         let mut a = entry(1, "Old", "", ReadingStatus::Read);
-        a.updated_at = Some(Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap());
-        a.date_added = NaiveDate::from_ymd_opt(2025, 1, 1);
+        a.updated_at = Some(utc(2024, 1, 1, 0, 0, 0));
+        a.date_added = hardcover_core::time::date(2025, 1, 1);
         let mut b = entry(2, "New", "", ReadingStatus::Read);
-        b.updated_at = Some(Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap());
-        b.date_added = NaiveDate::from_ymd_opt(2020, 1, 1);
+        b.updated_at = Some(utc(2026, 1, 1, 0, 0, 0));
+        b.date_added = hardcover_core::time::date(2020, 1, 1);
         let c = entry(3, "Never", "", ReadingStatus::Read);
         let entries = vec![a, b, c];
         let rows = shelf_rows(
@@ -471,7 +479,7 @@ mod tests {
 
     #[test]
     fn a_synced_row_changed_after_the_write_stays() {
-        let at = |h| Utc.with_ymd_and_hms(2026, 5, 1, h, 0, 0).unwrap();
+        let at = |h| utc(2026, 5, 1, h, 0, 0);
         let mut written = entry(1, "A", "", ReadingStatus::Read);
         written.updated_at = Some(at(10));
         // Stale: read from before the write.

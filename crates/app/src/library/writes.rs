@@ -353,7 +353,7 @@ mod tests {
         let mut read = ReadSession::new(ReadId::new(id));
         read.progress_pages = page;
         if finished {
-            read.finished_at = hardcover_core::Date::from_ymd_opt(2026, 1, 2);
+            read.finished_at = hardcover_core::time::date(2026, 1, 2);
         }
         read
     }

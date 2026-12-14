@@ -33,7 +33,6 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::{Datelike, NaiveDate};
 use hardcover_core::{
     BookId, BookSummary, Date, EditionSummary, Length, LibraryEntry, ReadSession, ReadingStatus,
     SeriesId,
@@ -83,7 +82,7 @@ impl Period {
     pub fn contains(self, day: Date) -> bool {
         match self {
             Self::All => true,
-            Self::Year(year) => day.year() == year,
+            Self::Year(year) => i32::from(day.year()) == year,
         }
     }
 
@@ -344,7 +343,7 @@ pub fn finish_years(entries: &[LibraryEntry], today: Date) -> Vec<i32> {
         .flat_map(counted_reads)
         .filter_map(|r| r.finished_at)
         .filter(|d| *d <= today)
-        .map(|d| d.year())
+        .map(|d| i32::from(d.year()))
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
@@ -461,14 +460,15 @@ fn over_time(all: &[Finish], today: Date, period: Period) -> OverTime {
         Period::All => {
             let mut per_year: BTreeMap<i32, YearTotals> = BTreeMap::new();
             for f in all {
-                let year = per_year.entry(f.done.year()).or_insert(YearTotals {
-                    year: f.done.year(),
+                let done_year = i32::from(f.done.year());
+                let year = per_year.entry(done_year).or_insert(YearTotals {
+                    year: done_year,
                     ..Default::default()
                 });
                 year.books += 1;
                 year.pages += read_pages(f.entry, f.read).unwrap_or(0);
             }
-            let (years, earlier) = year_range(&per_year, today.year());
+            let (years, earlier) = year_range(&per_year, i32::from(today.year()));
             OverTime::Years { years, earlier }
         }
         Period::Year(year) => {
@@ -476,8 +476,8 @@ fn over_time(all: &[Finish], today: Date, period: Period) -> OverTime {
                 year,
                 ..Default::default()
             }; 12];
-            for f in all.iter().filter(|f| f.done.year() == year) {
-                let month = &mut months[f.done.month0() as usize];
+            for f in all.iter().filter(|f| i32::from(f.done.year()) == year) {
+                let month = &mut months[usize::try_from(f.done.month() - 1).unwrap_or(0)];
                 month.books += 1;
                 month.pages += read_pages(f.entry, f.read).unwrap_or(0);
             }
@@ -519,7 +519,8 @@ fn ratings(entries: &[LibraryEntry], books: &[&Finish], period: Period) -> Ratin
 }
 
 fn days_between(from: Date, to: Date) -> i32 {
-    to.num_days_from_ce() - from.num_days_from_ce()
+    // Within ±10,000 years of days: always an `i32`.
+    i32::try_from(hardcover_core::time::days_between(from, to)).unwrap_or(i32::MAX)
 }
 
 fn pace(all: &[Finish], finishes: &[&Finish], today: Date, period: Period, pages: u32) -> Pace {
@@ -533,8 +534,8 @@ fn pace(all: &[Finish], finishes: &[&Finish], today: Date, period: Period, pages
             (first, today)
         }
         Period::Year(year) => {
-            let jan1 = NaiveDate::from_ymd_opt(year, 1, 1).unwrap_or(today);
-            let dec31 = NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(today);
+            let jan1 = hardcover_core::time::date(year, 1, 1).unwrap_or(today);
+            let dec31 = hardcover_core::time::date(year, 12, 31).unwrap_or(today);
             (jan1, dec31.min(today))
         }
     };
@@ -565,9 +566,9 @@ fn pace(all: &[Finish], finishes: &[&Finish], today: Date, period: Period, pages
         .max_by_key(|(f, d)| (*d, f.done, f.read.id))
         .map(figure);
     let forecast = match period {
-        Period::Year(year) if year == today.year() => {
-            let dec31 = NaiveDate::from_ymd_opt(year, 12, 31).unwrap_or(today);
-            let in_year = f64::from(dec31.ordinal());
+        Period::Year(year) if year == i32::from(today.year()) => {
+            let dec31 = hardcover_core::time::date(year, 12, 31).unwrap_or(today);
+            let in_year = f64::from(dec31.day_of_year());
             (today < dec31).then(|| {
                 #[expect(
                     clippy::cast_possible_truncation,
@@ -839,7 +840,7 @@ fn decades(books: &[&Finish], today: Date) -> Decades {
             .entry
             .book
             .release_year
-            .filter(|y| (EARLIEST_YEAR..=today.year() + 1).contains(y))
+            .filter(|y| (EARLIEST_YEAR..=i32::from(today.year()) + 1).contains(y))
         else {
             decades.no_year += 1;
             continue;

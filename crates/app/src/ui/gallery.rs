@@ -248,7 +248,7 @@ impl Render for Gallery {
 }
 
 fn headers() -> AnyElement {
-    let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 20).expect("a valid date");
+    let date = hardcover_core::time::date(2026, 11, 20).expect("a valid date");
     specimen(
         "Page headers (a destination's; a catalogue page's, wrapping, with tools and facts), greeting, section header",
         v_flex()

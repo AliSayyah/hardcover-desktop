@@ -334,7 +334,7 @@ impl VibesModel {
                         let exclusion = VibeExclusion {
                             book,
                             vibe,
-                            at: chrono::Utc::now(),
+                            at: jiff::Timestamp::now(),
                         };
                         AppPreferences::global(cx)
                             .clone()

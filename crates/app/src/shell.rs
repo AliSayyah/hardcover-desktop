@@ -1494,7 +1494,10 @@ fn sync_status_line(model: &LibraryModel, cx: &App) -> (gpui_kit::Div, Option<Sh
                 None,
                 format!(
                     "Updated {}",
-                    relative_time(&crate::dates::now(), &at.with_timezone(&chrono::Local))
+                    relative_time(
+                        &crate::dates::now(),
+                        &at.to_zoned_datetime(crate::dates::local_zone())
+                    )
                 )
                 .into(),
             ),

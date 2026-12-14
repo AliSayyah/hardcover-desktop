@@ -10,7 +10,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Local;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task, WeakEntity};
 use hardcover_core::auth::scopes::READ_JOURNAL;
 use hardcover_core::{
@@ -171,13 +170,21 @@ impl RecentProgressModel {
         let since = window_start(today);
         let call = move |client: &hardcover_core::Client| {
             let filter = JournalFilter {
-                since: Some(crate::dates::start_of_day(since, &Local)),
+                since: Some(crate::dates::start_of_day(
+                    since,
+                    &crate::dates::local_zone(),
+                )),
                 kinds: vec![JournalKind::Progress],
                 ..JournalFilter::default()
             };
             let want = JOURNAL_PAGE_SIZE * JOURNAL_PAGES_PER_CALL;
             let read = client.reading_journal(me, &filter, None, want, || true)?;
-            Ok(RecentProgress::from_journal(&read, since, today, &Local))
+            Ok(RecentProgress::from_journal(
+                &read,
+                since,
+                today,
+                &crate::dates::local_zone(),
+            ))
         };
         if self.progress.request((), demand, call, Self::bind(), cx) {
             cx.notify();

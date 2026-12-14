@@ -4,8 +4,8 @@
 
 use std::collections::HashSet;
 
-use chrono::{Datelike as _, Months};
 use hardcover_core::{BookId, Date, ReadingStatus, UpcomingBook};
+use jiff::ToSpan as _;
 
 use crate::format::series_position_text;
 
@@ -48,7 +48,7 @@ pub fn unreleased(books: &[UpcomingBook], today: Date) -> HashSet<BookId> {
 /// mostly placeholders (Jan 1 or Dec 1 of a far year), so only their year
 /// is shown.
 pub fn horizon(today: Date) -> Date {
-    today.checked_add_months(Months::new(12)).unwrap_or(today)
+    today.checked_add(12.months()).unwrap_or(today)
 }
 
 /// The Home card's books: the first few within the coming 12 months.
@@ -66,9 +66,9 @@ pub fn next_releases<'a>(shown: &[&'a UpcomingBook], today: Date) -> Vec<&'a Upc
 /// "2030" further off.
 pub fn release_text(date: Date, today: Date) -> String {
     if date.year() == today.year() {
-        date.format("%b %-d").to_string()
+        date.strftime("%b %-d").to_string()
     } else if date <= horizon(today) {
-        date.format("%b %-d, %Y").to_string()
+        date.strftime("%b %-d, %Y").to_string()
     } else {
         date.year().to_string()
     }
@@ -76,7 +76,7 @@ pub fn release_text(date: Date, today: Date) -> String {
 
 /// "Tomorrow", "In 4 days": only for releases in the next two weeks.
 pub fn soon_text(date: Date, today: Date) -> Option<String> {
-    match (date - today).num_days() {
+    match hardcover_core::time::days_between(today, date) {
         0 => Some("Today".to_owned()),
         1 => Some("Tomorrow".to_owned()),
         n @ 2..=SOON_DAYS => Some(format!("In {n} days")),
@@ -101,8 +101,8 @@ pub fn series_text(book: &UpcomingBook) -> String {
 /// a year.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
-    Month { year: i32, month: u32 },
-    Year(i32),
+    Month { year: i16, month: i8 },
+    Year(i16),
 }
 
 impl Group {
@@ -122,11 +122,11 @@ impl Group {
     pub fn label(self, today: Date) -> String {
         match self {
             Group::Month { year, month } => {
-                let first = Date::from_ymd_opt(year, month, 1).unwrap_or(today);
+                let first = Date::new(year, month, 1).ok().unwrap_or(today);
                 if year == today.year() {
-                    first.format("%B").to_string()
+                    first.strftime("%B").to_string()
                 } else {
-                    first.format("%B %Y").to_string()
+                    first.strftime("%B %Y").to_string()
                 }
             }
             Group::Year(year) if year <= horizon(today).year() => format!("Later in {year}"),

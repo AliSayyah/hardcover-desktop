@@ -3,11 +3,11 @@
 //! a read moved in that window, and the last day it moved. Pure, so it can
 //! be tested; [`super::recent_model`] fetches it.
 
-use chrono::TimeZone;
 use hardcover_core::{
     BookId, Date, EditionId, JournalEntry, JournalRead, LibraryEntry, ReadId, ReadSession,
     Timestamp,
 };
+use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
 /// The days a pace looks back over, today included: long enough to smooth
@@ -16,7 +16,7 @@ pub const WINDOW_DAYS: u32 = 14;
 
 /// The first day of the window ending `today`.
 pub fn window_start(today: Date) -> Date {
-    today - chrono::Days::new(u64::from(WINDOW_DAYS - 1))
+    hardcover_core::time::add_days(today, -i64::from(WINDOW_DAYS - 1)).unwrap_or(today)
 }
 
 /// Progress updates from day `since` on, as fetched on day `fetched`.
@@ -82,12 +82,7 @@ impl RecentProgress {
     /// `since` here (in `zone`) on `fetched`. A read that stopped short
     /// (more rows than a call reads) is known only from the day after its
     /// oldest row.
-    pub fn from_journal<Tz: TimeZone>(
-        read: &JournalRead,
-        since: Date,
-        fetched: Date,
-        zone: &Tz,
-    ) -> Self {
+    pub fn from_journal(read: &JournalRead, since: Date, fetched: Date, zone: &TimeZone) -> Self {
         let mut updates: Vec<Update> = read
             .entries
             .iter()
@@ -95,7 +90,9 @@ impl RecentProgress {
             .collect();
         updates.sort_by_key(|u| u.at);
         let since = match (read.next, updates.first()) {
-            (Some(_), Some(oldest)) => oldest.day.succ_opt().unwrap_or(oldest.day).max(since),
+            (Some(_), Some(oldest)) => hardcover_core::time::day_after(oldest.day)
+                .unwrap_or(oldest.day)
+                .max(since),
             _ => since,
         };
         updates.retain(|u| u.day >= since);
@@ -143,7 +140,7 @@ impl RecentProgress {
 }
 
 impl Update {
-    fn from_entry<Tz: TimeZone>(entry: &JournalEntry, zone: &Tz) -> Option<Self> {
+    fn from_entry(entry: &JournalEntry, zone: &TimeZone) -> Option<Self> {
         let progress = entry.progress.as_ref()?;
         let in_time = progress.is_time();
         Some(Self {
@@ -162,7 +159,6 @@ impl Update {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
     use serde_json::json;
 
     fn row(id: i64, at: &str, book: i64, metadata: serde_json::Value) -> JournalEntry {
@@ -199,7 +195,7 @@ mod tests {
                 json!({"progress_seconds": 600, "progress_was": 12.5}),
             ),
         ];
-        let tehran = FixedOffset::east_opt(3 * 3600 + 1800).unwrap();
+        let tehran = TimeZone::fixed(jiff::tz::Offset::from_seconds(3 * 3600 + 1800).unwrap());
         let recent =
             RecentProgress::from_journal(&read, day("2026-11-17"), day("2026-11-30"), &tehran);
         assert_eq!(recent.since, day("2026-11-17"));
@@ -224,8 +220,12 @@ mod tests {
             row(1, "2026-11-22T08:00:00Z", 1, json!({"progress_pages": 30})),
         ];
         read.next = Some(1);
-        let recent =
-            RecentProgress::from_journal(&read, day("2026-11-17"), day("2026-11-30"), &chrono::Utc);
+        let recent = RecentProgress::from_journal(
+            &read,
+            day("2026-11-17"),
+            day("2026-11-30"),
+            &TimeZone::UTC,
+        );
         // Nov 22 may have had earlier rows than the ones read.
         assert_eq!(recent.since, day("2026-11-23"));
         assert_eq!(recent.updates.len(), 1);

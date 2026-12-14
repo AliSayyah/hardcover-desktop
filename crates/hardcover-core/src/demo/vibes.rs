@@ -12,7 +12,7 @@
 //! hardcover.app sees them; `vibes=none` leaves the reader without system
 //! vibes, so the app's `ensure_system_vibes` makes them, unbuilt.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -78,11 +78,11 @@ pub(super) struct Vibe {
     pub(super) title: String,
     pub(super) description: Option<String>,
     pub(super) slug: String,
-    pub(super) built: Option<DateTime<Utc>>,
+    pub(super) built: Option<Timestamp>,
     pub(super) books: Vec<i64>,
     pub(super) user_id: i64,
     pub(super) username: String,
-    pub(super) featured_at: Option<DateTime<Utc>>,
+    pub(super) featured_at: Option<Timestamp>,
     pub(super) likes: i64,
     pub(super) privacy: i64,
 }
@@ -127,7 +127,7 @@ impl Vibe {
             "description": self.description,
             "slug": self.slug,
             "vibe_type": self.kind,
-            "books_generated_at": self.built.map(|t| t.naive_utc().format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
+            "books_generated_at": self.built.map(|t| t.strftime("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
             "cached_book_ids": self.books,
             "featured": self.featured_at.is_some(),
             "privacy_setting_id": self.privacy,
@@ -142,10 +142,10 @@ impl Vibe {
 pub(super) fn seed(
     seeds: &SeedVibes,
     user: &super::DemoUser,
-    now: DateTime<Utc>,
+    now: Timestamp,
     system: SystemVibes,
 ) -> Vec<Vibe> {
-    let ago = |days: i64| now - Duration::days(days);
+    let ago = |days: i64| now - SignedDuration::from_hours(24 * days);
     let mut vibes = Vec::new();
     if system != SystemVibes::Missing {
         for (seed, kind) in [

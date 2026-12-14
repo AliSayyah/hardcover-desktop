@@ -18,7 +18,6 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use chrono::Local;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::{List, ListDelegate, ListEvent, ListItem, ListState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
@@ -124,7 +123,7 @@ impl Shown {
 fn day_label(day: Date, today: Date) -> String {
     if day == today {
         "Today".to_owned()
-    } else if today.pred_opt() == Some(day) {
+    } else if hardcover_core::time::day_before(today) == Some(day) {
         "Yesterday".to_owned()
     } else {
         short_date(day, today)
@@ -185,8 +184,8 @@ fn one_line_long(text: &str) -> String {
 fn time_text(entry: &Entry) -> String {
     entry
         .at
-        .with_timezone(&Local)
-        .format("%-I:%M %p")
+        .to_zoned_datetime(crate::dates::local_zone())
+        .strftime("%-I:%M %p")
         .to_string()
 }
 

@@ -39,7 +39,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike, Utc};
 use hardcover_core::auth::StaticToken;
 use hardcover_core::matching::{Confidence, ItemMatch, MatchBudget, MatchItem, MatchedBy};
 use hardcover_core::tags::{BROWSE_GENRES, Mood, mood_line};
@@ -48,6 +47,7 @@ use hardcover_core::{
     ListEdit, ListId, NewGoal, OWNED_LIST_SLUG, Privacy, ProgressUnit, ProgressUpdate, Rating,
     ReadingStatus, SeriesId, TrendingPeriod, User, UserBookId, VibeKind,
 };
+use jiff::{SignedDuration, Timestamp};
 
 /// Dune: a long-lived, much-read book in a series, with many editions.
 const DUNE: BookId = BookId::new(312_460);
@@ -234,8 +234,8 @@ fn journal(c: &Client, me: &User, s: &mut Suite) {
         s.record(S, "a book narrows it, with a time range", {
             let filter = JournalFilter {
                 book: Some(book),
-                since: Some(Utc::now() - chrono::Duration::days(30)),
-                until: Some(Utc::now() + chrono::Duration::days(1)),
+                since: Some(Timestamp::now() - SignedDuration::from_hours(24 * 30)),
+                until: Some(Timestamp::now() + SignedDuration::from_hours(24)),
                 kinds: Vec::new(),
             };
             c.reading_journal(me.id, &filter, None, 100, || true)
@@ -675,7 +675,7 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                 // from today as one Hardcover already had (`fresh_add`).
                 ensure(
                     e.date_added
-                        .is_none_or(|d| (d - today).num_days().abs() <= 1),
+                        .is_none_or(|d| hardcover_core::time::days_between(today, d).abs() <= 1),
                     "added today (date_added)",
                 )?;
                 Ok(e)
@@ -895,9 +895,9 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
         );
     }
     s.record(S, "a past read: add, date, delete", {
-        let start = Date::from_ymd_opt(2020, 1, 1).expect("a date");
-        let end = Date::from_ymd_opt(2020, 2, 1).expect("a date");
-        let new_end = Date::from_ymd_opt(2020, 2, 2).expect("a date");
+        let start = hardcover_core::time::date(2020, 1, 1).expect("a date");
+        let end = hardcover_core::time::date(2020, 2, 1).expect("a date");
+        let new_end = hardcover_core::time::date(2020, 2, 2).expect("a date");
         c.add_read(id, Some(start), end, None)
             .map_err(Fail::from)
             .and_then(|e| {
@@ -950,7 +950,7 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
     // A proposal's import: a book read years ago gets one read, finished
     // that day (`user_date` with a past day), not one finished today.
     s.record(S, "a status change dated in the past", {
-        let day = Date::from_ymd_opt(2021, 3, 3).expect("a date");
+        let day = hardcover_core::time::date(2021, 3, 3).expect("a date");
         c.add_to_library_with_privacy(HAIL_MARY, ReadingStatus::WantToRead, Privacy::Private)
             .map_err(Fail::from)
             .and_then(|e| {
@@ -972,7 +972,7 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
     // The same through the add a proposal's import makes of a book not in
     // the library: `insert_user_book` with a past `user_date`.
     s.record(S, "an add as read dated in the past", {
-        let day = Date::from_ymd_opt(2021, 3, 3).expect("a date");
+        let day = hardcover_core::time::date(2021, 3, 3).expect("a date");
         c.add_to_library_with_privacy_on(
             HAIL_MARY,
             ReadingStatus::Read,
@@ -986,9 +986,9 @@ fn library(c: &Client, me: &User, s: &mut Suite) {
                 let e = c.library_entry(id)?.ok_or("the entry")?;
                 // `fresh_add` takes an entry added today, or on the day
                 // the add sent, as the add's own.
-                let added = e
-                    .date_added
-                    .is_none_or(|d| d == day || (d - today).num_days().abs() <= 1);
+                let added = e.date_added.is_none_or(|d| {
+                    d == day || hardcover_core::time::days_between(today, d).abs() <= 1
+                });
                 Ok(match e.reads.as_slice() {
                     _ if !added => {
                         Err(format!("date_added today or {day}, not {:?}", e.date_added))
@@ -1158,13 +1158,13 @@ fn owned(c: &Client, s: &mut Suite) {
 
 fn goals(c: &Client, s: &mut Suite) {
     const S: &str = "goals";
-    let year = today().year();
+    let year = i32::from(today().year());
     let Some(goal) = s.record(S, "create a goal", {
         let new = NewGoal {
             metric: GoalMetric::Books,
             target: 12,
-            start: Date::from_ymd_opt(year, 1, 1).expect("a date"),
-            end: Date::from_ymd_opt(year, 12, 31).expect("a date"),
+            start: hardcover_core::time::date(year, 1, 1).expect("a date"),
+            end: hardcover_core::time::date(year, 12, 31).expect("a date"),
             description: GOAL_DESCRIPTION.into(),
         };
         c.create_goal(&new).map_err(Fail::from).and_then(|g| {
@@ -1485,7 +1485,7 @@ fn settle<T>(mut probe: impl FnMut() -> Result<Result<T, String>, Fail>) -> Resu
 }
 
 fn today() -> Date {
-    chrono::Local::now().date_naive()
+    hardcover_core::time::today()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

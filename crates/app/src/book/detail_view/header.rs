@@ -525,7 +525,7 @@ fn book_facts(
     let mut facts: Vec<String> = Vec::new();
     if let Some(year) = book
         .release_year
-        .or_else(|| details.and_then(|d| d.release_date.map(|d| chrono::Datelike::year(&d))))
+        .or_else(|| details.and_then(|d| d.release_date.map(|d| i32::from(d.year()))))
     {
         facts.push(year.to_string());
     }
