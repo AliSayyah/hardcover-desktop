@@ -430,6 +430,7 @@ impl HomeView {
         };
         [
             size(Button::new(SharedString::from(format!("home-update-{id}"))))
+                .when(small, Button::ghost)
                 .label("Update progress…")
                 .loading(pending == Some(WriteKind::Progress))
                 .disabled(pending.is_some() || !can_write)

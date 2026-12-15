@@ -50,6 +50,25 @@ use crate::ui::chip_keys::ChipKeys;
 use crate::ui::focus::{FocusTreatment as _, focus_visible, keyed_focus};
 use crate::ui::reveal::probe;
 
+/// Capitalises the first character of a tag that came from Hardcover in
+/// all-lowercase (such as `"religious"`), leaving intentionally cased tags
+/// (`"Sci-Fi"`, `"LGBTQ"`, `"Young Adult"`) untouched.
+fn capitalize_lowercase_tag(text: &str) -> SharedString {
+    if text.chars().any(char::is_uppercase) {
+        return text.to_owned().into();
+    }
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => {
+            let mut out = String::with_capacity(text.len());
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+            out.into()
+        }
+        None => SharedString::default(),
+    }
+}
+
 /// The pill every chip is drawn on.
 fn pill(cx: &App) -> Div {
     pill_style(div(), cx)
@@ -160,7 +179,8 @@ impl TagChip {
     }
 
     /// Names the chip `key` rather than after its text: for chips whose
-    /// text may repeat in a row (Discover's featured vibes, by name).
+    /// text may repeat in a row.
+    #[cfg_attr(not(feature = "demo"), allow(dead_code))]
     pub fn key(mut self, key: impl Into<ElementId>) -> Self {
         self.key = Some(key.into());
         self
@@ -173,11 +193,14 @@ impl TagChip {
     }
 
     /// A genre: the icon its name maps to, in `accent`, or none when the
-    /// name matches no genre.
+    /// name matches no genre. All-lowercase tags from Hardcover (such as
+    /// `"religious"`) have their leading letter capitalised for display.
     pub fn genre(text: impl Into<SharedString>) -> Self {
+        let text: SharedString = text.into();
+        let display = capitalize_lowercase_tag(&text);
         Self {
             kind: TagKind::Genre,
-            ..Self::new(text)
+            ..Self::new(display)
         }
     }
 

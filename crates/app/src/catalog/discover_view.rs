@@ -44,11 +44,12 @@
 use std::collections::HashSet;
 
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, rems,
 };
 use hardcover_core::auth::scopes::READ_VIBES;
 use hardcover_core::tags::{BROWSE_GENRES, Mood};
@@ -59,15 +60,17 @@ use super::navigation::{self, Page};
 use super::tag::Tag;
 use crate::chip::{TagChip, TagGroup, TagRow, tag_groups};
 use crate::cover::{Cover, CoverSize};
-use crate::design::size;
+use crate::design::{TypeRoles as _, colors, size};
+use crate::format::books_count_text;
 use crate::library::model::LibraryModel;
 use crate::preferences::AppPreferences;
 use crate::resource::catalog::VibeBooksKey;
 use crate::resource::{Catalog, Demand, LoadStatus, SharedChanged};
 use crate::session;
 use crate::ui::chip_keys::ChipKeys;
+use crate::ui::focus::{FocusTreatment as _, box_radius, focus_visible, keyed_focus};
 use crate::ui::page_scroll::scroll_page;
-use crate::ui::reveal::RevealScroll as _;
+use crate::ui::reveal::{RevealScroll as _, probe};
 use crate::ui::{
     CoverShelf, ExternalLink, LoadFailed, PageHeader, SectionHeader, ShelfSection, TextButton,
     books_that_fit, region_width, see_all,
@@ -553,8 +556,10 @@ impl DiscoverView {
         out.into_any_element()
     }
 
-    /// Browse: the moods, the genres and the featured vibes as page chips.
-    fn render_browse(&self, cx: &App) -> AnyElement {
+    /// Browse: the moods and genres as page chips, and featured Hardcover
+    /// vibes as quiet editorial collection cards so curated lists stand
+    /// apart from single-word tags.
+    fn render_browse(&self, window: &mut Window, cx: &mut App) -> AnyElement {
         let moods = TagRow::new(Mood::ALL.into_iter().map(|mood| {
             TagChip::new(mood.name()).opens(Page::Tag {
                 tag: Tag::Mood(mood),
@@ -569,7 +574,7 @@ impl DiscoverView {
             })
         }))
         .keys("browse-genres", &self.genre_keys);
-        let mut groups = vec![
+        let groups = vec![
             TagGroup::row("By mood", moods),
             TagGroup::row("By genre", genres),
         ];
@@ -579,23 +584,90 @@ impl DiscoverView {
             .filter(|_| session::has_scope(cx, READ_VIBES))
             .and_then(|v| v.read(cx).featured_vibes().map(<[Vibe]>::to_vec))
             .unwrap_or_default();
-        if !featured.is_empty() {
-            let row = TagRow::new(featured.into_iter().map(|vibe| {
-                TagChip::new(vibe_name(&vibe))
-                    .key(ElementId::NamedInteger(
+        let featured_group = (!featured.is_empty()).then(|| {
+            let palette = colors(cx);
+            let radius = box_radius(cx);
+            let hovered = crate::design::color::solid(palette.surface, palette.hover);
+            let cards: Vec<AnyElement> = featured
+                .into_iter()
+                .map(|vibe| {
+                    let id = ElementId::NamedInteger(
                         "featured-vibe".into(),
                         vibe.id.get().cast_unsigned(),
-                    ))
-                    .opens(Page::Vibe(vibe.id))
-            }))
-            .keys("browse-featured", &self.featured_keys);
-            groups.push(TagGroup::row("Featured on Hardcover", row));
-        }
+                    );
+                    let focus = keyed_focus(id.clone(), window, cx);
+                    let focused = focus_visible(&focus, window);
+                    let title = vibe_name(&vibe);
+                    let desc = vibe
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|d| !d.is_empty())
+                        .map(str::to_owned);
+                    let count =
+                        (!vibe.book_ids.is_empty()).then(|| books_count_text(vibe.book_ids.len()));
+                    let vibe_id = vibe.id;
+                    let card = gpui_kit::base::Button::new(id)
+                        .track_focus(&focus)
+                        .accessibility_label(title.clone())
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(rems(14.))
+                        .max_w(rems(22.))
+                        .gap_1()
+                        .px_4()
+                        .py_3()
+                        .rounded(radius)
+                        .bg(palette.surface)
+                        .hover(move |s| s.bg(hovered))
+                        .when(focused, |this| this.focus_ring(radius, cx))
+                        .on_click(move |_, _, cx| navigation::open(Page::Vibe(vibe_id), cx))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_baseline()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .body_strong()
+                                        .text_color(palette.fg)
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(title),
+                                )
+                                .when_some(count, |this, count| {
+                                    this.child(div().flex_none().caption(cx).tabular().child(count))
+                                }),
+                        )
+                        .when_some(desc, |this, desc| {
+                            this.child(div().caption(cx).w_full().min_w_0().truncate().child(desc))
+                        });
+                    probe(card).into_any_element()
+                })
+                .collect();
+            let row = self
+                .featured_keys
+                .read(cx)
+                .wrap(h_flex().id("browse-featured"))
+                .w_full()
+                .flex_wrap()
+                .items_stretch()
+                .gap_3()
+                .children(cards);
+            v_flex()
+                .w_full()
+                .gap_1p5()
+                .child(div().label(cx).child("Featured on Hardcover"))
+                .child(row)
+        });
         v_flex()
             .w_full()
             .gap_3()
             .child(SectionHeader::new("Browse"))
-            .child(tag_groups(groups))
+            .child(tag_groups(groups).children(featured_group))
             .into_any_element()
     }
 
@@ -670,7 +742,7 @@ impl Render for DiscoverView {
             .into_iter()
             .map(|section| {
                 if section == Section::Browse {
-                    return self.render_browse(cx);
+                    return self.render_browse(window, cx);
                 }
                 let shelf = shelves
                     .iter_mut()

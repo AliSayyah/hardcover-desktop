@@ -20,6 +20,7 @@ use hardcover_core::{Date, Goal, GoalId, GoalMetric, NewGoal};
 use super::model::GoalsModel;
 use super::sidebar::pace_percent;
 use crate::bidi::WrappingText;
+use crate::cover::{Cover, CoverSize};
 use crate::design::{TypeRole, TypeRoles as _, colors, size};
 use crate::format::{
     goal_amount, goal_description, goal_pace, goal_period, goal_unit, needs_permission,
@@ -342,7 +343,8 @@ impl GoalView {
     }
 
     fn render_finished(&self, goal: &Goal, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = colors(cx).fg_muted;
+        let palette = colors(cx);
+        let muted = palette.fg_muted;
         let library = self.library.read(cx);
         let finished = GoalsModel::finished_in(goal, library.entries());
         let rows = finished.iter().map(|(entry, finished)| {
@@ -352,9 +354,19 @@ impl GoalView {
                     "goal-book-{}",
                     entry.user_book_id
                 )))
-                .gap_2()
-                .justify_between()
-                .child(div().min_w_0().truncate().child(entry.book.title.clone()))
+                .items_center()
+                .gap_2p5()
+                .child(
+                    Cover::new(CoverSize::Xs, entry.book.title.clone())
+                        .thumbnail(entry.cover().map(|c| c.url.clone())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(entry.book.title.clone()),
+                )
                 .child(div().flex_shrink_0().caption(cx).tabular().child(date))
         });
         let count = finished.len();
@@ -379,12 +391,12 @@ impl GoalView {
                 if count == 0 {
                     this.child(div().text_color(muted).child("None yet"))
                 } else {
-                    // Five and a half rows: a row cut in half says the list
-                    // scrolls, as a hover-only scrollbar can't.
+                    // Five complete rows with xs covers; row six starts cleanly
+                    // below the scroll viewport instead of being bisected.
                     this.child(
                         v_flex()
                             .id("goal-finished-books")
-                            .gap_1()
+                            .gap_2()
                             .max_h(size::DIALOG_PEEK_LIST_MAX)
                             .scroll_y_revealing_focus()
                             .children(rows),

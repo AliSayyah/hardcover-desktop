@@ -283,9 +283,11 @@ pub fn series_body(
         .child(
             h_flex()
                 .h(TypeRole::Display24.line_height())
+                .items_center()
                 .gap_2()
+                .min_w_0()
                 .child(
-                    div().flex_1().min_w_0().child(
+                    div().min_w_0().child(
                         TextButton::new(
                             SharedString::from(format!("series-name-{}", series.id)),
                             series.name.clone(),
@@ -524,12 +526,18 @@ fn strip_item(series: &SeriesSummary, book: &SeriesBook, ix: usize) -> StripItem
         Mark::Unreleased => StripItem::unreleased(id.clone(), book.book.title.clone())
             .opens(Page::Book(book.book.clone())),
     };
-    item.position(position)
+    let item = item
+        .position(position)
         .progress(
             (book.status == Some(ReadingStatus::CurrentlyReading))
                 .then(|| book.progress.unwrap_or(0.)),
         )
-        .next(series.next == Some(ix))
+        .next(series.next == Some(ix));
+    if book.status == Some(ReadingStatus::CurrentlyReading) {
+        item.next_label("Reading")
+    } else {
+        item
+    }
 }
 
 /// The one next step, in the 240 lane. Empty for a finished series.

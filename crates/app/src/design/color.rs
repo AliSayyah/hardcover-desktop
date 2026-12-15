@@ -146,6 +146,7 @@ struct Tokens {
     warning: Rgba,
     cover_edge: Rgba,
     cover_hinge: Rgba,
+    cover_highlight: Rgba,
     shadow_cover: [ShadowLayer; 2],
     shadow_popover: [ShadowLayer; 2],
 }
@@ -180,6 +181,7 @@ const LIGHT: Tokens = Tokens {
     warning: hex(0xB5_47_08),
     cover_edge: hexa(0x1E_14_0A, 0.16),
     cover_hinge: hexa(0x1E_14_0A, 0.16),
+    cover_highlight: hexa(0xFF_FF_FF, 0.22),
     shadow_cover: [
         ShadowLayer::new(1., 2., 0., hexa(0x28_1C_10, 0.18)),
         ShadowLayer::new(8., 20., 0., hexa(0x28_1C_10, 0.14)),
@@ -219,6 +221,7 @@ const LAMPLIGHT: Tokens = Tokens {
     warning: hex(0xEE_A7_53),
     cover_edge: hexa(0xFF_FF_FF, 0.10),
     cover_hinge: hexa(0x00_00_00, 0.28),
+    cover_highlight: hexa(0xFF_FF_FF, 0.09),
     shadow_cover: [
         ShadowLayer::new(1., 2., 0., hexa(0x08_05_02, 0.55)),
         ShadowLayer::new(10., 24., 0., hexa(0x08_05_02, 0.45)),
@@ -259,6 +262,7 @@ const HARDCOVER: Tokens = Tokens {
     warning: hex(0xFF_B9_00),
     cover_edge: hexa(0xFF_FF_FF, 0.10),
     cover_hinge: hexa(0x00_00_00, 0.28),
+    cover_highlight: hexa(0xFF_FF_FF, 0.09),
     shadow_cover: [
         ShadowLayer::new(1., 2., 0., hexa(0x02_06_17, 0.55)),
         ShadowLayer::new(10., 24., 0., hexa(0x02_06_17, 0.45)),
@@ -294,6 +298,7 @@ const GRAPHITE_LIGHT: Tokens = Tokens {
     warning: hex(0xB5_47_08),
     cover_edge: hexa(0x14_14_14, 0.16),
     cover_hinge: hexa(0x14_14_14, 0.16),
+    cover_highlight: hexa(0xFF_FF_FF, 0.22),
     shadow_cover: [
         ShadowLayer::new(1., 2., 0., hexa(0x1C_1C_1B, 0.18)),
         ShadowLayer::new(8., 20., 0., hexa(0x1C_1C_1B, 0.14)),
@@ -331,6 +336,7 @@ const HARDCOVER_LIGHT: Tokens = Tokens {
     warning: hex(0xB0_47_00),
     cover_edge: hexa(0x0F_17_2A, 0.16),
     cover_hinge: hexa(0x0F_17_2A, 0.16),
+    cover_highlight: hexa(0xFF_FF_FF, 0.22),
     shadow_cover: [
         ShadowLayer::new(1., 2., 0., hexa(0x1E_29_39, 0.18)),
         ShadowLayer::new(8., 20., 0., hexa(0x1E_29_39, 0.14)),
@@ -369,6 +375,7 @@ const GRAPHITE: Tokens = Tokens {
     warning: hex(0xFD_B0_22),
     cover_edge: hexa(0xFF_FF_FF, 0.12),
     cover_hinge: hexa(0x00_00_00, 0.28),
+    cover_highlight: hexa(0xFF_FF_FF, 0.09),
     shadow_cover: [
         ShadowLayer::new(1., 2., 0., hexa(0x00_00_00, 0.55)),
         ShadowLayer::new(10., 24., 0., hexa(0x00_00_00, 0.45)),
@@ -441,6 +448,8 @@ pub struct Palette {
     pub cover_edge: Hsla,
     /// The hinge gradient's dark stop.
     pub cover_hinge: Hsla,
+    /// The subtle 1 px crease highlight beside the hinge.
+    pub cover_highlight: Hsla,
     /// Type and stamp on a cloth cover.
     pub cloth_ink: Hsla,
     /// The eight cloth colours; [`Palette::cloth_for`] picks one.
@@ -480,6 +489,7 @@ impl Palette {
             warning: t.warning.into(),
             cover_edge: t.cover_edge.into(),
             cover_hinge: t.cover_hinge.into(),
+            cover_highlight: t.cover_highlight.into(),
             cloth_ink: CLOTH_INK.into(),
             cloth: CLOTH.map(Hsla::from),
             shadow_cover: t.shadow_cover,

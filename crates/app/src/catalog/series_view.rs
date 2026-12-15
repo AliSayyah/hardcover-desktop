@@ -20,7 +20,7 @@ use gpui_kit::{
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use hardcover_core::auth::scopes::{READ_SOCIAL, WRITE_LIBRARY, WRITE_SOCIAL};
-use hardcover_core::{BookId, Date, SeriesDetails, SeriesId};
+use hardcover_core::{BookId, Date, ReadingStatus, SeriesDetails, SeriesId};
 
 use super::book_list::{
     CatalogBooks, CatalogRow, ListPane, PageRows, demand, focus_list_if_fallback_is_focused,
@@ -36,7 +36,7 @@ use crate::resource::{Catalog, Demand, SharedChanged};
 use crate::series::follows::{self, FollowsModel};
 use crate::series::progress::{AddCandidate, books_to_add, is_out};
 use crate::session;
-use crate::ui::{ExternalLink, LoadFailed, PageHeader, Skeleton, TextButton};
+use crate::ui::{ExternalLink, LoadFailed, Meter, PageHeader, Skeleton, TextButton};
 use crate::upcoming::model::UpcomingModel;
 
 pub struct SeriesView {
@@ -216,6 +216,12 @@ impl SeriesView {
             Some(false) => facts.push("Ongoing".into()),
             None => {}
         }
+        let read_count = counted
+            .iter()
+            .filter(|b| {
+                model.entry_for_book(b.book.id).map(|e| e.status) == Some(ReadingStatus::Read)
+            })
+            .count();
         let summary = read_summary(
             counted
                 .iter()
@@ -228,6 +234,7 @@ impl SeriesView {
         let muted = colors(cx).fg_muted;
         let mut header = PageHeader::new(series.name.clone())
             .wraps()
+            .serif()
             .actions(self.render_tools(series, following, cx));
         if let Some(author) = series.author.clone() {
             header = header.under(
@@ -245,7 +252,25 @@ impl SeriesView {
             header = header.facts(facts.join(" · "));
         }
         if let Some(summary) = summary {
-            header = header.under(div().body().tabular().child(summary));
+            let percent = if counted.is_empty() {
+                0.0
+            } else {
+                #[expect(clippy::cast_precision_loss, reason = "series book counts")]
+                let ratio = read_count as f64 / counted.len() as f64;
+                crate::format::bar_percent(ratio)
+            };
+            header = header.under(
+                h_flex()
+                    .pt_1()
+                    .gap_3()
+                    .items_center()
+                    .child(div().w(gpui_kit::rems(12.)).child(Meter::new(
+                        ("series-page-meter", series.id.get().cast_unsigned()),
+                        percent,
+                        "Series read",
+                    )))
+                    .child(div().body().tabular().child(summary)),
+            );
         }
         v_flex()
             .gap_4()

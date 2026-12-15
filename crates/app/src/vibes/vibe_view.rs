@@ -39,7 +39,7 @@ use super::model::VibesModel;
 use super::{confirm_never_recommend, days_since, facts_line, is_stale, vibe_intro, vibe_name};
 use crate::catalog::book_list::{
     ListPane, demand, follow_pane, page_body, page_header_scrolling, page_list, page_loading,
-    reset_scroll, select_on_click,
+    reset_scroll, row_details, select_on_click,
 };
 use crate::catalog::navigation::{self, Page};
 use crate::chip::status_icon;
@@ -312,7 +312,7 @@ impl ListDelegate for VibeRows {
             .min_w_0()
             .child(BookRow::for_catalog(
                 &book,
-                authors_text(&book.authors),
+                row_details(&[authors_text(&book.authors)], &book),
                 status,
             ));
         // A leaving row takes no more commands.

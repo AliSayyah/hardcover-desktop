@@ -720,7 +720,7 @@ impl SearchView {
             revision
         });
         if T::KIND == SearchKind::Books {
-            self.sync_list_selection(window, cx);
+            self.auto_select_first(window, cx);
         } else {
             // New results: nothing is chosen in them yet.
             T::list(self).update(cx, |list, cx| list.set_selected_index(None, window, cx));
@@ -787,8 +787,29 @@ impl SearchView {
                 cx.notify();
             }
         });
-        self.sync_list_selection(window, cx);
+        if T::KIND == SearchKind::Books {
+            self.auto_select_first(window, cx);
+        } else {
+            self.sync_list_selection(window, cx);
+        }
         cx.notify();
+    }
+
+    /// Keeps the current book selected if it is in the results; otherwise
+    /// previews the top match so the detail pane isn't left blank.
+    fn auto_select_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let still_shown = self
+            .selected
+            .is_some_and(|id| self.books.read(cx).delegate().index_of(id).is_some());
+        if still_shown {
+            self.sync_list_selection(window, cx);
+            return;
+        }
+        if let Some(first) = self.books.read(cx).delegate().first().cloned() {
+            self.select(first, window, cx);
+        } else {
+            self.sync_list_selection(window, cx);
+        }
     }
 
     /// Points the book list's positional selection at the selected book, if shown.
@@ -843,15 +864,18 @@ impl SearchView {
                             ),
                     )
                     .child(
-                        TabBar::new("search-kind")
-                            .segmented()
-                            .small_control()
-                            .selected_index(self.kind.index())
-                            .children(SearchKind::ALL.map(|k| small_tab(k.label())))
-                            .on_click(move |ix, window, cx| {
-                                let kind = SearchKind::ALL[*ix];
-                                let _ = view.update(cx, |this, cx| this.set_kind(kind, window, cx));
-                            }),
+                        h_flex().child(
+                            TabBar::new("search-kind")
+                                .segmented()
+                                .small_control()
+                                .selected_index(self.kind.index())
+                                .children(SearchKind::ALL.map(|k| small_tab(k.label())))
+                                .on_click(move |ix, window, cx| {
+                                    let kind = SearchKind::ALL[*ix];
+                                    let _ =
+                                        view.update(cx, |this, cx| this.set_kind(kind, window, cx));
+                                }),
+                        ),
                     )
                     .child(
                         h_flex()

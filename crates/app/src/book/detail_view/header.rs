@@ -124,24 +124,32 @@ impl BookDetailView {
             })
             .child(Self::render_contributors(book, details, cx))
             .children(series_line(details))
-            .when(!facts.is_empty(), |this| {
-                this.child(
-                    div()
-                        .body()
-                        .tabular()
-                        .text_color(muted)
-                        .child(facts.join(" · ")),
-                )
-            })
-            .when_some(average, |this, average| {
+            .when(!facts.is_empty() || average.is_some(), |this| {
                 this.child(
                     h_flex()
-                        .gap_1()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x_1()
                         .body()
                         .tabular()
                         .text_color(muted)
-                        .child(crate::star::icon().size_3().text_color(muted))
-                        .child(average),
+                        .when(!facts.is_empty(), |this| {
+                            this.child(div().whitespace_nowrap().child(facts.join(" · ")))
+                        })
+                        .when(!facts.is_empty() && average.is_some(), |this| {
+                            this.child("·")
+                        })
+                        .when_some(average, |this, average| {
+                            this.child(
+                                h_flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap_1()
+                                    .whitespace_nowrap()
+                                    .child(crate::star::icon().size_3().text_color(muted))
+                                    .child(average),
+                            )
+                        }),
                 )
             })
             // What readers say it is like: on the pane and the page alike,

@@ -7,10 +7,11 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::BarChart;
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ElementId, IntoElement, ParentElement as _, Pixels, Rems, SharedString,
-    Styled as _, div, prelude::FluentBuilder as _, rems,
+    AnyElement, App, Corners, ElementId, IntoElement, ParentElement as _, Pixels, Rems,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 use hardcover_core::tags::Mood;
 use hardcover_core::{BookSummary, ReadingStatus};
@@ -25,7 +26,7 @@ use crate::cover::{Cover, CoverSize};
 use crate::design::{TypeRoles as _, colors, size};
 use crate::format::{books_count_text, count_text, status_label};
 use crate::library::tag_filter::{GenrePick, TagPick};
-use crate::ui::kit::SmallControl as _;
+use crate::ui::kit::{OnTextSpine as _, SmallControl as _, small_tab};
 use crate::ui::{
     BarRow, BarRows, CoverShelf, Lane, LoadFailed, PropertyList, SectionHeader, Sequence, Skeleton,
     SplitCells, Stars, TextButton, percent_of,
@@ -166,8 +167,29 @@ pub struct Bar {
     pub detail: SharedString,
 }
 
-/// A bar chart `height` high filling its column, the count on each bar.
+/// Which series Reading over time plots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimeMetric {
+    #[default]
+    Books,
+    Pages,
+}
+
+impl TimeMetric {
+    pub const ALL: [Self; 2] = [Self::Books, Self::Pages];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Books => "Books",
+            Self::Pages => "Pages",
+        }
+    }
+}
+
+/// A bar chart `height` high filling its column, the count on each bar,
+/// with subtle rounded top corners matching Home's month bars.
 fn chart(id: SharedString, height: Rems, bar: Pixels, bars: Vec<Bar>) -> AnyElement {
+    let top = px(2.);
     div()
         .w_full()
         .h(height)
@@ -175,6 +197,12 @@ fn chart(id: SharedString, height: Rems, bar: Pixels, bars: Vec<Bar>) -> AnyElem
             BarChart::new(bars)
                 .id(ElementId::Name(id))
                 .max_band_width(bar)
+                .corner_radii(Corners {
+                    top_left: top,
+                    top_right: top,
+                    bottom_left: px(0.),
+                    bottom_right: px(0.),
+                })
                 .band(|b: &Bar| b.band.clone())
                 .value(|b| f64::from(b.value))
                 .label(|b| match b.value {
@@ -185,10 +213,6 @@ fn chart(id: SharedString, height: Rems, bar: Pixels, bars: Vec<Bar>) -> AnyElem
                 .tooltip_value(|b, _| b.detail.clone()),
         )
         .into_any_element()
-}
-
-fn chart_label(text: &'static str, cx: &App) -> AnyElement {
-    div().label(cx).child(text).into_any_element()
 }
 
 fn totals_detail(t: &YearTotals) -> SharedString {
@@ -219,10 +243,18 @@ const MONTH_NAMES: [&str; 12] = [
 
 // ----- Reading over time -----
 
-pub fn over_time(c: &Ctx, cx: &App) -> Option<AnyElement> {
+pub type OnTimeMetric = Rc<dyn Fn(TimeMetric, &mut Window, &mut App)>;
+
+pub fn over_time(
+    c: &Ctx,
+    metric: TimeMetric,
+    on_metric: OnTimeMetric,
+    cx: &App,
+) -> Option<AnyElement> {
     let stats = c.stats;
     let mut body: Vec<AnyElement> = Vec::new();
     let mut notes: Vec<AnyElement> = Vec::new();
+    let mut has_chart = false;
     let bars_of = |totals: &[YearTotals],
                    band: &dyn Fn(usize, &YearTotals) -> SharedString,
                    title: &dyn Fn(usize, &YearTotals) -> SharedString,
@@ -238,6 +270,10 @@ pub fn over_time(c: &Ctx, cx: &App) -> Option<AnyElement> {
             })
             .collect::<Vec<_>>()
     };
+    let (chart_key, value_fn): (&str, fn(&YearTotals) -> u32) = match metric {
+        TimeMetric::Books => ("books", |y: &YearTotals| y.books),
+        TimeMetric::Pages => ("pages", |y: &YearTotals| y.pages),
+    };
     match &stats.over_time {
         OverTime::Years { .. } => {
             let (years, earlier) = stats.over_time.recent_years(c.years);
@@ -247,67 +283,35 @@ pub fn over_time(c: &Ctx, cx: &App) -> Option<AnyElement> {
                     cx,
                 ));
             } else {
+                has_chart = true;
                 let band = |_: usize, y: &YearTotals| SharedString::from(y.year.to_string());
-                // The books finished before the first year shown lead both
-                // charts as one "Earlier" bar.
-                let with_earlier = |value: fn(&YearTotals) -> u32| {
-                    let mut bars = Vec::new();
-                    if earlier.books > 0 {
-                        bars.push(Bar {
-                            band: "Earlier".into(),
-                            value: value(&earlier),
-                            title: format!("Before {}", earlier.year).into(),
-                            detail: totals_detail(&earlier),
-                        });
-                    }
-                    bars.extend(bars_of(years, &band, &band, value));
-                    bars
-                };
-                body.push(chart_label("Books", cx));
-                body.push(chart(
-                    c.id("books"),
-                    size::CHART,
-                    c.bar,
-                    with_earlier(|y| y.books),
-                ));
-                body.push(
-                    div()
-                        .pt_3()
-                        .child(chart_label("Pages", cx))
-                        .into_any_element(),
-                );
-                body.push(chart(
-                    c.id("pages"),
-                    size::CHART,
-                    c.bar,
-                    with_earlier(|y| y.pages),
-                ));
+                // The books finished before the first year shown lead the
+                // chart as one "Earlier" bar.
+                let mut bars = Vec::new();
+                if earlier.books > 0 {
+                    bars.push(Bar {
+                        band: "Earlier".into(),
+                        value: value_fn(&earlier),
+                        title: format!("Before {}", earlier.year).into(),
+                        detail: totals_detail(&earlier),
+                    });
+                }
+                bars.extend(bars_of(years, &band, &band, value_fn));
+                body.push(chart(c.id(chart_key), size::CHART, c.bar, bars));
             }
         }
         OverTime::Months { year, months } => {
+            has_chart = true;
             let year = *year;
             let band = |ix: usize, _: &YearTotals| SharedString::from(MONTHS[ix]);
             let title = move |ix: usize, _: &YearTotals| {
                 SharedString::from(format!("{} {year}", MONTH_NAMES[ix]))
             };
-            body.push(chart_label("Books", cx));
             body.push(chart(
-                c.id("books"),
+                c.id(chart_key),
                 size::CHART,
                 c.bar,
-                bars_of(months, &band, &title, |m| m.books),
-            ));
-            body.push(
-                div()
-                    .pt_3()
-                    .child(chart_label("Pages", cx))
-                    .into_any_element(),
-            );
-            body.push(chart(
-                c.id("pages"),
-                size::CHART,
-                c.bar,
-                bars_of(months, &band, &title, |m| m.pages),
+                bars_of(months, &band, &title, value_fn),
             ));
         }
     }
@@ -325,8 +329,29 @@ pub fn over_time(c: &Ctx, cx: &App) -> Option<AnyElement> {
             cx,
         ));
     }
+    let header = if has_chart {
+        let selected = TimeMetric::ALL
+            .iter()
+            .position(|m| *m == metric)
+            .unwrap_or(0);
+        SectionHeader::new("Reading over time").action(
+            TabBar::new("stats-over-time-metric")
+                .segmented()
+                .small_control()
+                .selected_index(selected)
+                .children(TimeMetric::ALL.map(|m| small_tab(m.label())))
+                .on_click(move |ix, window, cx| {
+                    on_metric(TimeMetric::ALL[*ix], window, cx);
+                }),
+        )
+    } else {
+        SectionHeader::new("Reading over time")
+    };
     Some(
-        section("Reading over time")
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(header)
             .children(body)
             .children(notes)
             .into_any_element(),
@@ -502,6 +527,7 @@ fn show_more(id: &'static str, hidden: usize, on: Option<Action>) -> Option<AnyE
                 Button::new(id)
                     .ghost()
                     .small_control()
+                    .on_text_spine(true)
                     .label(format!("Show {hidden} more"))
                     .on_click(move |_, window, cx| on(window, cx)),
             )

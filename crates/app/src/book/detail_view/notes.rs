@@ -355,18 +355,16 @@ impl Render for Notes {
                     ),
                 ),
                 None => (
-                    v_flex()
-                        .items_start()
-                        .gap_3()
-                        .child(
-                            div()
-                                .body()
-                                .text_color(colors(cx).fg_muted)
-                                .child("No notes"),
-                        )
-                        .child(edit("add-notes", "Add a note…", window))
+                    div()
+                        .body()
+                        .text_color(colors(cx).fg_muted)
+                        .child("No notes")
                         .into_any_element(),
-                    None,
+                    Some(
+                        edit("add-notes", "Add a note…", window)
+                            .ghost()
+                            .into_any_element(),
+                    ),
                 ),
             }
         };
