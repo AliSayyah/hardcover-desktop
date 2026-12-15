@@ -9,14 +9,39 @@
 
 use std::collections::HashMap;
 
-/// A size a cover is loaded at, one GPUI asset each.
+/// A cover asset key: its URL plus the exact physical pixel box it was
+/// decoded for, so GPUI's un-mipmapped sampler blits 1:1 on every monitor
+/// scale.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CoverKey {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl CoverKey {
+    pub(crate) fn new(url: impl Into<String>, width: u32, height: u32) -> Self {
+        Self {
+            url: url.into(),
+            width,
+            height,
+        }
+    }
+
+    pub(crate) fn file(url: impl Into<String>) -> Self {
+        Self::new(url, 0, 0)
+    }
+}
+
+/// A size class a cover is loaded in, one GPUI asset type each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// 144 px: xs and sm covers, md avatars.
+    /// xs and sm covers, md avatars.
     Thumbnail,
-    /// 288 px: md and lg covers, the xl avatar.
+    /// md and lg covers, the xl avatar.
     Medium,
-    /// 480 px: the book pane's cover, released by the pane itself.
+    /// The book pane's / page's / Home lead's detail cover, released by the
+    /// view itself.
     Detail,
     /// The file, undecoded: an SVG avatar.
     File,
@@ -38,9 +63,8 @@ pub(crate) struct Budget {
     pub slack: usize,
 }
 
-/// 600 thumbnails (about 55 KB each, in memory and again on the GPU) and
-/// 150 medium covers (about 220 KB each): some 33 MB of each, in memory and
-/// on the GPU, many screenfuls.
+/// 600 thumbnails and 150 medium covers: many screenfuls, bounded in memory
+/// and on the GPU even across monitor scale changes.
 pub(crate) const THUMBNAIL_BUDGET: Budget = Budget {
     keep: 600,
     slack: 32,
@@ -53,11 +77,12 @@ pub(crate) const MEDIUM_BUDGET: Budget = Budget {
 /// See the module doc.
 #[derive(Debug)]
 pub(crate) struct Usage {
-    /// Per URL, when it was last drawn at each [`Kind`] (by [`Kind::index`]);
-    /// 0 for never, or released since.
-    drawn: HashMap<String, [u64; 4]>,
-    /// How many URLs are drawn at each kind.
-    counts: [usize; 4],
+    /// Per [`Kind`] (by [`Kind::index`]), when each [`CoverKey`] was last
+    /// drawn.
+    drawn: [HashMap<CoverKey, u64>; 4],
+    /// Latest draw timestamp for each URL across all kinds (O(1) priority
+    /// lookup for download/decode queues).
+    url_priority: HashMap<String, u64>,
     /// Increases with every stamp.
     clock: u64,
     thumbnails: Budget,
@@ -73,8 +98,8 @@ impl Default for Usage {
 impl Usage {
     pub(crate) fn new(thumbnails: Budget, medium: Budget) -> Self {
         Self {
-            drawn: HashMap::new(),
-            counts: [0; 4],
+            drawn: std::array::from_fn(|_| HashMap::new()),
+            url_priority: HashMap::new(),
             clock: 0,
             thumbnails,
             medium,
@@ -89,89 +114,110 @@ impl Usage {
         }
     }
 
-    /// Records that `url` was drawn at `kind` just now. True when that
-    /// takes the kind past its budget, so some should be released.
-    pub(crate) fn stamp(&mut self, url: &str, kind: Kind) -> bool {
+    /// Records that `key` was drawn at `kind` just now. True when that takes
+    /// the kind past its budget, so some should be released.
+    pub(crate) fn stamp(&mut self, key: CoverKey, kind: Kind) -> bool {
         self.clock += 1;
         let clock = self.clock;
-        let slot = if let Some(stamps) = self.drawn.get_mut(url) {
-            &mut stamps[kind.index()]
+        if let Some(p) = self.url_priority.get_mut(&key.url) {
+            *p = clock;
         } else {
-            &mut self.drawn.entry(url.to_owned()).or_default()[kind.index()]
-        };
-        let new = *slot == 0;
-        *slot = clock;
-        if new {
-            self.counts[kind.index()] += 1;
+            self.url_priority.insert(key.url.clone(), clock);
         }
-        new && self
-            .budget(kind)
-            .is_some_and(|b| self.counts[kind.index()] > b.keep + b.slack)
+        let map = &mut self.drawn[kind.index()];
+        let new = map.insert(key, clock).is_none();
+        let count = map.len();
+        new && self.budget(kind).is_some_and(|b| count > b.keep + b.slack)
     }
 
     /// How much `url` is wanted: when it was last drawn at any size, 0 if
     /// never. Higher goes first.
     pub(crate) fn priority(&self, url: &str) -> u64 {
-        self.drawn
-            .get(url)
-            .map_or(0, |stamps| stamps.iter().copied().max().unwrap_or(0))
+        self.url_priority.get(url).copied().unwrap_or(0)
     }
 
-    /// Forgets that `url` is loaded at `kind` (it was released, or will be
-    /// loaded again). True if it was drawn at `kind`.
-    pub(crate) fn forget(&mut self, url: &str, kind: Kind) -> bool {
-        let Some(stamps) = self.drawn.get_mut(url) else {
-            return false;
-        };
-        let drawn = stamps[kind.index()] != 0;
-        if drawn {
-            stamps[kind.index()] = 0;
-            self.counts[kind.index()] -= 1;
+    /// Recomputes `url`'s latest timestamp across all remaining drawn keys.
+    fn refresh_url_priority(&mut self, url: &str) {
+        let latest = self
+            .drawn
+            .iter()
+            .flat_map(|map| map.iter())
+            .filter(|(k, _)| k.url == url)
+            .map(|(_, &stamp)| stamp)
+            .max();
+        match latest {
+            Some(stamp) => {
+                self.url_priority.insert(url.to_owned(), stamp);
+            }
+            None => {
+                self.url_priority.remove(url);
+            }
         }
-        if stamps.iter().all(|&s| s == 0) {
-            self.drawn.remove(url);
-        }
-        drawn
     }
 
-    /// [`Self::forget`] at every kind.
-    pub(crate) fn forget_all(&mut self, url: &str) {
+    /// Forgets every loaded size of `url` at `kind` and returns the removed
+    /// keys so the caller can drop their GPUI assets and textures.
+    pub(crate) fn forget_url(&mut self, url: &str, kind: Kind) -> Vec<CoverKey> {
+        let map = &mut self.drawn[kind.index()];
+        let keys: Vec<CoverKey> = map.keys().filter(|k| k.url == url).cloned().collect();
+        if keys.is_empty() {
+            return keys;
+        }
+        for key in &keys {
+            map.remove(key);
+        }
+        self.refresh_url_priority(url);
+        keys
+    }
+
+    /// Forgets every loaded size of `url` at every kind, returning them with
+    /// their kinds.
+    pub(crate) fn forget_all(&mut self, url: &str) -> Vec<(Kind, CoverKey)> {
+        let mut removed = Vec::new();
         for kind in Kind::ALL {
-            self.forget(url, kind);
+            let map = &mut self.drawn[kind.index()];
+            let keys: Vec<CoverKey> = map.keys().filter(|k| k.url == url).cloned().collect();
+            for key in keys {
+                map.remove(&key);
+                removed.push((kind, key));
+            }
         }
+        self.url_priority.remove(url);
+        removed
     }
 
-    /// Past `kind`'s budget, the URLs drawn least recently at it, down to
-    /// the budget's `keep`, forgotten here: the caller releases them.
-    pub(crate) fn evict(&mut self, kind: Kind) -> Vec<String> {
+    /// Past `kind`'s budget, the keys drawn least recently at it, down to the
+    /// budget's `keep`, forgotten here: the caller releases them.
+    pub(crate) fn evict(&mut self, kind: Kind) -> Vec<CoverKey> {
         let Some(budget) = self.budget(kind) else {
             return Vec::new();
         };
-        let count = self.counts[kind.index()];
+        let count = self.drawn[kind.index()].len();
         if count <= budget.keep {
             return Vec::new();
         }
-        let mut drawn: Vec<(u64, &String)> = self
-            .drawn
+        let mut drawn: Vec<(u64, CoverKey)> = self.drawn[kind.index()]
             .iter()
-            .map(|(url, stamps)| (stamps[kind.index()], url))
-            .filter(|(stamp, _)| *stamp != 0)
+            .map(|(key, &stamp)| (stamp, key.clone()))
             .collect();
-        drawn.sort_unstable();
-        let evicted: Vec<String> = drawn
+        drawn.sort_unstable_by_key(|(stamp, _)| *stamp);
+        let evicted: Vec<CoverKey> = drawn
             .into_iter()
             .take(count - budget.keep)
-            .map(|(_, url)| url.clone())
+            .map(|(_, key)| key)
             .collect();
-        for url in &evicted {
-            self.forget(url, kind);
+        for key in &evicted {
+            self.drawn[kind.index()].remove(key);
+        }
+        for key in &evicted {
+            self.refresh_url_priority(&key.url);
         }
         evicted
     }
 
     #[cfg(test)]
     pub(crate) fn count(&self, kind: Kind) -> usize {
-        self.counts[kind.index()]
+        self.drawn[kind.index()].len()
     }
 }
 
@@ -183,16 +229,20 @@ mod tests {
         Usage::new(Budget { keep: 3, slack: 1 }, Budget { keep: 1, slack: 0 })
     }
 
+    fn key(url: &str) -> CoverKey {
+        CoverKey::new(url, 60, 90)
+    }
+
     #[test]
     fn past_the_budget_the_covers_drawn_longest_ago_are_released() {
         let mut usage = small();
         for url in ["a", "b", "c", "d"] {
-            assert!(!usage.stamp(url, Kind::Thumbnail), "within the slack");
+            assert!(!usage.stamp(key(url), Kind::Thumbnail), "within the slack");
         }
         // Drawn again: no longer the oldest.
-        assert!(!usage.stamp("a", Kind::Thumbnail));
-        assert!(usage.stamp("e", Kind::Thumbnail), "past keep + slack");
-        assert_eq!(usage.evict(Kind::Thumbnail), ["b", "c"]);
+        assert!(!usage.stamp(key("a"), Kind::Thumbnail));
+        assert!(usage.stamp(key("e"), Kind::Thumbnail), "past keep + slack");
+        assert_eq!(usage.evict(Kind::Thumbnail), [key("b"), key("c")]);
         assert_eq!(usage.count(Kind::Thumbnail), 3);
         assert_eq!(usage.priority("b"), 0);
         assert!(usage.evict(Kind::Thumbnail).is_empty());
@@ -201,14 +251,14 @@ mod tests {
     #[test]
     fn kinds_have_their_own_budgets_and_detail_covers_none() {
         let mut usage = small();
-        usage.stamp("a", Kind::Medium);
-        usage.stamp("a", Kind::Thumbnail);
-        assert!(usage.stamp("b", Kind::Medium));
-        assert_eq!(usage.evict(Kind::Medium), ["a"]);
+        usage.stamp(CoverKey::new("a", 120, 180), Kind::Medium);
+        usage.stamp(key("a"), Kind::Thumbnail);
+        assert!(usage.stamp(CoverKey::new("b", 120, 180), Kind::Medium));
+        assert_eq!(usage.evict(Kind::Medium), [CoverKey::new("a", 120, 180)]);
         // Still loaded as a thumbnail.
         assert!(usage.priority("a") > 0);
         for i in 0..10 {
-            assert!(!usage.stamp(&i.to_string(), Kind::Detail));
+            assert!(!usage.stamp(CoverKey::new(i.to_string(), 240, 360), Kind::Detail));
         }
         assert!(usage.evict(Kind::Detail).is_empty());
     }
@@ -216,13 +266,13 @@ mod tests {
     #[test]
     fn the_cover_drawn_last_goes_first() {
         let mut usage = small();
-        usage.stamp("a", Kind::Thumbnail);
-        usage.stamp("b", Kind::Detail);
+        usage.stamp(key("a"), Kind::Thumbnail);
+        usage.stamp(CoverKey::new("b", 240, 360), Kind::Detail);
         assert!(usage.priority("b") > usage.priority("a"));
-        usage.stamp("a", Kind::Thumbnail);
+        usage.stamp(key("a"), Kind::Thumbnail);
         assert!(usage.priority("a") > usage.priority("b"));
         assert_eq!(usage.priority("never"), 0);
-        usage.forget_all("a");
+        assert!(!usage.forget_all("a").is_empty());
         assert_eq!(usage.priority("a"), 0);
         assert_eq!(usage.count(Kind::Thumbnail), 0);
     }

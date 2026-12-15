@@ -261,12 +261,13 @@ mod tests {
             assert!(queue.push(Named(name, done.clone())).is_ok());
         }
         {
+            use super::super::usage::CoverKey;
             let mut usage = lock(&usage);
-            usage.stamp("row-1", Kind::Thumbnail);
-            usage.stamp("row-3", Kind::Thumbnail);
-            usage.stamp("row-2", Kind::Thumbnail);
+            usage.stamp(CoverKey::new("row-1", 60, 90), Kind::Thumbnail);
+            usage.stamp(CoverKey::new("row-3", 60, 90), Kind::Thumbnail);
+            usage.stamp(CoverKey::new("row-2", 60, 90), Kind::Thumbnail);
             // Scrolled back to row 1.
-            usage.stamp("row-1", Kind::Thumbnail);
+            usage.stamp(CoverKey::new("row-1", 60, 90), Kind::Thumbnail);
         }
         gate.send(()).unwrap();
         let served: Vec<_> = (0..6)

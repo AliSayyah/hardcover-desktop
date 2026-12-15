@@ -319,7 +319,7 @@ impl HomeView {
         let Some(url) = url else {
             return CoverArt::None;
         };
-        let art = detail_art(&url, window, cx);
+        let art = detail_art(&url, CoverSize::Xl, window, cx);
         self.lead_cover = Some((url, art.image()));
         art
     }

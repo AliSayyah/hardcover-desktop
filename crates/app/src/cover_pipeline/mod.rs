@@ -1,16 +1,20 @@
 //! The cover pipeline: covers (and avatars) from URL to GPUI image.
 //!
-//! - **Assets.** Covers are GPUI `Asset`s at three heights ([`CoverThumbnail`],
-//!   [`CoverMedium`], [`CoverImage`]) plus [`CoverFile`] for an SVG, loaded
-//!   with [`load_cover`] or [`cover_file`], which also stamp the cover as
-//!   drawn ([`usage`]).
+//! - **Assets.** Covers are GPUI `Asset`s keyed by `(url, width, height)` in
+//!   three memory-budgeted classes ([`CoverThumbnail`], [`CoverMedium`],
+//!   [`CoverImage`]) plus [`CoverFile`] for an SVG, loaded with [`load_cover`]
+//!   or [`cover_file`], which also stamp the cover as drawn ([`usage`]).
+//!   Each cover is resized with Lanczos3 to its exact rendered physical pixel
+//!   box so GPUI's un-mipmapped linear sampler blits 1:1 on every display scale.
 //! - **Threads.** Nothing here blocks a GPUI thread. Downloads run on four
 //!   `cover-download` threads, one per URL however many sizes ask
 //!   ([`queue::Downloader`]); decoding, scaling and saving copies run on one
 //!   `cover-decoder` thread ([`Decoder`]). Both serve the cover drawn most
 //!   recently first, and skip a cover nobody waits for any more.
-//! - **Copies.** A download is decoded once into every size and deleted; the
-//!   scaled copies are the cache ([`scaled`]).
+//! - **Copies.** A download is decoded once into three high-quality Lanczos3
+//!   disk copies (`180`, `360`, `900` px) and deleted; the scaled copies are
+//!   the cache ([`scaled`]), from which exact device-pixel images are made on
+//!   demand.
 //! - **Memory.** Loaded thumbnails and medium covers past a budget are
 //!   released, those drawn longest ago first ([`CoverService::release_unused`]),
 //!   and every window is drawn again, since a cached view that sits still
@@ -31,10 +35,13 @@ use hardcover_core::covers::CoverCache;
 use hardcover_core::{Cover, Error};
 
 use queue::{Downloader, Fetched, Job, Queue, lock};
-pub(crate) use scaled::{COVER_HEIGHT, MEDIUM_COVER_HEIGHT, THUMBNAIL_HEIGHT};
-use scaled::{Decoding, Loaded, TidyJob};
 #[cfg(test)]
-pub(crate) use scaled::{SCALED_JPEG_QUALITY, decode_scaled};
+pub(crate) use scaled::{
+    COVER_HEIGHT, MEDIUM_COVER_HEIGHT, SCALED_JPEG_QUALITY, THUMBNAIL_HEIGHT, decode_scaled,
+};
+use scaled::{Decoding, Loaded, TidyJob};
+pub use usage::CoverKey;
+pub(crate) use usage::Kind as CoverKind;
 use usage::{Kind, Usage};
 
 /// Threads downloading covers.
@@ -114,17 +121,23 @@ impl CoverService {
         let failed: Vec<String> = std::mem::take(&mut *lock(&service.failed))
             .into_iter()
             .collect();
+        let mut removed = Vec::new();
         {
             let mut usage = lock(&service.usage);
             for url in &failed {
-                usage.forget_all(url);
+                removed.extend(usage.forget_all(url));
             }
         }
         for url in failed {
             cx.remove_asset::<CoverFile>(&url);
-            cx.remove_asset::<CoverThumbnail>(&url);
-            cx.remove_asset::<CoverMedium>(&url);
-            cx.remove_asset::<CoverImage>(&url);
+        }
+        for (kind, key) in removed {
+            match kind {
+                Kind::Thumbnail => cx.remove_asset::<CoverThumbnail>(&key),
+                Kind::Medium => cx.remove_asset::<CoverMedium>(&key),
+                Kind::Detail => cx.remove_asset::<CoverImage>(&key),
+                Kind::File => cx.remove_asset::<CoverFile>(&key.url),
+            }
         }
     }
 
@@ -138,13 +151,13 @@ impl CoverService {
         })
     }
 
-    /// Records that `url` is being drawn at `kind`; past a budget, schedules
+    /// Records that `key` is being drawn at `kind`; past a budget, schedules
     /// [`Self::release_unused`].
-    fn stamp(url: &str, kind: Kind, cx: &mut App) {
+    fn stamp(key: CoverKey, kind: Kind, cx: &mut App) {
         let Some(service) = cx.try_global::<Self>() else {
             return;
         };
-        let over = lock(&service.usage).stamp(url, kind);
+        let over = lock(&service.usage).stamp(key, kind);
         if over && !service.release_scheduled.swap(true, Ordering::Relaxed) {
             cx.defer(Self::release_unused);
         }
@@ -164,11 +177,11 @@ impl CoverService {
             (usage.evict(Kind::Thumbnail), usage.evict(Kind::Medium))
         };
         let released = !thumbnails.is_empty() || !medium.is_empty();
-        for url in thumbnails {
-            release::<CoverThumbnail>(&url, None, cx);
+        for key in thumbnails {
+            release::<CoverThumbnail>(&key, None, cx);
         }
-        for url in medium {
-            release::<CoverMedium>(&url, None, cx);
+        for key in medium {
+            release::<CoverMedium>(&key, None, cx);
         }
         // A cached view that sits still shows its covers without drawing
         // them, so it stamps none: draw every view again, so one still
@@ -230,14 +243,21 @@ impl CoverLoader {
         }
     }
 
-    /// The cover scaled to `max_height`: its scaled copy, else the download
-    /// decoded, else downloaded first.
-    async fn scaled(&self, url: String, max_height: u32) -> Option<Arc<RenderImage>> {
-        let path: Arc<Path> = self.cache.file_path(&Cover::new(&url)).ok()?.into();
-        let mut loaded = self.decoder.load(path.clone(), max_height, &url).await;
+    /// The cover scaled to exact `width × height` physical pixels: from its
+    /// cached copy, else the download decoded, else downloaded first.
+    async fn scaled(&self, key: CoverKey) -> Option<Arc<RenderImage>> {
+        let path: Arc<Path> = self.cache.file_path(&Cover::new(&key.url)).ok()?.into();
+        let mut loaded = self
+            .decoder
+            .load(path.clone(), key.width, key.height, &key.url)
+            .await;
         if matches!(loaded, Loaded::NoSource) {
-            loaded = match self.downloader.download(&url).await {
-                Fetched::Done => self.decoder.load(path, max_height, &url).await,
+            loaded = match self.downloader.download(&key.url).await {
+                Fetched::Done => {
+                    self.decoder
+                        .load(path, key.width, key.height, &key.url)
+                        .await
+                }
                 Fetched::Failed => Loaded::Failed,
                 Fetched::Unsupported => Loaded::Unsupported,
             };
@@ -246,7 +266,7 @@ impl CoverLoader {
             Loaded::Image(image) => Some(image),
             Loaded::Unsupported => None,
             Loaded::NoSource | Loaded::Failed => {
-                self.failed(url);
+                self.failed(key.url);
                 None
             }
         }
@@ -262,7 +282,11 @@ impl CoverLoader {
 
 /// What the decoder thread is asked to do.
 enum Work {
-    Load { path: Arc<Path>, max_height: u32 },
+    Load {
+        path: Arc<Path>,
+        width: u32,
+        height: u32,
+    },
     Tidy(TidyJob),
 }
 
@@ -303,7 +327,11 @@ impl Decoder {
             }
             let mut decoding = lock(&decoding);
             let loaded = match job.work {
-                Work::Load { path, max_height } => decoding.load(&path, max_height),
+                Work::Load {
+                    path,
+                    width,
+                    height,
+                } => decoding.load_exact(&path, width, height),
                 Work::Tidy(TidyJob::Convert(download)) => {
                     decoding.convert(&download);
                     Loaded::NoSource
@@ -318,10 +346,14 @@ impl Decoder {
         Self { queue }
     }
 
-    async fn load(&self, path: Arc<Path>, max_height: u32, url: &str) -> Loaded {
+    async fn load(&self, path: Arc<Path>, width: u32, height: u32, url: &str) -> Loaded {
         let (reply, result) = async_channel::bounded(1);
         let job = DecodeJob {
-            work: Work::Load { path, max_height },
+            work: Work::Load {
+                path,
+                width,
+                height,
+            },
             url: Some(url.to_owned()),
             reply,
         };
@@ -362,63 +394,66 @@ impl Asset for CoverFile {
     }
 }
 
-/// A cover scaled to [`THUMBNAIL_HEIGHT`], for xs and sm covers and md
-/// avatars. Released past [`usage::THUMBNAIL_BUDGET`].
+/// An xs/sm cover or md avatar, scaled to its exact rendered pixel box.
+/// Released past [`usage::THUMBNAIL_BUDGET`].
 pub enum CoverThumbnail {}
 
 impl Asset for CoverThumbnail {
-    type Source = String;
+    type Source = CoverKey;
     type Output = Option<Arc<RenderImage>>;
 
-    fn load(url: String, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load(key: CoverKey, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let loader = CoverService::loader(cx);
-        async move { loader?.scaled(url, THUMBNAIL_HEIGHT).await }
+        async move { loader?.scaled(key).await }
     }
 }
 
-/// An md or lg cover or the xl avatar, scaled to [`MEDIUM_COVER_HEIGHT`].
+/// An md/lg cover or xl avatar, scaled to its exact rendered pixel box.
 /// Released past [`usage::MEDIUM_BUDGET`], or by a view that no longer shows
 /// it ([`release_cover_medium`]).
 pub enum CoverMedium {}
 
 impl Asset for CoverMedium {
-    type Source = String;
+    type Source = CoverKey;
     type Output = Option<Arc<RenderImage>>;
 
-    fn load(url: String, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load(key: CoverKey, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let loader = CoverService::loader(cx);
-        async move { loader?.scaled(url, MEDIUM_COVER_HEIGHT).await }
+        async move { loader?.scaled(key).await }
     }
 }
 
-/// The detail cover, scaled to [`COVER_HEIGHT`]. Released when the pane
-/// moves on (see [`release_cover_image`]).
+/// The detail cover (xl/xxl), scaled to its exact rendered pixel box.
+/// Released when the pane moves on (see [`release_cover_image`]).
 pub enum CoverImage {}
 
 impl Asset for CoverImage {
-    type Source = String;
+    type Source = CoverKey;
     type Output = Option<Arc<RenderImage>>;
 
-    fn load(url: String, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load(key: CoverKey, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let loader = CoverService::loader(cx);
-        async move { loader?.scaled(url, COVER_HEIGHT).await }
+        async move { loader?.scaled(key).await }
     }
 }
 
-/// The cover at `url` scaled to `height` ([`THUMBNAIL_HEIGHT`],
-/// [`MEDIUM_COVER_HEIGHT`] or [`COVER_HEIGHT`]), starting a background load
-/// on first use, and stamped as drawn. `None` while it loads, `Some(None)`
-/// if it can't be. The calling view re-renders when it finishes.
-pub fn load_cover(
+/// The cover at `url` scaled to `target_width × target_height` physical pixels
+/// in `kind`'s memory class, starting a background load on first use, and
+/// stamped as drawn. `None` while it loads, `Some(None)` if it can't be. The
+/// calling view re-renders when it finishes.
+pub(crate) fn load_cover(
     url: &str,
-    height: u32,
+    kind: CoverKind,
+    target_width: u32,
+    target_height: u32,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Option<Arc<RenderImage>>> {
-    match height {
-        THUMBNAIL_HEIGHT => draw::<CoverThumbnail>(url, Kind::Thumbnail, window, cx),
-        MEDIUM_COVER_HEIGHT => draw::<CoverMedium>(url, Kind::Medium, window, cx),
-        _ => draw::<CoverImage>(url, Kind::Detail, window, cx),
+    let key = CoverKey::new(url, target_width.max(1), target_height.max(1));
+    match kind {
+        Kind::Thumbnail => draw::<CoverThumbnail>(key, Kind::Thumbnail, window, cx),
+        Kind::Medium => draw::<CoverMedium>(key, Kind::Medium, window, cx),
+        Kind::Detail | Kind::File => draw::<CoverImage>(key, Kind::Detail, window, cx),
     }
 }
 
@@ -426,32 +461,33 @@ pub fn load_cover(
 /// use: for an image the cover pipeline can't decode (an SVG avatar), which
 /// GPUI's `img` draws itself. The calling view re-renders when it finishes.
 pub fn cover_file(url: &str, window: &mut Window, cx: &mut App) -> Option<Arc<Path>> {
-    draw::<CoverFile>(url, Kind::File, window, cx).flatten()
+    CoverService::stamp(CoverKey::file(url), Kind::File, cx);
+    window.use_asset::<CoverFile>(&url.to_owned(), cx).flatten()
 }
 
-/// The one way covers are drawn: stamps the cover, then asks for its asset.
-fn draw<A: Asset<Source = String>>(
-    url: &str,
+/// The one way raster covers are drawn: stamps the cover, then asks for its
+/// asset.
+fn draw<A: Asset<Source = CoverKey>>(
+    key: CoverKey,
     kind: Kind,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<A::Output> {
-    CoverService::stamp(url, kind, cx);
-    window.use_asset::<A>(&url.to_owned(), cx)
+    CoverService::stamp(key.clone(), kind, cx);
+    window.use_asset::<A>(&key, cx)
 }
 
 /// Forgets a loaded cover and drops its texture. `window` is the window being
 /// updated, if any: GPUI can't reach it through `cx` then.
-fn release<A: Asset<Source = String, Output = Option<Arc<RenderImage>>>>(
-    url: &str,
+fn release<A: Asset<Source = CoverKey, Output = Option<Arc<RenderImage>>>>(
+    key: &CoverKey,
     window: Option<&mut Window>,
     cx: &mut App,
 ) {
-    let url = url.to_owned();
     // Already in GPUI's cache, since a view drew it (the usage map says so):
     // this starts no load.
-    let image = cx.fetch_asset::<A>(&url).flatten();
-    cx.remove_asset::<A>(&url);
+    let image = cx.fetch_asset::<A>(key).flatten();
+    cx.remove_asset::<A>(key);
     if let Some(image) = image {
         cx.drop_image(image, window);
     }
@@ -466,11 +502,25 @@ pub fn release_cover_image(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Some(service) = cx.try_global::<CoverService>() {
-        lock(&service.usage).forget(url, Kind::Detail);
+    let keys = cx
+        .try_global::<CoverService>()
+        .map(|service| lock(&service.usage).forget_url(url, Kind::Detail))
+        .unwrap_or_default();
+    let mut dropped_given = false;
+    for key in keys {
+        let cached = cx.fetch_asset::<CoverImage>(&key).flatten();
+        cx.remove_asset::<CoverImage>(&key);
+        if let Some(cached) = cached {
+            if image
+                .as_ref()
+                .is_some_and(|given| Arc::ptr_eq(given, &cached))
+            {
+                dropped_given = true;
+            }
+            cx.drop_image(cached, Some(window));
+        }
     }
-    cx.remove_asset::<CoverImage>(&url.to_owned());
-    if let Some(image) = image {
+    if !dropped_given && let Some(image) = image {
         cx.drop_image(image, Some(window));
     }
 }
@@ -478,13 +528,13 @@ pub fn release_cover_image(
 /// Forgets an md or lg cover no view shows any more, and its texture. A view
 /// that still shows it loads it again from the saved copy. `window` is the
 /// window being updated, if any: GPUI can't reach it through `cx` then.
-pub fn release_cover_medium(url: &str, window: Option<&mut Window>, cx: &mut App) {
+pub fn release_cover_medium(url: &str, mut window: Option<&mut Window>, cx: &mut App) {
     let Some(service) = cx.try_global::<CoverService>() else {
         return;
     };
-    let drawn = lock(&service.usage).forget(url, Kind::Medium);
-    if drawn {
-        release::<CoverMedium>(url, window, cx);
+    let keys = lock(&service.usage).forget_url(url, Kind::Medium);
+    for key in keys {
+        release::<CoverMedium>(&key, window.as_deref_mut(), cx);
     }
 }
 

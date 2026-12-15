@@ -25,7 +25,8 @@ use gpui_kit::{
     Styled as _, StyledImage as _, Window, div, img, px,
 };
 
-use crate::cover_pipeline::{MEDIUM_COVER_HEIGHT, THUMBNAIL_HEIGHT, cover_file, load_cover};
+use crate::cover::physical_box;
+use crate::cover_pipeline::{CoverKind, cover_file, load_cover};
 use crate::design::color::{data_color, text_on_data};
 use crate::design::type_roles::Family;
 use crate::design::{TypeRoles as _, colors, size};
@@ -41,12 +42,10 @@ pub enum AvatarSize {
 }
 
 impl AvatarSize {
-    /// The height of the copy the picture is drawn from: sharp up to 2.25x
-    /// scale (the 128 px photo from a 144 px thumbnail was enlarged at 2x).
-    fn image_height(self) -> u32 {
+    fn kind(self) -> CoverKind {
         match self {
-            Self::Md => THUMBNAIL_HEIGHT,
-            Self::Xl => MEDIUM_COVER_HEIGHT,
+            Self::Md => CoverKind::Thumbnail,
+            Self::Xl => CoverKind::Medium,
         }
     }
 }
@@ -114,11 +113,12 @@ impl RenderOnce for Avatar {
             AvatarSize::Md => size::AVATAR,
             AvatarSize::Xl => size::AVATAR_LARGE,
         };
+        let (phys_w, phys_h) = physical_box(side, side, window);
         let picture = self.image.as_deref().and_then(|url| {
             if is_svg(url) {
                 cover_file(url, window, cx).map(ImageSource::from)
             } else {
-                load_cover(url, self.size.image_height(), window, cx)
+                load_cover(url, self.size.kind(), phys_w, phys_h, window, cx)
                     .flatten()
                     .map(ImageSource::from)
             }
@@ -222,16 +222,15 @@ mod tests {
 
     #[test]
     fn pictures_are_drawn_from_a_copy_sharp_at_two_times() {
+        use crate::cover_pipeline::{MEDIUM_COVER_HEIGHT, THUMBNAIL_HEIGHT};
         for size in [AvatarSize::Md, AvatarSize::Xl] {
-            let side = match size {
-                AvatarSize::Md => size::AVATAR,
-                AvatarSize::Xl => size::AVATAR_LARGE,
+            let (side, height) = match size {
+                AvatarSize::Md => (size::AVATAR, THUMBNAIL_HEIGHT as f32),
+                AvatarSize::Xl => (size::AVATAR_LARGE, MEDIUM_COVER_HEIGHT as f32),
             };
-            #[expect(clippy::cast_precision_loss, reason = "small heights")]
-            let height = size.image_height() as f32;
             // At the default 16 px rem.
             let side = f32::from(side.to_pixels(gpui_kit::px(16.)));
-            assert!(height >= 2. * side, "{size:?}");
+            assert!(height >= 2.5 * side, "{size:?}");
         }
     }
 

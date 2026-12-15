@@ -54,22 +54,35 @@ fn set_age(path: &Path, age: Duration) {
 }
 
 #[test]
-fn scaled_size_keeps_the_old_rounding_and_never_enlarges() {
-    assert_eq!(scaled_size(300, 450, 144), (96, 144));
-    // `DynamicImage::resize` fitted 99x143.7 inside 99x144.
-    assert_eq!(scaled_size(1000, 1449, 144), (99, 143));
-    assert_eq!(scaled_size(300, 450, 480), (300, 450));
-    assert_eq!(scaled_size(1, 5000, 144), (1, 144));
+fn scaled_size_hits_exact_height_and_never_enlarges() {
+    assert_eq!(scaled_size(300, 450, 180), (120, 180));
+    // Exact height rounding avoids dropping a pixel (479 for 480, 599 for 600).
+    assert_eq!(scaled_size(1000, 1449, 180), (124, 180));
+    assert_eq!(scaled_size(1000, 1449, 900), (621, 900));
+    assert_eq!(scaled_size(300, 450, 900), (300, 450));
+    assert_eq!(scaled_size(1, 5000, 180), (1, 180));
     // A landscape picture is still scaled by its height.
-    assert_eq!(scaled_size(640, 480, 144), (192, 144));
+    assert_eq!(scaled_size(640, 480, 180), (240, 180));
+}
+
+#[test]
+fn fit_cover_size_matches_object_fit_cover_one_to_one() {
+    // 2:3 cover in a 2:3 box -> exact match.
+    assert_eq!(fit_cover_size(600, 900, 120, 180), (120, 180));
+    // Narrow paperback (0.60) in a 2:3 box -> fills width so ObjectFit::Cover crops height, never upscales.
+    assert_eq!(fit_cover_size(600, 1000, 120, 180), (120, 200));
+    // Square audiobook in a 2:3 box -> fills height so ObjectFit::Cover crops width.
+    assert_eq!(fit_cover_size(900, 900, 120, 180), (180, 180));
+    // Small source is never enlarged.
+    assert_eq!(fit_cover_size(150, 225, 300, 450), (150, 225));
 }
 
 #[test]
 fn scaled_size_caps_the_width_too() {
-    // Scaled by height alone this was 57600 x 144: a 33 MB thumbnail.
-    assert_eq!(scaled_size(60_000, 150, 144), (288, 1));
-    assert_eq!(scaled_size(3000, 1000, 144), (288, 96));
-    assert_eq!(scaled_size(200, 50, 144), (200, 50), "never enlarged");
+    // Scaled by height alone this was 72000 x 180: a huge thumbnail.
+    assert_eq!(scaled_size(60_000, 150, 180), (360, 1));
+    assert_eq!(scaled_size(3000, 1000, 180), (360, 120));
+    assert_eq!(scaled_size(200, 50, 180), (200, 50), "never enlarged");
 }
 
 #[test]
@@ -170,8 +183,8 @@ fn a_download_is_decoded_once_into_every_size_then_deleted() {
     let reused = pixels(&load(&cover, THUMBNAIL_HEIGHT).unwrap());
     assert!(max_channel_diff(&reused.2, &pixels(&thumbnail).2) < 24);
     let detail = load(&cover, COVER_HEIGHT).unwrap();
-    assert_eq!(pixels(&detail).0, 400);
-    assert_eq!(pixels(&detail).1, 600);
+    assert_eq!(pixels(&detail).0, 600);
+    assert_eq!(pixels(&detail).1, 900);
 }
 
 #[test]
@@ -197,7 +210,7 @@ fn a_size_missing_from_an_older_cache_is_made_from_a_larger_copy() {
     }
 
     let medium = load(&cover, MEDIUM_COVER_HEIGHT).unwrap();
-    assert_eq!((pixels(&medium).0, pixels(&medium).1), (192, 288));
+    assert_eq!((pixels(&medium).0, pixels(&medium).1), (240, 360));
     assert!(
         has_scaled(&cover, MEDIUM_COVER_HEIGHT),
         "saved for next time"
@@ -427,7 +440,7 @@ fn after_a_version_bump_covers_are_rebuilt_from_the_older_copies() {
     // Shown before the tidy gets to it: made from the older copy, with no
     // download.
     let thumbnail = load(&cover, THUMBNAIL_HEIGHT).unwrap();
-    assert_eq!((pixels(&thumbnail).0, pixels(&thumbnail).1), (96, 144));
+    assert_eq!((pixels(&thumbnail).0, pixels(&thumbnail).1), (120, 180));
     assert!(has_scaled(&cover, THUMBNAIL_HEIGHT));
 
     // The tidy makes the rest and deletes the older version.
@@ -479,8 +492,8 @@ fn past_the_limit_the_least_recently_used_files_go() {
 fn the_size_limit_holds_during_a_run() {
     let dir = tempfile::tempdir().unwrap();
     let mut decoding = Decoding::new(Some(dir.path().to_owned()));
-    // Tiny, so a few covers pass it: one cover's copies take some 26 KB.
-    (decoding.limit, decoding.target, decoding.check_every) = (70_000, 50_000, 1);
+    // Tiny, so a few covers pass it: one cover's copies at 180/360/900 Q95 take ~70 KB.
+    (decoding.limit, decoding.target, decoding.check_every) = (200_000, 140_000, 1);
     let covers: Vec<PathBuf> = (0..4)
         .map(|i| dir.path().join(format!("cover-{i}.png")))
         .collect();
@@ -502,7 +515,7 @@ fn the_size_limit_holds_during_a_run() {
         .unwrap()
         .map(|e| e.unwrap().metadata().unwrap().len())
         .sum();
-    assert!(total <= 70_000, "{total} bytes kept");
+    assert!(total <= 200_000, "{total} bytes kept");
     assert!(!has_scaled(&covers[0], COVER_HEIGHT), "the oldest went");
     assert!(has_every_copy(&covers[3]), "the newest stayed");
 }
@@ -592,19 +605,19 @@ fn an_older_copy_is_never_enlarged_into_a_larger_size() {
     let cover = dir.path().join("cover.jpg");
     let source = dir.path().join("source.png");
     sample(&source, 600, 900, false);
-    // v1 saved 144, 288 and 480; this version's detail copy is 600.
-    for height in [THUMBNAIL_HEIGHT, MEDIUM_COVER_HEIGHT, 480] {
-        older_copy(&cover, "v1", &source, height);
+    // v2 saved 144, 288 and 600; this version's detail copy is 900.
+    for height in [144, 288, 600] {
+        older_copy(&cover, "v2", &source, height);
     }
 
-    // The detail copy needs the download: the 480 one would be enlarged.
+    // The detail copy needs the download: the 600 one would be enlarged.
     assert!(matches!(
         Decoding::new(None).load(&cover, COVER_HEIGHT),
         Loaded::NoSource
     ));
     assert!(!has_scaled(&cover, COVER_HEIGHT));
 
-    // The tidy makes the smaller sizes from it, then drops v1.
+    // The tidy makes the smaller sizes from it, then drops v2.
     let dir_path = dir.path().to_owned();
     let mut decoding = Decoding::new(None);
     tidy_cover_dir(&dir_path, |job| match job {
@@ -614,7 +627,41 @@ fn an_older_copy_is_never_enlarged_into_a_larger_size() {
     assert!(has_scaled(&cover, THUMBNAIL_HEIGHT));
     assert!(has_scaled(&cover, MEDIUM_COVER_HEIGHT));
     assert!(!has_scaled(&cover, COVER_HEIGHT));
-    assert!(!dir.path().join(SCALED_DIR).join("v1").exists());
+    assert!(!dir.path().join(SCALED_DIR).join("v2").exists());
+}
+
+#[test]
+fn v1_rounded_479_copies_carried_into_v2_are_not_reused_as_full_originals() {
+    let dir = tempfile::tempdir().unwrap();
+    let cover = dir.path().join("cover.jpg");
+    let source = dir.path().join("source.png");
+    // Simulate a v1 479 px copy that v2's migration erroneously saved as *-600.jpg.
+    sample(&source, 319, 479, false);
+    older_copy(&cover, "v2", &source, 600);
+
+    assert!(matches!(
+        Decoding::new(None).load(&cover, COVER_HEIGHT),
+        Loaded::NoSource
+    ));
+    assert!(!has_scaled(&cover, COVER_HEIGHT));
+}
+
+#[test]
+fn load_exact_resizes_to_physical_box_without_enlarging() {
+    let dir = tempfile::tempdir().unwrap();
+    let cover = dir.path().join("cover.png");
+    sample(&cover, 800, 1200, false);
+
+    let mut decoding = Decoding::new(None);
+    let Loaded::Image(sm) = decoding.load_exact(&cover, 60, 90) else {
+        panic!("expected image");
+    };
+    assert_eq!((pixels(&sm).0, pixels(&sm).1), (60, 90));
+
+    let Loaded::Image(xl) = decoding.load_exact(&cover, 240, 360) else {
+        panic!("expected image");
+    };
+    assert_eq!((pixels(&xl).0, pixels(&xl).1), (240, 360));
 }
 
 #[test]
@@ -622,9 +669,9 @@ fn an_older_copy_of_a_small_cover_makes_every_size() {
     let dir = tempfile::tempdir().unwrap();
     let cover = dir.path().join("cover.jpg");
     let source = dir.path().join("source.png");
-    // Smaller than 480: its v1 detail copy is the whole original.
+    // Smaller than 475: its v1/v2 detail copy is genuinely the whole original.
     sample(&source, 300, 450, false);
-    older_copy(&cover, "v1", &source, 480);
+    older_copy(&cover, "v2", &source, 600);
 
     let detail = pixels(&load(&cover, COVER_HEIGHT).unwrap());
     assert_eq!((detail.0, detail.1), (300, 450));

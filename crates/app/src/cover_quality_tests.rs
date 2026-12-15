@@ -1,6 +1,6 @@
 //! Guards the cover decode pipeline: `cover_pipeline::decode_scaled` must keep the
 //! size and look of the straightforward implementation below (full decode,
-//! `image`'s Triangle resize, RGBA to BGRA).
+//! `image`'s Lanczos3 resize, RGBA to BGRA).
 //!
 //! It also checks that a thumbnail saved as JPEG (how opaque copies are
 //! saved) stays visually lossless, and reports its size against QOI's.
@@ -22,12 +22,18 @@ fn reference(path: &Path, max_height: u32) -> Option<(u32, u32, Vec<u8>)> {
         .decode()
         .ok()?;
     let height = max_height.min(image.height().max(1));
-    let width = u32::try_from(
-        (u64::from(image.width()) * u64::from(height) / u64::from(image.height().max(1))).max(1),
-    )
-    .ok()?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "positive downscaled width fits in u32"
+    )]
+    let width = ((f64::from(image.width().max(1)) * f64::from(height)
+        / f64::from(image.height().max(1)))
+    .round() as u32)
+        .max(1)
+        .min(image.width().max(1));
     let mut rgba = image
-        .resize(width, height, image::imageops::FilterType::Triangle)
+        .resize_exact(width, height, image::imageops::FilterType::Lanczos3)
         .into_rgba8();
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -212,7 +218,7 @@ fn cover_quality_matches_reference() {
     let mut checked = 0;
     let mut thumbnails = Thumbnails::default();
     for path in &paths {
-        for h in [144, 288, 600] {
+        for h in [180, 360, 900] {
             if check(path, h, &mut failures) {
                 checked += 1;
             }
@@ -242,7 +248,7 @@ struct Thumbnails {
 impl Thumbnails {
     fn check(&mut self, path: &Path, failures: &mut Vec<String>) {
         use image::ImageEncoder as _;
-        let Some((w, h, bgra)) = candidate(path, 144) else {
+        let Some((w, h, bgra)) = candidate(path, 180) else {
             return;
         };
         if bgra.as_chunks::<4>().0.iter().any(|p| p[3] != u8::MAX) {
