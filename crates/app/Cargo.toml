@@ -1,6 +1,6 @@
 [package]
 name = "hardcover-desktop"
-version = "0.10.2"
+version = "0.10.3"
 edition.workspace = true
 license.workspace = true
 publish = false
