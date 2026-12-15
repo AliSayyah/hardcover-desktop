@@ -18,21 +18,19 @@ use fast_image_resize::{self as fir, PixelType};
 use gpui_kit::RenderImage;
 use image::ImageDecoder as _;
 
-/// Height of decoded xs and sm covers (list rows, md avatars), in image pixels. An sm cover is 48 px tall, so this is sharp up
-/// to 3x scale.
-pub(crate) const THUMBNAIL_HEIGHT: u32 = 144;
-/// Height of decoded md and lg covers (Home's rows and shelves, similar
-/// books) and of the author page's photo, in image pixels. An lg cover is
-/// 120 px tall, so this is sharp up to 2.4x scale, and an md one (96 px) up
-/// to 3x.
-pub(crate) const MEDIUM_COVER_HEIGHT: u32 = 288;
-/// Height of the decoded detail cover, in image pixels. The full book page's
-/// xxl cover is 240 design px tall, so this is sharp up to 2.5 device px per
-/// design px: a desktop scale of 2 at the interface scale of 1.25 (`ui_scale`,
-/// a 27" 5K monitor).
-pub(crate) const COVER_HEIGHT: u32 = 600;
-/// Every height a cover is scaled to. A download is decoded once into all of
-/// them, and then deleted: the scaled copies are the cache.
+/// Height of cached xs/sm covers and md avatars on disk, in image pixels.
+/// Keeps headroom above rendered thumbnail sizes (up to 144 px tall) so
+/// exact device-pixel resizing stays sharp even for narrow `ObjectFit::Cover`
+/// aspect ratios.
+pub(crate) const THUMBNAIL_HEIGHT: u32 = 180;
+/// Height of cached md/lg covers and xl avatars on disk, in image pixels.
+pub(crate) const MEDIUM_COVER_HEIGHT: u32 = 360;
+/// Height of cached detail covers on disk, in image pixels. Gives ample
+/// headroom for xxl covers (240 design px) at 2.5x–3x desktop/UI scales and
+/// narrow `ObjectFit::Cover` aspect ratios.
+pub(crate) const COVER_HEIGHT: u32 = 900;
+/// Every height a cover is scaled to on disk. A download is decoded once into
+/// all of them, and then deleted: the scaled copies are the cache.
 pub(super) const SCALED_HEIGHTS: [u32; 3] = [THUMBNAIL_HEIGHT, MEDIUM_COVER_HEIGHT, COVER_HEIGHT];
 /// A scaled copy is at most this many times as wide as it is tall at most:
 /// a cover box is 2:3, so only a freak image (a 60000×150 banner) reaches
@@ -56,19 +54,24 @@ const SCALED_DIR: &str = "scaled";
 /// copy), then deleted, so a bump downloads nothing again, except for a size
 /// larger than any older copy (an older copy is never enlarged). Don't bump
 /// for a change to how copies are stored: rebuilding assumes the same
-/// encoding. v2: the detail copy went from 480 to 600 px ([`COVER_HEIGHT`]).
-const SCALED_VERSION: &str = "v2";
+/// encoding.
+/// - v2: detail copy went from 480 to 600 px.
+/// - v3: Lanczos3 downscaling, JPEG quality 95, exact height rounding, and
+///   180 / 360 / 900 px disk copies; also avoids carrying over v1's 479 px
+///   copies that v2 mistook for uncapped originals.
+const SCALED_VERSION: &str = "v3";
 /// A temporary file older than this was left by a write that never finished.
 const STALE_TEMP_AGE: Duration = Duration::from_hours(1);
 /// JPEG quality of saved copies of opaque covers, thumbnails included:
-/// on real covers a 144 px JPEG took 8.9 KB against 30.1 KB as QOI, and
-/// `cover_quality_tests` checks it stays visually lossless.
-pub(crate) const SCALED_JPEG_QUALITY: u8 = 92;
+/// high enough to preserve crisp book-cover typography across repeated
+/// device-pixel resizes, and `cover_quality_tests` checks it stays visually
+/// lossless.
+pub(crate) const SCALED_JPEG_QUALITY: u8 = 95;
 /// The most disk the cover cache may take. Past it, the copies used least
 /// recently are deleted, down to [`COVER_CACHE_TARGET`]: at startup and
-/// after every [`CHECK_SIZE_EVERY`] bytes of copies saved. A cover takes
-/// about 120 KB at all three sizes, so this holds some 2,200 covers.
-const COVER_CACHE_LIMIT: u64 = 256 * 1024 * 1024;
+/// after every [`CHECK_SIZE_EVERY`] bytes of copies saved. Holds ~2,400
+/// covers at all three sizes.
+const COVER_CACHE_LIMIT: u64 = 384 * 1024 * 1024;
 const COVER_CACHE_TARGET: u64 = COVER_CACHE_LIMIT / 4 * 3;
 /// The size limit is checked again after this many bytes of copies are
 /// saved, so a long run can't grow the cache past the limit by more.
@@ -115,8 +118,29 @@ impl Decoding {
         }
     }
 
+    /// The cover scaled to fill a `target_width × target_height` physical
+    /// pixel box for `ObjectFit::Cover` at 1:1 texel-to-pixel scale, so GPUI's
+    /// un-mipmapped linear sampler blits it without downscaling blur.
+    pub(super) fn load_exact(
+        &mut self,
+        path: &Path,
+        target_width: u32,
+        target_height: u32,
+    ) -> Loaded {
+        let bucket = cache_height_for(target_width, target_height);
+        self.load_at(path, bucket, Some((target_width, target_height)))
+    }
+
     /// The cover scaled to `max_height`, from its saved copy when there is
     /// one.
+    #[cfg(test)]
+    pub(super) fn load(&mut self, path: &Path, max_height: u32) -> Loaded {
+        self.load_at(path, max_height, None)
+    }
+
+    /// The cover from its saved `bucket` copy (or freshly decoded download),
+    /// optionally resized in memory to exact physical dimensions `target` for
+    /// 1:1 GPU rendering.
     ///
     /// Otherwise the download at `path` is decoded once and saved at every
     /// size in [`SCALED_HEIGHTS`], then deleted: a relaunch shows covers
@@ -129,16 +153,16 @@ impl Decoding {
     /// it again (it may have been cut short), but once per run at most: the
     /// second time it is kept, and [`Loaded::Unsupported`], so an image this
     /// build can't read isn't downloaded over and over.
-    pub(super) fn load(&mut self, path: &Path, max_height: u32) -> Loaded {
-        if let Some(image) = read_scaled(path, max_height) {
-            return Loaded::Image(image);
+    fn load_at(&mut self, path: &Path, bucket: u32, target: Option<(u32, u32)>) -> Loaded {
+        if let Some(source) = read_scaled_source(path, bucket) {
+            return render_for(source, target);
         }
         match decode_source(path) {
-            Ok(source) => match self.save_all(path, &source, Some(max_height)) {
+            Ok(source) => match self.save_all(path, &source, Some((bucket, target))) {
                 Some(image) => Loaded::Image(image),
                 None => Loaded::Failed,
             },
-            Err(SourceError::Missing) => self.scale_from_larger_copy(path, max_height),
+            Err(SourceError::Missing) => self.scale_from_larger_copy(path, bucket, target),
             Err(SourceError::Unreadable) => Loaded::Failed,
             Err(SourceError::Undecodable) => self.undecodable(path),
         }
@@ -161,7 +185,7 @@ impl Decoding {
 
     /// Makes the copies of `cover` this version lacks from the first of
     /// `older` (an older version's copies as `(height, path)`, largest
-    /// first) that reads. A copy scaled to its full height can't make a
+    /// first) that reads. A copy scaled to its bucket ceiling can't make a
     /// larger one; that size is downloaded again when shown.
     pub(super) fn rebuild(&mut self, cover: &Path, older: &[(u32, PathBuf)]) {
         let Some((source, reach)) = older
@@ -170,12 +194,7 @@ impl Decoding {
         else {
             return;
         };
-        // Shorter than its height: the whole original, good for any size.
-        let reach = if source.height < reach {
-            u32::MAX
-        } else {
-            reach
-        };
+        let reach = older_copy_reach(source.height, reach);
         for height in SCALED_HEIGHTS {
             if height <= reach
                 && !has_scaled(cover, height)
@@ -186,24 +205,34 @@ impl Decoding {
         }
     }
 
-    /// Saves `source` at every size `cover` lacks, and at `want` (returned
-    /// as an image), then deletes the download if every copy was saved.
+    /// Saves `source` at every size `cover` lacks (or all sizes when decoding
+    /// a fresh download for display, upgrading any copies rebuilt from an
+    /// older version), and returns the `RenderImage` for `want`. Deletes the
+    /// download once every copy is saved.
     fn save_all(
         &mut self,
         cover: &Path,
         source: &Source,
-        want: Option<u32>,
+        want: Option<(u32, Option<(u32, u32)>)>,
     ) -> Option<Arc<RenderImage>> {
         let mut wanted = None;
         let mut saved = true;
+        let overwrite = want.is_some();
         for height in SCALED_HEIGHTS {
-            if Some(height) == want {
+            let need_bucket = want.is_some_and(|(bucket, _)| bucket == height);
+            if need_bucket || overwrite || !has_scaled(cover, height) {
                 let copy = scale(source, height)?;
-                saved &= self.save(cover, height, copy.clone());
-                wanted = to_render_image(copy);
-            } else if !has_scaled(cover, height) {
-                saved &= scale(source, height).is_some_and(|copy| self.save(cover, height, copy));
+                if need_bucket && want.is_some_and(|(_, target)| target.is_none()) {
+                    saved &= self.save(cover, height, copy.clone());
+                    wanted = to_render_image(copy);
+                } else {
+                    saved &= self.save(cover, height, copy);
+                }
             }
+        }
+        if let Some((_, Some((target_w, target_h)))) = want {
+            let exact = scale_cover(source, target_w, target_h)?;
+            wanted = to_render_image(exact);
         }
         if saved {
             let _ = std::fs::remove_file(cover);
@@ -211,34 +240,44 @@ impl Decoding {
         wanted
     }
 
-    /// The cover scaled to `max_height` from a larger saved copy, when the
-    /// download is gone: a cache made before a size was added has the other
-    /// copies only, and after a [`SCALED_VERSION`] bump the older version's
-    /// copies are there. The copy is saved as usual. [`Loaded::NoSource`]
-    /// when there is none.
-    fn scale_from_larger_copy(&mut self, cover: &Path, max_height: u32) -> Loaded {
+    /// The cover scaled to `bucket` (and optionally to exact `target`) from a
+    /// larger saved copy, when the download is gone: a cache made before a
+    /// size was added has the other copies only, and after a
+    /// [`SCALED_VERSION`] bump the older version's copies are there. The
+    /// `bucket` copy is saved as usual. [`Loaded::NoSource`] when there is
+    /// none.
+    fn scale_from_larger_copy(
+        &mut self,
+        cover: &Path,
+        bucket: u32,
+        target: Option<(u32, u32)>,
+    ) -> Loaded {
         let current = SCALED_HEIGHTS
             .into_iter()
-            .filter(|&h| h > max_height)
+            .filter(|&h| h > bucket)
             .flat_map(|h| COPY_FORMATS.map(|(ext, _)| scaled_path(cover, h, ext)))
             .flatten();
         let older = || {
             older_copies(cover).into_iter().find_map(|(height, path)| {
                 let copy = read_copy(&path)?;
-                // Never enlarged: a copy scaled to its full height makes
-                // only smaller sizes; one shorter is the whole original.
-                (height >= max_height || copy.height < height).then_some(copy)
+                (older_copy_reach(copy.height, height) >= bucket).then_some(copy)
             })
         };
         let current = current.into_iter().find_map(|copy| read_copy(&copy));
         let Some(source) = current.or_else(older) else {
             return Loaded::NoSource;
         };
-        let Some(copy) = scale(&source, max_height) else {
+        let Some(copy) = scale(&source, bucket) else {
             return Loaded::Failed;
         };
-        self.save(cover, max_height, copy.clone());
-        to_render_image(copy).map_or(Loaded::Failed, Loaded::Image)
+        self.save(cover, bucket, copy.clone());
+        match target {
+            Some((tw, th)) => match scale_cover(&source, tw, th).and_then(to_render_image) {
+                Some(image) => Loaded::Image(image),
+                None => Loaded::Failed,
+            },
+            None => to_render_image(copy).map_or(Loaded::Failed, Loaded::Image),
+        }
     }
 
     fn undecodable(&mut self, path: &Path) -> Loaded {
@@ -360,10 +399,53 @@ fn within_limits(width: u32, height: u32) -> bool {
     width <= MAX_SIDE && height <= MAX_SIDE && u64::from(width) * u64::from(height) <= MAX_PIXELS
 }
 
-/// `source` scaled down to fit [`scaled_size`]'s box for `max_height`, in
-/// the same layout.
-fn scale(source: &Source, max_height: u32) -> Option<Source> {
-    let (width, height) = scaled_size(source.width, source.height, max_height);
+/// The smallest disk copy height that gives ample headroom above a rendered
+/// `target_width × target_height` physical pixel box (including narrow
+/// `ObjectFit::Cover` aspect ratios).
+pub(super) fn cache_height_for(target_width: u32, target_height: u32) -> u32 {
+    let need = target_height.max(target_width);
+    if need <= 144 {
+        THUMBNAIL_HEIGHT
+    } else if need <= 288 {
+        MEDIUM_COVER_HEIGHT
+    } else {
+        COVER_HEIGHT
+    }
+}
+
+/// The largest target height an older copy of `copy_height` from
+/// `bucket_height` may supply without enlarging.
+///
+/// Older builds (`v1`, `v2`) used integer-floor aspect scaling that often
+/// produced `bucket_height - 1` (e.g. 479 for 480, 599 for 600), and `v2`'s
+/// migration mistook 479 px `v1` copies for uncapped originals and copied
+/// them into `v2`'s 600 px slot. Require a clear margin below the bucket (and
+/// below `v1`'s 480 px ceiling for `600` slots) before treating a copy as the
+/// whole original.
+fn older_copy_reach(copy_height: u32, bucket_height: u32) -> u32 {
+    let capped_by_bucket = copy_height.saturating_add(2) >= bucket_height;
+    let v1_downgraded_in_v2 = bucket_height == 600 && copy_height >= 475;
+    if capped_by_bucket || v1_downgraded_in_v2 {
+        copy_height
+    } else {
+        u32::MAX
+    }
+}
+
+fn render_for(source: Source, target: Option<(u32, u32)>) -> Loaded {
+    let resized = match target {
+        Some((tw, th)) => match scale_cover(&source, tw, th) {
+            Some(copy) => copy,
+            None => return Loaded::Failed,
+        },
+        None => source,
+    };
+    to_render_image(resized).map_or(Loaded::Failed, Loaded::Image)
+}
+
+/// `source` resized to exact `width × height` using Lanczos3 convolution,
+/// keeping its pixel layout.
+fn scale_to(source: &Source, width: u32, height: u32) -> Option<Source> {
     if (width, height) == (source.width, source.height) {
         return Some(source.clone());
     }
@@ -371,9 +453,8 @@ fn scale(source: &Source, max_height: u32) -> Option<Source> {
     let src =
         fir::images::ImageRef::new(source.width, source.height, &source.pixels, pixel_type).ok()?;
     let mut dst = fir::images::Image::new(width, height, pixel_type);
-    // Bilinear convolution is the Triangle filter `image` uses, with SIMD.
     let options = fir::ResizeOptions::new()
-        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear))
+        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3))
         .use_alpha(false);
     fir::Resizer::new().resize(&src, &mut dst, &options).ok()?;
     Some(Source {
@@ -382,6 +463,20 @@ fn scale(source: &Source, max_height: u32) -> Option<Source> {
         layout: source.layout,
         pixels: dst.into_vec(),
     })
+}
+
+/// `source` scaled down to fit [`scaled_size`]'s box for `max_height`, in
+/// the same layout.
+fn scale(source: &Source, max_height: u32) -> Option<Source> {
+    let (width, height) = scaled_size(source.width, source.height, max_height);
+    scale_to(source, width, height)
+}
+
+/// `source` scaled down to match `target_width × target_height` under
+/// `ObjectFit::Cover` at 1:1 texel-to-pixel scale, never enlarging.
+fn scale_cover(source: &Source, target_width: u32, target_height: u32) -> Option<Source> {
+    let (width, height) = fit_cover_size(source.width, source.height, target_width, target_height);
+    scale_to(source, width, height)
 }
 
 /// The pixels as GPUI draws them: BGRA.
@@ -417,36 +512,87 @@ pub(crate) fn decode_scaled(path: &Path, max_height: u32) -> Option<Arc<RenderIm
     to_render_image(scale(&decode_source(path).ok()?, max_height)?)
 }
 
-/// The size a `src_width` x `src_height` cover is shown at: at most
-/// `max_height` tall and [`MAX_ASPECT`] times that wide, never enlarged.
-///
-/// Within the width this is the size `DynamicImage::resize` picked when it
-/// did the scaling: the width is rounded down, then the result is fitted
-/// inside that box, so the height can come out a pixel short. Kept so covers
-/// look exactly as before.
+/// The size a `src_width` x `src_height` cover is saved at: exact `max_height`
+/// tall (never enlarged) and at most [`MAX_ASPECT`] times that wide.
 fn scaled_size(src_width: u32, src_height: u32, max_height: u32) -> (u32, u32) {
     let max_width = max_height.saturating_mul(MAX_ASPECT);
     let (src_width, src_height) = (src_width.max(1), src_height.max(1));
     let height = max_height.min(src_height);
-    let width = u32::try_from(u64::from(src_width) * u64::from(height) / u64::from(src_height))
-        .expect("downscaled width fits in the source width")
-        .max(1);
-    if width > max_width {
-        let height = u64::from(src_height) * u64::from(max_width) / u64::from(src_width);
-        let height = u32::try_from(height).expect("fits in the source height");
-        return (max_width, height.max(1));
-    }
-    let ratio = f64::min(
-        f64::from(width) / f64::from(src_width),
-        f64::from(height) / f64::from(src_height),
-    );
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
-        reason = "the positive downscale ratio never exceeds one; rounded dimensions fit in u32"
+        reason = "the positive downscaled dimension never exceeds the u32 source dimension"
     )]
-    let fit = |side: u32| ((f64::from(side) * ratio).round() as u32).max(1);
-    (fit(src_width), fit(src_height))
+    let width = ((f64::from(src_width) * f64::from(height) / f64::from(src_height)).round() as u32)
+        .max(1)
+        .min(src_width);
+    if width > max_width {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the positive downscaled dimension never exceeds the u32 source dimension"
+        )]
+        let height = ((f64::from(src_height) * f64::from(max_width) / f64::from(src_width)).round()
+            as u32)
+            .max(1)
+            .min(src_height);
+        return (max_width, height);
+    }
+    (width, height)
+}
+
+/// The exact pixel dimensions needed for `ObjectFit::Cover` into a
+/// `target_width × target_height` physical box at 1:1 texel-to-pixel scale,
+/// never enlarging past `src_width × src_height`.
+fn fit_cover_size(
+    src_width: u32,
+    src_height: u32,
+    target_width: u32,
+    target_height: u32,
+) -> (u32, u32) {
+    let (src_w, src_h) = (src_width.max(1), src_height.max(1));
+    let (dst_w, dst_h) = (target_width.max(1), target_height.max(1));
+    let scale = (f64::from(dst_w) / f64::from(src_w))
+        .max(f64::from(dst_h) / f64::from(src_h))
+        .min(1.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "scale is in (0, 1], so the rounded dimensions fit in u32"
+    )]
+    let (w, h) = (
+        ((f64::from(src_w) * scale).round() as u32)
+            .max(1)
+            .min(src_w),
+        ((f64::from(src_h) * scale).round() as u32)
+            .max(1)
+            .min(src_h),
+    );
+    let max_w = dst_h.saturating_mul(MAX_ASPECT).max(dst_w);
+    let max_h = dst_w.saturating_mul(MAX_ASPECT).max(dst_h);
+    if w > max_w {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "downscaled height fits in u32"
+        )]
+        let h = ((f64::from(src_h) * f64::from(max_w) / f64::from(src_w)).round() as u32)
+            .max(1)
+            .min(src_h);
+        return (max_w, h);
+    }
+    if h > max_h {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "downscaled width fits in u32"
+        )]
+        let w = ((f64::from(src_w) * f64::from(max_h) / f64::from(src_h)).round() as u32)
+            .max(1)
+            .min(src_w);
+        return (w, max_h);
+    }
+    (w, h)
 }
 
 // ----- the copies on disk -----
@@ -483,9 +629,9 @@ pub(super) fn has_every_copy(cover: &Path) -> bool {
     SCALED_HEIGHTS.iter().all(|&h| has_scaled(cover, h))
 }
 
-/// The copy of `cover` at `max_height`, as GPUI draws it. A copy wider than
+/// The decoded copy of `cover` at `max_height`. A copy wider than
 /// [`scaled_size`] allows (saved before the width was capped) is not used.
-fn read_scaled(cover: &Path, max_height: u32) -> Option<Arc<RenderImage>> {
+fn read_scaled_source(cover: &Path, max_height: u32) -> Option<Source> {
     COPY_FORMATS
         .into_iter()
         .filter_map(|(ext, _)| scaled_path(cover, max_height, ext))
@@ -497,7 +643,12 @@ fn read_scaled(cover: &Path, max_height: u32) -> Option<Arc<RenderImage>> {
             }
             Some(copy)
         })
-        .and_then(to_render_image)
+}
+
+/// The copy of `cover` at `max_height`, as GPUI draws it.
+#[cfg(test)]
+fn read_scaled(cover: &Path, max_height: u32) -> Option<Arc<RenderImage>> {
+    read_scaled_source(cover, max_height).and_then(to_render_image)
 }
 
 /// Reads a saved copy, in the layout it was saved in, and marks it as used.
@@ -670,7 +821,7 @@ fn older_versions(scaled: &Path) -> Vec<PathBuf> {
 /// Heights earlier versions saved that this one doesn't, looked for when
 /// rebuilding from them. Add a height here when one leaves
 /// [`SCALED_HEIGHTS`].
-const EARLIER_HEIGHTS: [u32; 1] = [480];
+const EARLIER_HEIGHTS: [u32; 4] = [144, 288, 480, 600];
 
 /// `cover`'s copies in older versions, as `(height, path)`: the newest
 /// version first, the largest copy first within it.

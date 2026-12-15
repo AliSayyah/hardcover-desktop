@@ -64,7 +64,12 @@ impl BookDetailView {
         let Some(url) = url else {
             return CoverArt::None;
         };
-        let art = detail_art(&url, window, cx);
+        let size = if self.tools_in_bar {
+            CoverSize::Xxl
+        } else {
+            CoverSize::Xl
+        };
+        let art = detail_art(&url, size, window, cx);
         self.cover = Some((url, art.image()));
         art
     }

@@ -8,12 +8,17 @@ use gpui_kit::{
 };
 
 use super::usage::Budget;
-use super::{CoverService, CoverThumbnail, Usage, release, usage};
+use super::{CoverKey, CoverService, CoverThumbnail, Usage, release, usage};
 use crate::cover::{Cover, CoverSize};
 use crate::ui::test_support::{host, redraw};
 
 fn url(i: usize) -> String {
     format!("https://assets.hardcover.app/edition/{i}/cover.png")
+}
+
+fn sm_key(i: usize, window: &gpui_kit::Window) -> CoverKey {
+    let (w, h) = CoverSize::Sm.physical_size(window);
+    CoverKey::new(url(i), w, h)
 }
 
 // GPUI's test scheduler refuses wake-ups from other threads, so these tests
@@ -46,13 +51,13 @@ fn thumbnails_drawn_past_the_budget_are_released(cx: &mut TestAppContext) {
     }
     // The fourth went past keep + slack: the two drawn longest ago went.
     for i in 0..4 {
-        let cached = cx.update(|_, cx| cx.has_asset::<CoverThumbnail>(&url(i)));
+        let cached = cx.update(|window, cx| cx.has_asset::<CoverThumbnail>(&sm_key(i, window)));
         assert_eq!(cached, i >= 2, "cover {i}");
     }
     // Drawn again, a released cover loads again.
     shown.set(0);
     redraw(cx);
-    assert!(cx.update(|_, cx| cx.has_asset::<CoverThumbnail>(&url(0))));
+    assert!(cx.update(|window, cx| cx.has_asset::<CoverThumbnail>(&sm_key(0, window))));
 }
 
 /// A view that shows one cover and sits still, embedded cached.
@@ -131,7 +136,7 @@ fn a_still_cached_view_keeps_its_cover(cx: &mut TestAppContext) {
         redraw(cx);
     }
     assert!(
-        cx.update(|_, cx| cx.has_asset::<CoverThumbnail>(&url(100))),
+        cx.update(|window, cx| cx.has_asset::<CoverThumbnail>(&sm_key(100, window))),
         "the still view's cover is loaded"
     );
 }
@@ -140,10 +145,10 @@ fn a_still_cached_view_keeps_its_cover(cx: &mut TestAppContext) {
 enum TestCover {}
 
 impl Asset for TestCover {
-    type Source = String;
+    type Source = CoverKey;
     type Output = Option<Arc<RenderImage>>;
 
-    fn load(_: String, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+    fn load(_: CoverKey, _: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
         let pixels = image::RgbaImage::from_pixel(4, 6, image::Rgba([90, 40, 20, 255]));
         let image = Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]));
         async move { Some(image) }
@@ -153,12 +158,14 @@ impl Asset for TestCover {
 #[gpui_kit::test]
 fn a_released_cover_takes_its_texture_with_it(cx: &mut TestAppContext) {
     let shown = Rc::new(Cell::new(true));
+    let key = CoverKey::new(url(1), 60, 90);
     let cx = host(cx, {
         let shown = shown.clone();
+        let key = key.clone();
         move |window, cx| {
             let image = shown
                 .get()
-                .then(|| window.use_asset::<TestCover>(&url(1), cx).flatten())
+                .then(|| window.use_asset::<TestCover>(&key, cx).flatten())
                 .flatten();
             div()
                 .size(px(40.))
@@ -169,15 +176,18 @@ fn a_released_cover_takes_its_texture_with_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     redraw(cx);
     let image = cx
-        .update(|_, cx| cx.fetch_asset::<TestCover>(&url(1)))
+        .update(|_, cx| cx.fetch_asset::<TestCover>(&key))
         .flatten()
         .unwrap();
     assert!(cx.update(|window, _| window.has_image_atlas_entry(&image)));
 
     // As `release_unused` runs: deferred, outside any window's update.
-    cx.update(|_, cx| cx.defer(|cx| release::<TestCover>(&url(1), None, cx)));
+    cx.update(|_, cx| {
+        let key = key.clone();
+        cx.defer(move |cx| release::<TestCover>(&key, None, cx));
+    });
     cx.run_until_parked();
-    assert!(!cx.update(|_, cx| cx.has_asset::<TestCover>(&url(1))));
+    assert!(!cx.update(|_, cx| cx.has_asset::<TestCover>(&key)));
     // GPUI keeps a texture the last frame painted until a frame doesn't.
     shown.set(false);
     redraw(cx);

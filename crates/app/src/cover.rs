@@ -45,7 +45,7 @@ use gpui_kit::{
 
 use crate::bidi::{WrappingText, is_rtl};
 use crate::catalog::navigation::{self, Page};
-use crate::cover_pipeline::{COVER_HEIGHT, MEDIUM_COVER_HEIGHT, THUMBNAIL_HEIGHT, load_cover};
+use crate::cover_pipeline::{CoverKind, load_cover};
 use crate::design::type_roles::Family;
 use crate::design::{TypeRoles as _, colors};
 
@@ -99,14 +99,19 @@ impl CoverSize {
         rems(self.width_px() * 1.5 / 16.)
     }
 
-    /// The height [`Cover::thumbnail`] decodes this size at, in image pixels:
-    /// at least 2.4 times the cover's own height up to lg.
-    pub(crate) fn image_height(self) -> u32 {
-        if self.is_small() {
-            THUMBNAIL_HEIGHT
-        } else {
-            MEDIUM_COVER_HEIGHT
+    /// The memory-budget class this cover belongs to in `cover_pipeline`.
+    pub(crate) fn kind(self) -> CoverKind {
+        match self {
+            Self::Xs | Self::Sm => CoverKind::Thumbnail,
+            Self::Md | Self::Lg => CoverKind::Medium,
+            Self::Xl | Self::Xxl => CoverKind::Detail,
         }
+    }
+
+    /// The physical device-pixel `(width, height)` this cover draws into on
+    /// `window`, so the cover pipeline can resize 1:1 with Lanczos3.
+    pub(crate) fn physical_size(self, window: &Window) -> (u32, u32) {
+        physical_box(self.width(), self.height(), window)
     }
 
     /// xs and sm: no hinge, no shadow, and an initial for the cloth.
@@ -168,16 +173,36 @@ impl CoverArt {
     }
 }
 
-/// The detail cover for `url` (the book pane's), through the same pipeline as
-/// the other covers, scaled to `cover_pipeline::COVER_HEIGHT`. The caller releases
-/// it with `cover_pipeline::release_cover_image`.
-pub fn detail_art(url: &str, window: &mut Window, cx: &mut App) -> CoverArt {
-    load_cover(url, COVER_HEIGHT, window, cx).map_or(CoverArt::Loading, CoverArt::loaded)
+/// Converts a `width × height` box in rems to exact physical device pixels on
+/// `window`.
+pub(crate) fn physical_box(
+    width: gpui_kit::Rems,
+    height: gpui_kit::Rems,
+    window: &Window,
+) -> (u32, u32) {
+    let rem = window.rem_size();
+    let scale = window.scale_factor();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "positive rendered pixel dimensions fit in u32"
+    )]
+    let to_u32 = |r: gpui_kit::Rems| (f32::from(r.to_pixels(rem)) * scale).round().max(1.) as u32;
+    (to_u32(width), to_u32(height))
 }
 
-/// The thumbnail for `url` at `size`'s [`CoverSize::image_height`].
+/// The detail cover for `url` (the book pane's, full page's, or Home lead's),
+/// resized with Lanczos3 to `size`'s exact physical pixel box on `window`.
+/// The caller releases it with `cover_pipeline::release_cover_image`.
+pub fn detail_art(url: &str, size: CoverSize, window: &mut Window, cx: &mut App) -> CoverArt {
+    let (w, h) = size.physical_size(window);
+    load_cover(url, CoverKind::Detail, w, h, window, cx).map_or(CoverArt::Loading, CoverArt::loaded)
+}
+
+/// The thumbnail for `url` at `size`'s exact physical pixel box on `window`.
 fn thumbnail_art(url: &str, size: CoverSize, window: &mut Window, cx: &mut App) -> CoverArt {
-    load_cover(url, size.image_height(), window, cx).map_or(CoverArt::Loading, CoverArt::loaded)
+    let (w, h) = size.physical_size(window);
+    load_cover(url, size.kind(), w, h, window, cx).map_or(CoverArt::Loading, CoverArt::loaded)
 }
 
 enum Source {
@@ -523,18 +548,27 @@ mod tests {
     }
 
     #[test]
-    fn thumbnails_are_sharp_at_two_and_a_half_times_up_to_lg() {
-        for size in [CoverSize::Xs, CoverSize::Sm, CoverSize::Md, CoverSize::Lg] {
+    fn disk_buckets_have_headroom_for_hidpi_covers() {
+        use crate::cover_pipeline::{COVER_HEIGHT, MEDIUM_COVER_HEIGHT, THUMBNAIL_HEIGHT};
+        for size in [
+            CoverSize::Xs,
+            CoverSize::Sm,
+            CoverSize::Md,
+            CoverSize::Lg,
+            CoverSize::Xl,
+            CoverSize::Xxl,
+        ] {
             let shown = size.height().0 * 16.;
-            assert!(
-                size.image_height() as f32 >= shown * 2.4,
-                "{size:?}: {} for {shown}",
-                size.image_height(),
-            );
+            let disk = match size.kind() {
+                CoverKind::Thumbnail => THUMBNAIL_HEIGHT,
+                CoverKind::Medium => MEDIUM_COVER_HEIGHT,
+                CoverKind::Detail | CoverKind::File => COVER_HEIGHT,
+            };
+            assert!(disk as f32 >= shown * 3.0, "{size:?}: {disk} for {shown}",);
         }
-        // The row thumbnail stays small: rows are many and kept for the run.
-        assert_eq!(CoverSize::Sm.image_height(), 144);
-        assert_eq!(CoverSize::Md.image_height(), 288);
+        assert_eq!(THUMBNAIL_HEIGHT, 180);
+        assert_eq!(MEDIUM_COVER_HEIGHT, 360);
+        assert_eq!(COVER_HEIGHT, 900);
     }
 
     #[test]
