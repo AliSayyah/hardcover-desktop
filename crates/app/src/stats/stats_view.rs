@@ -60,7 +60,7 @@ use hardcover_core::auth::scopes::READ_CATALOG;
 use hardcover_core::{Date, GoalMetric};
 
 use super::reading_stats::{Period, ReadingStats, compute, finish_years};
-use super::sections::{self, Ctx, GoalPace, TagActions, TagState};
+use super::sections::{self, Ctx, GoalPace, TagActions, TagState, TimeMetric};
 use super::tag_stats::{self, TagStats};
 use crate::design::{TypeRole, TypeRoles as _, colors, size};
 use crate::format::count_text;
@@ -115,6 +115,8 @@ pub struct StatsView {
     tag_stats: Option<(u64, usize, Rc<TagStats>)>,
     /// "Show N more" pressed on the genres, the moods.
     expanded: (bool, bool),
+    /// Books or Pages in Reading over time.
+    time_metric: TimeMetric,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -163,6 +165,7 @@ impl StatsView {
             computed: None,
             tag_stats: None,
             expanded: (false, false),
+            time_metric: TimeMetric::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -388,7 +391,18 @@ impl Render for StatsView {
         let goal = self.goal_pace(today, cx);
         let expanded = self.expanded;
 
-        let over_time = sections::over_time(&ctx, cx);
+        let this = cx.entity().downgrade();
+        let on_metric: sections::OnTimeMetric = Rc::new(move |metric, _, cx| {
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    if this.time_metric != metric {
+                        this.time_metric = metric;
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        let over_time = sections::over_time(&ctx, self.time_metric, on_metric, cx);
         let pace = sections::pace(&ctx, goal, cx);
         let tags = sections::genres_and_moods(&ctx, tag_state, expanded, actions, cx);
         let formats = sections::formats(&ctx, cx);
@@ -408,12 +422,14 @@ impl Render for StatsView {
                     .w(size::SELECT)
                     .child(Select::new(&self.select).raised_field(false, cx)),
             );
-        let page = v_flex()
-            .w_full()
-            .p_8()
-            .gap_8()
-            .child(header)
-            .child(render_figures(&stats, wide, cx));
+        let page = v_flex().w_full().p_8().gap_8().child(header).child(
+            div()
+                .w_full()
+                .pb_6()
+                .border_b(size::HAIRLINE)
+                .border_color(colors(cx).border)
+                .child(render_figures(&stats, wide, cx)),
+        );
         let page = if wide {
             let column = |parts: Vec<Option<AnyElement>>| {
                 v_flex()

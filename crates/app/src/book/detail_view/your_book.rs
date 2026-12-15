@@ -15,8 +15,8 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::Select;
 use gpui_kit::component::{Disableable as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, ElementId, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Window, div, prelude::FluentBuilder as _,
+    AnyElement, Context, ElementId, IntoElement, ParentElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 use hardcover_core::auth::scopes::WRITE_LIBRARY;
 use hardcover_core::{Date, LibraryEntry, ReadSession, ReadingStatus};
@@ -34,7 +34,7 @@ use crate::library::model::WriteKind;
 use crate::lists::book_lists;
 use crate::ui::kit::RaisedField as _;
 use crate::ui::kit::{
-    KeyboardRing as _, SmallControl as _, SmallIconButton as _, danger_menu_item,
+    KeyboardRing as _, OnTextSpine as _, SmallControl as _, SmallIconButton as _, danger_menu_item,
 };
 use crate::ui::{Block, Meter, PropertyList, RailSection, panel};
 
@@ -73,9 +73,21 @@ impl BookDetailView {
         let open = entry.open_read().is_some() || entry.status == ReadingStatus::CurrentlyReading;
         let today = crate::dates::today();
         let recent = RecentProgressModel::current(cx);
-        let meta = pace_line(entry, today, recent.as_deref());
+        let meta = pace_parts(entry, today, recent.as_deref());
         let model = self.model.clone();
         let id = entry.user_book_id;
+        let meta_row = h_flex()
+            .flex_1()
+            .min_w_0()
+            .flex_wrap()
+            .gap_x_1()
+            .body()
+            .tabular()
+            .text_color(muted)
+            .children(meta.into_iter().enumerate().map(|(ix, part)| {
+                let text = if ix == 0 { part } else { format!("· {part}") };
+                div().whitespace_nowrap().child(text)
+            }));
         panel(cx)
             .flex()
             .flex_col()
@@ -113,15 +125,7 @@ impl BookDetailView {
                     .flex_wrap()
                     .items_center()
                     .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .body()
-                            .tabular()
-                            .text_color(muted)
-                            .children(meta),
-                    )
+                    .child(meta_row)
                     .when(open, |this| {
                         this.child(
                             Button::new("update-progress")
@@ -208,30 +212,47 @@ impl BookDetailView {
             ),
             None => ("Not chosen".to_owned(), false),
         };
-        let edition_value = h_flex()
-            .w_full()
-            .min_w_0()
-            .gap_2()
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .when(!chosen, |this| this.text_color(muted))
-                    .child(edition),
-            )
-            .child(
-                Button::new("change-edition")
-                    .small_control()
-                    .label(if chosen { "Change…" } else { "Choose…" })
-                    .loading(pending == Some(WriteKind::Edition))
-                    .disabled(busy || !can_write)
-                    .when(!can_write, |this| {
-                        this.tooltip(needs_permission(WRITE_LIBRARY))
-                    })
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_edition_picker(window, cx)),
-                    ),
-            );
+        let change_button = Button::new("change-edition")
+            .small_control()
+            .label(if chosen { "Change…" } else { "Choose…" })
+            .loading(pending == Some(WriteKind::Edition))
+            .disabled(busy || !can_write)
+            .when(!can_write, |this| {
+                this.tooltip(needs_permission(WRITE_LIBRARY))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.open_edition_picker(window, cx)));
+        let edition_value: AnyElement = if in_rail {
+            // In the 272 px rail a side-by-side button crushes the edition
+            // to a single word; wrap the edition cleanly above a quiet action.
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .gap_1()
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .when(!chosen, |this| this.text_color(muted))
+                        .child(edition),
+                )
+                .child(change_button.ghost().on_text_spine(true))
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when(!chosen, |this| this.text_color(muted))
+                        .child(edition),
+                )
+                .child(change_button)
+                .into_any_element()
+        };
         let privacy_value = h_flex()
             .flex_wrap()
             .gap_x_2()
@@ -416,14 +437,10 @@ impl BookDetailView {
     }
 }
 
-/// The muted line under the meter: "Started Nov 1 · 16 pages a day · done
-/// around Dec 1", as much of it as is known. A paused book has no pace and
-/// no finish date: only when it started.
-fn pace_line(
-    entry: &LibraryEntry,
-    today: Date,
-    recent: Option<&RecentProgress>,
-) -> Option<SharedString> {
+/// The facts under the meter ("Started Nov 1", "16 pages a day", "done
+/// around Dec 1"), kept separate so the row wraps between facts rather than
+/// splitting a date across lines.
+fn pace_parts(entry: &LibraryEntry, today: Date, recent: Option<&RecentProgress>) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     if let Some(started) = entry.open_read().and_then(|r| r.started_at) {
         parts.push(format!("Started {}", short_date(started, today)));
@@ -440,6 +457,19 @@ fn pace_line(
             parts.push(format!("done around {}", short_date(finish, today)));
         }
     }
+    parts
+}
+
+/// The muted line under the meter: "Started Nov 1 · 16 pages a day · done
+/// around Dec 1", as much of it as is known. A paused book has no pace and
+/// no finish date: only when it started.
+#[cfg(test)]
+fn pace_line(
+    entry: &LibraryEntry,
+    today: Date,
+    recent: Option<&RecentProgress>,
+) -> Option<gpui_kit::SharedString> {
+    let parts = pace_parts(entry, today, recent);
     (!parts.is_empty()).then(|| parts.join(" · ").into())
 }
 

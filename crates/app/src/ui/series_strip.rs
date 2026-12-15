@@ -218,6 +218,7 @@ pub struct StripItem {
     position: SharedString,
     progress: Option<f32>,
     next: bool,
+    next_label: SharedString,
 }
 
 impl StripItem {
@@ -231,6 +232,7 @@ impl StripItem {
             position: SharedString::default(),
             progress: None,
             next: false,
+            next_label: "Next".into(),
         }
     }
 
@@ -278,10 +280,17 @@ impl StripItem {
         self
     }
 
-    /// The series' next book: ringed, "Next" over it, its position in ink
-    /// at weight 600.
+    /// The series' next book: ringed, its label ("Next" or "Reading") over
+    /// it, its position in ink at weight 600.
     pub fn next(mut self, next: bool) -> Self {
         self.next = next;
+        self
+    }
+
+    /// Overrides the ring label (defaults to "Next", e.g. "Reading" when
+    /// the highlighted book is already being read).
+    pub fn next_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.next_label = label.into();
         self
     }
 
@@ -352,7 +361,7 @@ impl StripItem {
                         .caption(cx)
                         .text_color(colors.accent)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Next"),
+                        .child(self.next_label),
                 )
             });
         let line = match self.progress {
@@ -381,7 +390,7 @@ impl StripItem {
                 div()
                     .flex()
                     .items_center()
-                    .gap_0p5()
+                    .gap_1()
                     .caption(cx)
                     .tabular()
                     .whitespace_nowrap()

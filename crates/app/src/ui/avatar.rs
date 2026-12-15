@@ -22,7 +22,7 @@
 use gpui_kit::{
     App, ElementId, FontWeight, ImageSource, InteractiveElement as _, IntoElement, ObjectFit,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Window, div, img,
+    Styled as _, StyledImage as _, Window, div, img, px,
 };
 
 use crate::cover_pipeline::{MEDIUM_COVER_HEIGHT, THUMBNAIL_HEIGHT, cover_file, load_cover};
@@ -127,6 +127,7 @@ impl RenderOnce for Avatar {
             .id(ElementId::Name(format!("avatar-{}", self.name).into()))
             .role(Role::Image)
             .aria_label(self.name.clone())
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -141,6 +142,29 @@ impl RenderOnce for Avatar {
                     .rounded_full()
                     .object_fit(ObjectFit::Cover),
             );
+        }
+        // A large person portrait without a photo (an author page) gets a
+        // warm literary monogram medallion in Literata Display rather than a
+        // bright accent circle.
+        if self.size == AvatarSize::Xl && self.color.is_none() {
+            return circle
+                .bg(colors.surface)
+                .border_1()
+                .border_color(colors.border)
+                .child(
+                    div()
+                        .absolute()
+                        .inset(px(5.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(colors.border),
+                )
+                .child(
+                    div()
+                        .type_role(Family::SerifDisplay, FontWeight::SEMIBOLD, (30., 36.))
+                        .text_color(colors.fg_muted)
+                        .child(initials(&self.name)),
+                );
         }
         let (fill, ink) = match self.color {
             Some(rgb) => (data_color(rgb), text_on_data(rgb)),

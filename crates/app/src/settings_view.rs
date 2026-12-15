@@ -9,19 +9,20 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder as _, px,
 };
 use hardcover_core::prefs::{AssistantMode, ThemePreference};
 
-use crate::design::TypeRoles as _;
-use crate::design::size;
+use crate::design::{TypeRoles as _, colors, size};
 use crate::library::model::LibraryModel;
 use crate::mcp::activity::ActivityModel;
 use crate::mcp::{LaunchCommand, Listening, McpHost};
@@ -202,6 +203,7 @@ pub struct SettingsView {
     activity: Option<Entity<ActivityModel>>,
     /// The assistants seen, each with its mode's select.
     assistant_rows: Vec<AssistantRow>,
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -242,6 +244,7 @@ impl SettingsView {
             command,
             activity,
             assistant_rows: Vec::new(),
+            scroll: ScrollHandle::default(),
             _subscriptions: subscriptions,
         };
         view.show_command(window, cx);
@@ -682,29 +685,57 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = colors(cx);
+        let divider = || div().w_full().h(size::HAIRLINE).bg(palette.border);
+        let max_y = self.scroll.max_offset().y;
+        let more_below = max_y > px(1.) && (-self.scroll.offset().y) + px(2.) < max_y;
         // The body scrolls itself, filling the dialog's content
         // ([`open_settings_dialog`]), so Tab keeps the focused control in
-        // view (`ui::reveal`): the kit's own body scroller doesn't. The top padding sets the first
-        // section apart from the dialog title. Dialogs don't inherit the
-        // shell's family, so the roles set it.
-        v_flex()
-            .id("settings-body")
-            .debug_selector(|| "settings-body".into())
+        // view (`ui::reveal`): the kit's own body scroller doesn't. The top
+        // padding sets the first section apart from the dialog title, and a
+        // soft bottom fade appears while more content scrolls below. Dialogs
+        // don't inherit the shell's family, so the roles set it.
+        div()
+            .relative()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_h_0()
-            .scroll_y_revealing_focus()
             .child(
                 v_flex()
-                    .debug_selector(|| "settings-content".into())
-                    .px(size::DIALOG_KIT_INSET)
-                    .pt_2()
-                    .gap_6()
-                    .body()
-                    .child(self.render_appearance(cx))
-                    .child(self.render_updates(cx))
-                    .child(self.render_assistants(cx))
-                    .child(self.render_account(cx)),
+                    .id("settings-body")
+                    .debug_selector(|| "settings-body".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(
+                        v_flex()
+                            .debug_selector(|| "settings-content".into())
+                            .px(size::DIALOG_KIT_INSET)
+                            .pt_2()
+                            .gap_5()
+                            .body()
+                            .child(self.render_appearance(cx))
+                            .child(divider())
+                            .child(self.render_updates(cx))
+                            .child(divider())
+                            .child(self.render_assistants(cx))
+                            .child(divider())
+                            .child(self.render_account(cx)),
+                    )
+                    .reveals_focus(&self.scroll),
             )
+            .vertical_scrollbar(&self.scroll)
+            .when(more_below, |this| {
+                this.child(div().absolute().left_0().right_0().bottom_0().h_6().bg(
+                    linear_gradient(
+                        180.,
+                        linear_color_stop(palette.raised.opacity(0.), 0.),
+                        linear_color_stop(palette.raised, 1.),
+                    ),
+                ))
+            })
     }
 }
 

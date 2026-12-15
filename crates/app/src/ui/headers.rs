@@ -18,13 +18,13 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, Rems, RenderOnce,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, rems,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, relative, rems,
 };
 use hardcover_core::Date;
 
 use super::kit::SmallControl as _;
 use super::reveal::probe;
-use crate::bidi::WrappingText;
+use crate::bidi::{WrappingText, is_rtl};
 use crate::design::{TypeRole, TypeRoles as _, colors, size};
 
 /// A destination's title. See the module doc.
@@ -45,6 +45,7 @@ pub struct PageHeader {
     title: SharedString,
     count: Option<SharedString>,
     wraps: bool,
+    serif: bool,
     actions: Option<AnyElement>,
     lines: Vec<AnyElement>,
 }
@@ -58,6 +59,7 @@ impl PageHeader {
             title: title.into(),
             count: None,
             wraps: false,
+            serif: false,
             actions: None,
             lines: Vec::new(),
         }
@@ -90,6 +92,13 @@ impl PageHeader {
     /// catalogue name (a series, a list), which may be long or Persian.
     pub fn wraps(mut self) -> Self {
         self.wraps = true;
+        self
+    }
+
+    /// Sets the title in `display-24` (Literata Display 600), for a bookish
+    /// entity page such as a Series page (`hardcover-design`, Type).
+    pub fn serif(mut self) -> Self {
+        self.serif = true;
         self
     }
 
@@ -151,13 +160,26 @@ impl RenderOnce for MutedLine {
 impl RenderOnce for PageHeader {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = colors(cx).fg_muted;
-        let title = if self.wraps {
-            div()
-                .page_title()
-                .min_w_0()
-                .child(WrappingText::new(self.title))
+        let rtl = is_rtl(&self.title);
+        let role = if self.serif {
+            TypeRole::Display24
         } else {
-            div().page_title().min_w_0().truncate().child(self.title)
+            TypeRole::PageTitle
+        };
+        let title_box = div()
+            .map(|this| {
+                if self.serif {
+                    this.display_24()
+                        .when(rtl, |this| this.line_height(relative(1.5)))
+                } else {
+                    this.page_title()
+                }
+            })
+            .min_w_0();
+        let title = if self.wraps {
+            title_box.child(WrappingText::new(self.title))
+        } else {
+            title_box.truncate().child(self.title)
         };
         let title = h_flex()
             .gap_2()
@@ -168,7 +190,7 @@ impl RenderOnce for PageHeader {
                     div()
                         .flex_none()
                         .body()
-                        .baseline_on(TypeRole::Body, TypeRole::PageTitle)
+                        .baseline_on(TypeRole::Body, role)
                         .tabular()
                         .text_color(muted)
                         .child(count),

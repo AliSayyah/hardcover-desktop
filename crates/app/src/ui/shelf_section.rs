@@ -116,7 +116,7 @@ impl RenderOnce for ShelfSection {
         };
         let top = match self.intro {
             Some(intro) => v_flex()
-                .gap_2()
+                .gap_1()
                 .child(self.header)
                 .child(div().body().text_color(muted).child(intro))
                 .into_any_element(),

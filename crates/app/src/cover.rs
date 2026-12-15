@@ -312,21 +312,32 @@ impl RenderOnce for Cover {
                     cx,
                 )),
             })
-            // The hinge: a strip on the spine side, from cover-hinge to clear.
+            // The hinge: a strip on the spine side, from cover-hinge to clear,
+            // paired with a 1 px specular crease highlight right beside it.
             .when(!size.is_small() && !loading, |this| {
+                let hinge = rems(size.width_px() * 0.06 / 16.);
                 this.child(
                     div()
                         .absolute()
                         .top_0()
                         .bottom_0()
                         .left_0()
-                        .w(rems(size.width_px() * 0.06 / 16.))
+                        .w(hinge)
                         .rounded_l(radius)
                         .bg(linear_gradient(
                             90.,
                             linear_color_stop(colors.cover_hinge, 0.),
                             linear_color_stop(colors.cover_hinge.opacity(0.), 1.),
                         )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(hinge)
+                        .w(px(1.))
+                        .bg(colors.cover_highlight),
                 )
             })
             // The edge, over the image.

@@ -30,7 +30,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
     Anchor, App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _,
+    prelude::FluentBuilder as _, rems,
 };
 use hardcover_core::BookId;
 use hardcover_core::tags::{
@@ -164,8 +164,12 @@ impl RenderOnce for MoodLine {
             .clone();
         let has_moods = !self.breakdown.moods.is_empty();
         let palette = colors(cx);
-        let max_h =
-            window.viewport_size().height - size::POPOVER_MARGIN.to_pixels(window.rem_size());
+        let rem = window.rem_size();
+        // Bound the scrolling body so the popover fits cleanly under its
+        // trigger in the default 800 px window instead of clamping upward
+        // over "Votes".
+        let max_h = (window.viewport_size().height - size::POPOVER_MARGIN.to_pixels(rem))
+            .min(rems(28.).to_pixels(rem));
         let breakdown = self.breakdown.clone();
         let close_to = trigger.clone();
         let panel_focus = first_mood.clone();

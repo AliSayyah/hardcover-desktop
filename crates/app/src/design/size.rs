@@ -168,9 +168,9 @@ pub const MENU_REASON: Rems = rems(18.);
 pub const NUMBER_FIELD: Rems = rems(7.);
 /// The tallest a list inside a dialog gets: the edition picker's (384).
 pub const DIALOG_LIST_MAX: Rems = rems(24.);
-/// The tallest the goal dialog's finished books get (132): five and a half
-/// rows of 24, so the half row says the list scrolls.
-pub const DIALOG_PEEK_LIST_MAX: Rems = rems(8.25);
+/// The tallest the goal dialog's finished books get (184): five full rows with
+/// `xs` covers (5 × 30 + 4 × 8 = 182), leaving row six cleanly below the fold.
+pub const DIALOG_PEEK_LIST_MAX: Rems = rems(11.5);
 /// The tallest the release notes get in the update dialog (288).
 pub const DIALOG_NOTES_MAX: Rems = rems(18.);
 
